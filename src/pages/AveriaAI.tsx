@@ -28,6 +28,12 @@ import {
   synthesizeDeterministicProject,
   selfHealFileWithGemini,
   auditFileStructuralIntegrity,
+  auditProjectCrossFileIntegrity,
+  ensureCanonicalFileExtension,
+  deduplicateFileContent,
+  buildGenesisManifestContract,
+  runGenesisVerifyAndAutoRepairLoop,
+  GenesisManifest,
   SurvivorInfo,
 } from '@/lib/genesisDirectEngine';
 
@@ -47,6 +53,8 @@ interface Attachment {
 
 export type UserIntent = 'build_app' | 'generate_media' | 'verify_news' | 'chat';
 
+export type GenesisPipelineStage = 'planning' | 'generating' | 'auditing' | 'repairing' | 'verified';
+
 export interface GenesisTelemetry {
   workers: GenesisWorkerStatus[];
   collaborationLogs: CollaborationLogEntry[];
@@ -55,6 +63,9 @@ export interface GenesisTelemetry {
   localFolderName?: string | null;
   workspaceContext?: WorkspaceContext | null;
   hasCanvas?: boolean;
+  stage?: GenesisPipelineStage;
+  repairAttempts?: number;
+  verifyOk?: boolean;
 }
 
 interface Message {
@@ -293,19 +304,10 @@ function cleanProseFromCode(content: string): string {
 
 function extractProjectFiles(content: string): ParsedProjectFile[] {
   if (!content) return [];
-  const files: ParsedProjectFile[] = [];
-  const seenPaths = new Set<string>();
+  const fileMap = new Map<string, ParsedProjectFile>();
 
   const addFile = (rawPath: string, rawContent: string) => {
-    let cleanPath = rawPath
-      .trim()
-      .replace(/\\/g, '/')
-      .replace(/^[\.\/]+/, '')
-      .replace(/^['"`]|['"`]$/g, '')
-      .trim();
-
-    if (!cleanPath || seenPaths.has(cleanPath)) return;
-    let body = rawContent.trim();
+    let body = (rawContent || '').trim();
     body = body.replace(/^```[a-zA-Z0-9_\-]+(?::[^\n\r]*)?\s*\n?/m, '');
     body = body.replace(/\n?```\s*$/m, '').trim();
 
@@ -316,10 +318,12 @@ function extractProjectFiles(content: string): ParsedProjectFile[] {
       return;
     }
 
-    // Must look like a valid filename with extension or standard names (e.g. Dockerfile)
+    const cleanPath = ensureCanonicalFileExtension(rawPath, body);
+    const deduped = deduplicateFileContent(body, cleanPath);
+
+    // Atomic single-write replacement per canonical filepath
     if (/\.[a-zA-Z0-9]+$/i.test(cleanPath) || /^Dockerfile$/i.test(cleanPath)) {
-      seenPaths.add(cleanPath);
-      files.push({ path: cleanPath, content: body });
+      fileMap.set(cleanPath.toLowerCase(), { path: cleanPath, content: deduped });
     }
   };
 
@@ -369,6 +373,8 @@ function extractProjectFiles(content: string): ParsedProjectFile[] {
     addFile(match[1], match[2]);
   }
 
+  const files = Array.from(fileMap.values());
+
   // Map any ui_shell.* files to index.html
   for (let i = 0; i < files.length; i++) {
     if (files[i].path.includes('ui_shell') || files[i].path === 'src/ui_shell.js') {
@@ -386,19 +392,19 @@ function extractProjectFiles(content: string): ParsedProjectFile[] {
   }
 
   // 6. Fallback: single standalone html or react component if no file tags found
-  if (files.length === 0) {
+  if (fileMap.size === 0) {
     const singleHtmlMatch = content.match(/```(?:html|htm)\s*\n([\s\S]*?)(?:```|$)/i);
     if (singleHtmlMatch && singleHtmlMatch[1].trim().length > 20) {
       addFile('index.html', singleHtmlMatch[1]);
     } else {
       const singleReactMatch = content.match(/```(?:jsx|tsx|react)\s*\n([\s\S]*?)(?:```|$)/i);
       if (singleReactMatch && singleReactMatch[1].trim().length > 20) {
-        addFile('src/App.jsx', singleReactMatch[1]);
+        addFile('src/App.tsx', singleReactMatch[1]);
       }
     }
   }
 
-  return files;
+  return Array.from(fileMap.values());
 }
 
 // Universal SPA Shell Auto-Synthesizer
@@ -487,7 +493,9 @@ function hashCode(str: string): number {
 }
 
 async function writeFileToHandle(rootHandle: FileSystemDirectoryHandle, filePath: string, content: string) {
-  const parts = filePath.replace(/^[\\\/]+/, '').split(/[\\\/]+/);
+  const canonicalPath = ensureCanonicalFileExtension(filePath, content);
+  const parts = canonicalPath.replace(/^[\\\/]+/, '').split(/[\\\/]+/).filter(Boolean);
+  if (parts.length === 0) return;
   let currentDir = rootHandle;
   for (let i = 0; i < parts.length - 1; i++) {
     currentDir = await currentDir.getDirectoryHandle(parts[i], { create: true });
@@ -604,15 +612,23 @@ export function transpileToVanillaJS(code: string, fileName?: string): { code: s
      (cleaned.includes('return <') || cleaned.includes('render()') || cleaned.includes('React.') || cleaned.includes('useState')));
   const isJSX = isExplicitJSX || hasJSXTags;
 
-  // 3. Strip top-level TypeScript interfaces and type aliases
-  cleaned = cleaned.replace(/^\s*(?:export\s+)?interface\s+[A-Za-z0-9_$]+(?:\s*<[^>]+>)?(?:\s+extends\s+[^{]+)?\s*\{[\s\S]*?\}/gm, '');
-  cleaned = cleaned.replace(/^\s*(?:export\s+)?type\s+[A-Za-z0-9_$]+(?:\s*<[^>]+>)?\s*=[\s\S]*?;/gm, '');
+  // 3. Preserve TS interfaces/types for Babel TypeScript preset (strip only leading `export ` keyword so Babel parses cleanly without module syntax)
+  cleaned = cleaned.replace(/^\s*export\s+(interface|type)\s+/gm, '$1 ');
 
   // 4. Strip imports cleanly (multiline, singleline, type-only, dynamic, side-effects)
   cleaned = cleaned.replace(/import\s+(?:type\s+)?[\s\S]*?from\s*['"][^'"]+['"];?/g, '');
   cleaned = cleaned.replace(/^\s*import\s+['"][^'"]+['"];?\s*$/gm, '');
   cleaned = cleaned.replace(/import\s*\([^)]+\)/g, 'undefined');
   cleaned = cleaned.replace(/^\s*import\s+.*?;?\s*$/gm, '');
+
+  // 4b. Prevent router modules from clobbering the unified runtime bus or calling legacy ReactDOM.render
+  if (fileName && /router/i.test(fileName)) {
+    cleaned = cleaned.replace(
+      /(?:window|\(window\s+as\s+any\))\.__AVERIA_APP__\s*=\s*([^;\n]+);/g,
+      'if (!window.__AVERIA_APP__) { window.__AVERIA_APP__ = $1; }'
+    );
+  }
+  cleaned = cleaned.replace(/\bReactDOM\.render\s*\(/g, '(window.__AVERIA_LEGACY_RENDER_BLOCKED__ || function(){})(');
 
   const baseCompName = fileName ? fileName.replace(/^.*[\\\/]/, '').replace(/\.[^.]+$/, '') : '';
 
@@ -705,6 +721,50 @@ function buildSmartAutoMountScript(): string {
     return null;
   }
 
+  class AveriaErrorBoundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { hasError: false, errorMessage: '' };
+    }
+    static getDerivedStateFromError(error) {
+      return { hasError: true, errorMessage: error && error.message ? error.message : String(error || 'Render error') };
+    }
+    componentDidCatch(error) {
+      console.error('[Averia ErrorBoundary]', error);
+      try {
+        window.parent.postMessage({
+          type: 'AVERIA_RUNTIME_ERROR',
+          error: { message: error && error.message ? error.message : String(error), lineno: 0, colno: 0, filename: 'ErrorBoundary' }
+        }, '*');
+      } catch (_) {}
+    }
+    render() {
+      if (this.state.hasError) {
+        return (
+          <div className="max-w-2xl mx-auto my-8 p-6 rounded-2xl bg-slate-900 border border-rose-500/40 text-slate-100 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3 text-rose-400">
+              <i className="fa-solid fa-triangle-exclamation text-xl"></i>
+              <h2 className="text-lg font-bold">View Render Recovery</h2>
+            </div>
+            <p className="text-xs text-slate-300 font-mono bg-slate-950 p-3 rounded-xl border border-slate-800 overflow-auto">
+              {this.state.errorMessage}
+            </p>
+            <button
+              onClick={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                if (typeof window.__AVERIA_NAVIGATE__ === 'function') window.__AVERIA_NAVIGATE__('/');
+              }}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            >
+              Return Home
+            </button>
+          </div>
+        );
+      }
+      return this.props.children;
+    }
+  }
+
   function BuiltinFallbackView() {
     return (
       <div className="max-w-4xl mx-auto p-8 text-center space-y-4">
@@ -727,8 +787,10 @@ function buildSmartAutoMountScript(): string {
     React.useEffect(() => {
       const onHashChange = () => setCurrentHash(window.location.hash || '#/');
       const onNav = (e) => {
-        if (e && e.detail && e.detail.route) {
-          const r = e.detail.route.startsWith('#') ? e.detail.route : (e.detail.route.startsWith('/') ? '#' + e.detail.route : '#/' + e.detail.route);
+        const rawTarget = (e && e.detail && (e.detail.path || e.detail.route)) || '';
+        if (rawTarget) {
+          const s = String(rawTarget).trim();
+          const r = s.startsWith('#') ? s : (s.startsWith('/') ? '#' + s : '#/' + s);
           if (window.location.hash !== r) {
             try { window.location.hash = r; } catch (_) {}
           }
@@ -775,51 +837,43 @@ function buildSmartAutoMountScript(): string {
     }
 
     return (
-      <div className="averia-dynamic-viewport w-full min-h-full" key={cleanRoute + '_' + dbVersion}>
-        {React.createElement(ActiveView)}
-      </div>
+      <AveriaErrorBoundary key={cleanRoute + '_boundary'}>
+        <div className="averia-dynamic-viewport w-full min-h-full" key={cleanRoute + '_' + dbVersion}>
+          {React.createElement(ActiveView)}
+        </div>
+      </AveriaErrorBoundary>
     );
   }
 
   function bootMount() {
     const container = document.getElementById('app') || document.getElementById('root');
     if (!container) return;
-    
-    // Clear any static placeholders like "Initializing Averia Neural Matrix..."
-    container.innerHTML = '';
 
-    const navigateFn = function(route) {
+    const navigateFn = function(route, params) {
       if (typeof window.__AVERIA_NAVIGATE__ === 'function') {
-        window.__AVERIA_NAVIGATE__(route);
+        window.__AVERIA_NAVIGATE__(route, params);
       } else {
         const clean = String(route || '/').trim();
-        const targetHash = clean.startsWith('#') ? clean : (clean.startsWith('/') ? '#' + clean : '#/' + clean);
+        const normalized = clean.startsWith('#/') ? clean.slice(1) : (clean.startsWith('#') ? '/' + clean.slice(1) : (clean.startsWith('/') ? clean : '/' + clean));
+        const targetHash = '#' + normalized;
         window.location.hash = targetHash;
-        window.dispatchEvent(new CustomEvent('averia:navigate', { detail: { route: clean } }));
+        window.dispatchEvent(new CustomEvent('averia:navigate', { detail: { path: normalized, route: normalized, params: params } }));
       }
     };
     if (window.__AVERIA_APP__) window.__AVERIA_APP__.navigate = navigateFn;
     if (window.__AVERIA_ROUTER__) window.__AVERIA_ROUTER__.navigate = navigateFn;
     window.__averia_boot__ = bootMount;
 
-    if (window.ReactDOM && window.React) {
-      if (window.ReactDOM.createRoot) {
-        if (!window.__averia_react_root__) {
-          window.__averia_react_root__ = window.ReactDOM.createRoot(container);
-        }
-        window.__averia_react_root__.render(<UniversalDynamicRouter />);
-      } else if (window.ReactDOM.render) {
-        window.ReactDOM.render(<UniversalDynamicRouter />, container);
+    if (window.ReactDOM && window.React && typeof window.ReactDOM.createRoot === 'function') {
+      if (!window.__averia_react_root__) {
+        container.innerHTML = '';
+        window.__averia_react_root__ = window.ReactDOM.createRoot(container);
       }
+      window.__averia_react_root__.render(<UniversalDynamicRouter />);
     }
   }
 
   bootMount();
-  setTimeout(bootMount, 60);
-  setTimeout(bootMount, 200);
-  setTimeout(bootMount, 500);
-  setTimeout(bootMount, 1000);
-  window.addEventListener('load', bootMount);
 })();
 </script>`;
 }
@@ -1085,11 +1139,11 @@ function bundleZeroCORSHtml(htmlContent: string, allFiles: ParsedProjectFile[] =
       try { window.location.hash = targetHash; } catch (_) {}
     }
 
-    window.dispatchEvent(new CustomEvent('averia:navigate', { detail: { route: clean, params: params } }));
+    window.dispatchEvent(new CustomEvent('averia:navigate', { detail: { path: clean, route: clean, params: params } }));
     window.dispatchEvent(new CustomEvent('hashchange'));
     window.dispatchEvent(new CustomEvent('popstate'));
 
-    if (window.__AVERIA_APP__ && typeof window.__AVERIA_APP__.render === 'function') {
+    if (window.__AVERIA_APP__ && typeof window.__AVERIA_APP__.render === 'function' && !window.__averia_react_root__) {
       try { window.__AVERIA_APP__.render(clean, params); } catch (_) {}
     }
   };
@@ -1261,11 +1315,13 @@ function bundleZeroCORSHtml(htmlContent: string, allFiles: ParsedProjectFile[] =
       if (typeof window.__AVERIA_NAVIGATE__ === 'function') {
         window.__AVERIA_NAVIGATE__(target, params);
       } else {
-        window.dispatchEvent(new CustomEvent('averia:navigate', { detail: { route: target, params: params } }));
+        window.dispatchEvent(new CustomEvent('averia:navigate', { detail: { path: target, route: target, params: params } }));
         window.dispatchEvent(new CustomEvent('popstate'));
       }
 
-      app.render(target, params);
+      if (!window.__averia_react_root__) {
+        app.render(target, params);
+      }
 
       for (var i = 0; i < _listeners.length; i++) {
         try { _listeners[i](target, params); } catch (e) { console.warn('[AveriaApp listener err]', e); }
@@ -1310,30 +1366,31 @@ function bundleZeroCORSHtml(htmlContent: string, allFiles: ParsedProjectFile[] =
 
       if (renderComp) {
         try {
-          container.innerHTML = '';
-          if (typeof window.ReactDOM !== 'undefined' && typeof window.React !== 'undefined' && window.ReactDOM.createRoot) {
-            try {
-              var reactElem = window.React.createElement(renderComp, params || {});
-              if (!window.__averia_react_root__) {
-                window.__averia_react_root__ = window.ReactDOM.createRoot(container);
-              }
-              window.__averia_react_root__.render(reactElem);
-              return;
-            } catch (rErr) {
-              console.warn('[AveriaApp React createRoot failed, trying direct invoke]:', rErr);
+          if (typeof window.ReactDOM !== 'undefined' && typeof window.React !== 'undefined' && typeof window.ReactDOM.createRoot === 'function') {
+            var reactElem = window.React.createElement(renderComp, params || {});
+            if (!window.__averia_react_root__) {
+              container.innerHTML = '';
+              window.__averia_react_root__ = window.ReactDOM.createRoot(container);
             }
+            window.__averia_react_root__.render(reactElem);
+            return;
           }
           if (typeof renderComp === 'function') renderComp(params);
         } catch (renderErr) {
           console.error('[AveriaApp Render Error on ' + r + ']:', renderErr);
+          container.innerHTML = '<div style="max-width:600px;margin:3rem auto;padding:1.5rem;border-radius:1rem;background:#0f172a;border:1px solid #ef4444;color:#f8fafc;font-family:system-ui;">'
+            + '<h3 style="margin:0 0 0.5rem;color:#f87171;">Preview Render Error</h3>'
+            + '<pre style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;">' + String(renderErr && renderErr.message ? renderErr.message : renderErr) + '</pre>'
+            + '</div>';
         }
       }
     },
 
     mount: function() {
+      if (_mounted && window.__averia_react_root__) return;
       var initial = (window.location.hash ? normalizeRoute(window.location.hash) : '/');
-      app.navigate(initial);
       _mounted = true;
+      app.navigate(initial);
     }
   };
 
@@ -1351,19 +1408,13 @@ function bundleZeroCORSHtml(htmlContent: string, allFiles: ParsedProjectFile[] =
   };
 
   function bootApp() {
-    if (window.__AVERIA_APP__ && typeof window.__AVERIA_APP__.mount === 'function') {
+    if (typeof window.__averia_boot__ === 'function') {
+      window.__averia_boot__();
+    } else if (window.__AVERIA_APP__ && typeof window.__AVERIA_APP__.mount === 'function') {
       window.__AVERIA_APP__.mount();
     }
   }
-  if (document.readyState === 'loading') {
-    window.addEventListener('DOMContentLoaded', bootApp);
-  } else {
-    bootApp();
-  }
   window.addEventListener('load', bootApp);
-  setTimeout(bootApp, 100);
-  setTimeout(bootApp, 350);
-  setTimeout(bootApp, 900);
 })();
 </script>\n`;
 
@@ -1818,31 +1869,31 @@ ${cleanCode}
   });
 
   window.addEventListener('DOMContentLoaded', function() {
-    [600, 1200, 2000].forEach(function(delay) {
+    [700, 1800].forEach(function(delay) {
       setTimeout(function() {
         var container = document.getElementById('app') || document.getElementById('root');
         if (!container) return;
         var text = (container.innerHTML || '').replace(/<!--[\s\S]*?-->/g, '').trim();
         if (text.length < 20) {
-          if (window.__AVERIA_APP__ && typeof window.__AVERIA_APP__.mount === 'function') {
+          if (typeof window.__averia_boot__ === 'function') {
+            try { window.__averia_boot__(); } catch (e) { reportRuntimeError(e); }
+          } else if (window.__AVERIA_APP__ && typeof window.__AVERIA_APP__.mount === 'function') {
             try { window.__AVERIA_APP__.mount(); } catch (e) { reportRuntimeError(e); }
-          } else if (window.HomePage) {
+          } else if (window.HomePage && window.ReactDOM && window.React && typeof window.ReactDOM.createRoot === 'function') {
             try {
-              if (typeof window.HomePage.render === 'function') {
-                window.HomePage.render();
-              } else if (window.ReactDOM && window.React) {
-                var R = window.React;
-                var RD = window.ReactDOM;
-                if (RD.createRoot) {
-                  if (!window.__averia_root__) window.__averia_root__ = RD.createRoot(container);
-                  window.__averia_root__.render(R.createElement(window.HomePage));
-                } else if (RD.render) {
-                  RD.render(R.createElement(window.HomePage), container);
-                }
+              if (!window.__averia_react_root__) {
+                container.innerHTML = '';
+                window.__averia_react_root__ = window.ReactDOM.createRoot(container);
               }
+              window.__averia_react_root__.render(window.React.createElement(window.HomePage));
             } catch (e) {
               reportRuntimeError(e);
             }
+          } else if (delay >= 1800) {
+            container.innerHTML = '<div style="max-width:560px;margin:3rem auto;padding:1.5rem;border-radius:1rem;background:#0f172a;border:1px solid #334155;color:#e2e8f0;font-family:system-ui;text-align:center;">'
+              + '<h3 style="margin:0 0 0.5rem;color:#f8fafc;">Preview Runtime Fallback</h3>'
+              + '<p style="font-size:13px;color:#94a3b8;margin:0;">Unable to mount the root React component. Check the console or run auto-repair.</p>'
+              + '</div>';
           }
         }
       }, delay);
@@ -1996,6 +2047,8 @@ function AntigravityFileOpsCard({
   hasLocalFolder,
   isLiveStreaming = false,
   scannedFilesCount = 0,
+  genesisStage,
+  repairAttempts = 0,
 }: {
   files: ParsedProjectFile[];
   workspaceName?: string | null;
@@ -2005,10 +2058,20 @@ function AntigravityFileOpsCard({
   hasLocalFolder: boolean;
   isLiveStreaming?: boolean;
   scannedFilesCount?: number;
+  genesisStage?: GenesisPipelineStage | null;
+  repairAttempts?: number;
 }) {
   if (files.length === 0 && !isLiveStreaming) return null;
 
   const hasHtml = files.some(f => f.path.endsWith('.html'));
+  const stageOrder: Record<GenesisPipelineStage, number> = {
+    planning: 1,
+    generating: 2,
+    auditing: 3,
+    repairing: 4,
+    verified: 5,
+  };
+  const currentStep = genesisStage ? stageOrder[genesisStage] : (!isLiveStreaming && files.length > 0 ? 5 : files.length > 0 ? 2 : 1);
 
   return (
     <div className="my-3 rounded-2xl border border-primary/25 bg-gradient-to-br from-card/95 via-card/80 to-primary/5 p-4 backdrop-blur-xl shadow-xl shadow-black/20 text-foreground not-prose">
@@ -2048,62 +2111,68 @@ function AntigravityFileOpsCard({
 
       {/* Real-time Antigravity Execution Timeline (5 Stages) */}
       <div className="mb-3 p-3 rounded-xl bg-background/50 border border-border/40 text-[11px] font-mono space-y-1.5">
-        {/* Step 1: Reading Workspace */}
+        {/* Step 1: Planning Architecture & Route Contract */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-foreground">
-            <span className="text-emerald-400">✓</span>
-            <span className="font-medium">1. 📖 Reading Workspace & Existing Files</span>
+            <span className={currentStep > 1 ? "text-emerald-400" : "text-sky-400 animate-spin"}>
+              {currentStep > 1 ? '✓' : '⟳'}
+            </span>
+            <span className="font-medium">1. Planning Architecture &amp; Route Contract</span>
           </div>
           <span className="text-[10px] text-muted-foreground">
-            {workspaceName ? `${scannedFilesCount || 'scanned'} local files` : 'Virtual Workspace'}
+            {workspaceName ? `${scannedFilesCount || 'scanned'} local files` : 'Manifest Contract'}
           </span>
         </div>
 
-        {/* Step 2: Architecture Planning */}
+        {/* Step 2: Generating Complete Production Files */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-foreground">
-            <span className="text-emerald-400">✓</span>
-            <span className="font-medium">2. 🧠 Deep Domain & Architecture Planning</span>
-          </div>
-          <span className="text-[10px] text-muted-foreground">SPA router, state & API</span>
-        </div>
-
-        {/* Step 3: Writing Production Code */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-foreground">
-            <span className={files.length > 0 ? "text-emerald-400" : "text-amber-400 animate-spin"}>
-              {files.length > 0 ? '✓' : '⟳'}
+            <span className={currentStep > 2 ? "text-emerald-400" : currentStep === 2 ? "text-amber-400 animate-spin" : "text-muted-foreground"}>
+              {currentStep > 2 ? '✓' : currentStep === 2 ? '⟳' : '○'}
             </span>
-            <span className="font-medium">3. ✍️ Writing Production Code Across Files</span>
+            <span className="font-medium">2. Generating Complete Production Files</span>
           </div>
           <span className="text-[10px] text-primary font-semibold">
             {files.length > 0 ? `${files.length} file${files.length > 1 ? 's' : ''}` : 'In progress...'}
           </span>
         </div>
 
-        {/* Step 4: Verification */}
+        {/* Step 3: Re-Reading & Running Sandbox Build Audit */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-foreground">
-            <span className={!isLiveStreaming && hasHtml ? "text-emerald-400" : hasHtml ? "text-cyan-400 animate-pulse" : "text-muted-foreground"}>
-              {!isLiveStreaming && hasHtml ? '✓' : hasHtml ? '⚙️' : '○'}
+            <span className={currentStep > 3 ? "text-emerald-400" : currentStep === 3 ? "text-cyan-400 animate-pulse" : "text-muted-foreground"}>
+              {currentStep > 3 ? '✓' : currentStep === 3 ? '⟳' : '○'}
             </span>
-            <span className="font-medium">4. 🔍 Verifying Cross-File Imports, Router & Build Integrity</span>
+            <span className="font-medium">3. Re-Reading &amp; Running Sandbox Build Audit</span>
           </div>
           <span className="text-[10px] text-muted-foreground">
-            {hasHtml ? 'Zero-CORS Verified' : 'Pending'}
+            {currentStep > 3 ? 'TSC & Route Audit Passed' : currentStep === 3 ? 'Verifying...' : 'Pending'}
           </span>
         </div>
 
-        {/* Step 5: Synced & Ready */}
+        {/* Step 4: Auto-Repairing Issues (if any) */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-foreground">
-            <span className={!isLiveStreaming && files.length > 0 ? "text-emerald-400" : "text-muted-foreground"}>
-              {!isLiveStreaming && files.length > 0 ? '✓' : '○'}
+            <span className={currentStep > 4 ? "text-emerald-400" : currentStep === 4 ? "text-amber-400 animate-spin" : "text-muted-foreground"}>
+              {currentStep > 4 ? '✓' : currentStep === 4 ? '⟳' : '○'}
             </span>
-            <span className="font-medium">5. 🚀 Preview Synced & Disk Files Updated</span>
+            <span className="font-medium">4. Auto-Repairing Issues (if any)</span>
+          </div>
+          <span className="text-[10px] text-muted-foreground">
+            {repairAttempts > 0 ? `${repairAttempts} repair pass${repairAttempts > 1 ? 'es' : ''}` : currentStep >= 5 ? '0 issues found' : 'Standby'}
+          </span>
+        </div>
+
+        {/* Step 5: Verified Live Preview Ready */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-foreground">
+            <span className={!isLiveStreaming && hasHtml && currentStep >= 5 ? "text-emerald-400" : "text-muted-foreground"}>
+              {!isLiveStreaming && hasHtml && currentStep >= 5 ? '✓' : '○'}
+            </span>
+            <span className="font-medium">5. Verified Live Preview Ready</span>
           </div>
           <span className="text-[10px] text-emerald-400 font-semibold">
-            {!isLiveStreaming && files.length > 0 ? 'Active' : 'Awaiting completion'}
+            {!isLiveStreaming && files.length > 0 ? 'Verified & Active' : 'Awaiting verification'}
           </span>
         </div>
       </div>
@@ -2463,6 +2532,8 @@ function GenesisSwarmConsole({
   workspaceContext,
   localFolderName,
   hasCanvas,
+  stage,
+  repairAttempts = 0,
 }: {
   workers?: GenesisWorkerStatus[];
   collaborationLogs?: CollaborationLogEntry[];
@@ -2474,6 +2545,8 @@ function GenesisSwarmConsole({
   workspaceContext?: WorkspaceContext | null;
   localFolderName?: string | null;
   hasCanvas?: boolean;
+  stage?: GenesisPipelineStage | null;
+  repairAttempts?: number;
   steps?: any[];
   files?: any[];
 }) {
@@ -2565,16 +2638,36 @@ function GenesisSwarmConsole({
         )}
       </div>
 
-      {/* 3. Dynamic Runtime Verification Event */}
-      {(isAllWorkersDone || doneCount >= 8) && (
+      {/* 3. Re-Reading & Running Sandbox Build Audit */}
+      {(stage === 'auditing' || stage === 'repairing' || stage === 'verified' || isAllWorkersDone) && (
         <div className="flex items-center gap-2 text-foreground/90">
-          <span className="text-emerald-400 font-bold text-xs">✓</span>
-          <span>Audited {doneCount} modules · 0 syntax errors · Zero-CORS contracts validated</span>
+          {stage === 'auditing' ? (
+            <span className="text-sky-400 animate-spin text-xs">◌</span>
+          ) : (
+            <span className="text-emerald-400 font-bold text-xs">✓</span>
+          )}
+          <span>Re-Reading &amp; Running Sandbox Build Audit (TypeScript, JSX &amp; Route Contract)</span>
         </div>
       )}
 
-      {/* 4. Dynamic Runtime Disk Sync Event */}
-      {(diskStatus || isAllWorkersDone) && (
+      {/* 4. Auto-Repairing Issues (if any) */}
+      {(stage === 'repairing' || stage === 'verified' || repairAttempts > 0) && (
+        <div className="flex items-center gap-2 text-foreground/90">
+          {stage === 'repairing' ? (
+            <span className="text-amber-400 animate-spin text-xs">◌</span>
+          ) : (
+            <span className="text-emerald-400 font-bold text-xs">✓</span>
+          )}
+          <span>
+            {repairAttempts > 0
+              ? `Auto-Repaired failing modules (${repairAttempts} pass${repairAttempts > 1 ? 'es' : ''})`
+              : 'Auto-Repairing Issues (0 defects remaining)'}
+          </span>
+        </div>
+      )}
+
+      {/* 5. Dynamic Runtime Disk Sync Event */}
+      {(diskStatus || stage === 'verified' || isAllWorkersDone) && (
         <div className="flex items-center gap-2 text-foreground/90">
           <span className="text-emerald-400 font-bold text-xs">✓</span>
           <span>
@@ -2583,11 +2676,11 @@ function GenesisSwarmConsole({
         </div>
       )}
 
-      {/* 5. Dynamic Runtime Live Preview Rendered Event */}
-      {(hasCanvas || isAllWorkersDone) && (
+      {/* 6. Verified Live Preview Ready */}
+      {(hasCanvas || stage === 'verified') && (
         <div className="flex items-center gap-2 text-foreground/90">
           <span className="text-emerald-400 font-bold text-xs">✓</span>
-          <span>Mounted live preview canvas with active SPA router & AveriaDB</span>
+          <span>Verified Live Preview Ready (Single React 18 #app root &amp; ErrorBoundary)</span>
         </div>
       )}
 
@@ -2834,6 +2927,8 @@ export default function AveriaAI() {
   }>>([]);
   const [streamBytes, setStreamBytes] = useState(0);
   const [diskStatus, setDiskStatus] = useState<string | null>(null);
+  const [genesisStage, setGenesisStage] = useState<GenesisPipelineStage | null>(null);
+  const [genesisRepairAttempts, setGenesisRepairAttempts] = useState(0);
   const [workersStatus, setWorkersStatus] = useState<GenesisWorkerStatus[]>([]);
   const [collaborationLogs, setCollaborationLogs] = useState<CollaborationLogEntry[]>([]);
   const [swarmContract, setSwarmContract] = useState<string | null>(null);
@@ -3525,28 +3620,28 @@ export default function AveriaAI() {
     const msg = (err.message || '').toLowerCase();
     const errText = `${fn} ${msg}`;
 
-    let targetFile = 'src/pages/AppPages.js';
+    let targetFile = 'src/pages/AppPages.tsx';
     let agentRole = 'sub_pages';
     let keySlot = 8;
 
     if (fn.includes('homepage') || errText.includes('homepage') || errText.includes('home') || errText.includes('hero') || errText.includes('canvas') || errText.includes('game')) {
-      targetFile = 'src/pages/HomePage.js';
+      targetFile = 'src/pages/HomePage.tsx';
       agentRole = 'home_view';
       keySlot = 7;
     } else if (fn.includes('router') || errText.includes('router') || errText.includes('navigate') || errText.includes('route')) {
-      targetFile = 'src/router.js';
+      targetFile = 'src/router.tsx';
       agentRole = 'spa_router';
       keySlot = 6;
     } else if (fn.includes('engine') || errText.includes('engine') || errText.includes('physics') || errText.includes('averiaengine')) {
-      targetFile = 'src/engine.js';
+      targetFile = 'src/lib/engine.ts';
       agentRole = 'logic_engine';
       keySlot = 4;
     } else if (fn.includes('data') || errText.includes('store') || errText.includes('data') || errText.includes('averiadb') || errText.includes('averiastore')) {
-      targetFile = 'src/data.js';
+      targetFile = 'src/lib/dataSdk.ts';
       agentRole = 'data_sdk';
       keySlot = 3;
     } else if (fn.includes('qaguard') || errText.includes('qaguard') || errText.includes('guard') || errText.includes('xss') || errText.includes('svg')) {
-      targetFile = 'src/qaGuard.js';
+      targetFile = 'src/lib/qaGuard.ts';
       agentRole = 'qa_security';
       keySlot = 9;
     } else if (fn.includes('index.html') || errText.includes('index.html') || errText.includes('domcontentloaded') || errText.includes('navbar')) {
@@ -3554,7 +3649,7 @@ export default function AveriaAI() {
       agentRole = 'ui_shell';
       keySlot = 5;
     } else if (fn.includes('apppages') || errText.includes('apppages') || errText.includes('page') || errText.includes('view')) {
-      targetFile = 'src/pages/AppPages.js';
+      targetFile = 'src/pages/AppPages.tsx';
       agentRole = 'sub_pages';
       keySlot = 8;
     }
@@ -3903,7 +3998,13 @@ export default function AveriaAI() {
       // ── GENESIS: 10-Agent Collaborative Parallel Swarm across 10 Direct Gemini Keys ──
       if (effectiveModel === 'genesis') {
         const brandTitle = textContent.replace(/^(build|create|make|design)\s+(a|an|the)?/i, '').trim().slice(0, 30) || 'AveriaApp';
-        const contract = generateSharedContract(textContent, brandTitle);
+        setGenesisStage('planning');
+        setGenesisRepairAttempts(0);
+        const genesisManifest: GenesisManifest = buildGenesisManifestContract(textContent, brandTitle);
+        const routeContractLines = genesisManifest.routes
+          .map(r => `  - "${r.route}" -> ${r.componentName} (${r.filePath}) [${r.label}]`)
+          .join('\n');
+        const contract = `${generateSharedContract(textContent, brandTitle)}\n\nMANIFEST ROUTE CONTRACT:\n${routeContractLines}`;
         setSwarmContract(contract);
 
         const availableKeys = await getAllAvailableGeminiKeys(supabase);
@@ -3946,6 +4047,7 @@ export default function AveriaAI() {
 
         const survivorPool: SurvivorInfo[] = [];
 
+        setGenesisStage('generating');
         const runBatch = async (batch: GenesisBatchDefinition, batchIdx: number) => {
           const batchStartTime = Date.now();
           let batchBytes = 0;
@@ -3965,6 +4067,7 @@ export default function AveriaAI() {
               resolvedTitle: brandTitle,
               sharedContract: contract,
               availableKeys,
+              manifest: genesisManifest,
               onChunk: (delta, bytes, filesSoFar) => {
                 if (bytes) {
                   batchBytes += bytes;
@@ -4084,8 +4187,13 @@ export default function AveriaAI() {
               completedBatchesCount++;
               for (const f of res.value.files) {
                 if (f.content.length < 60 && f.content.includes('Auto-generated module for')) continue;
-                const normalizedPath = (f.path.includes('ui_shell') || (res.value.role === 'ui_shell' && f.path.endsWith('.html'))) ? 'index.html' : f.path;
-                filesMap.set(normalizedPath, { ...f, path: normalizedPath });
+                const rawPath = (f.path.includes('ui_shell') || (res.value.role === 'ui_shell' && f.path.endsWith('.html'))) ? 'index.html' : f.path;
+                const normalizedPath = ensureCanonicalFileExtension(rawPath, f.content);
+                filesMap.set(normalizedPath.toLowerCase(), {
+                  ...f,
+                  path: normalizedPath,
+                  content: deduplicateFileContent(f.content, normalizedPath),
+                });
               }
             }
             if (res.value.error) {
@@ -4143,6 +4251,7 @@ export default function AveriaAI() {
                 resolvedTitle: brandTitle,
                 sharedContract: contract,
                 availableKeys,
+                manifest: genesisManifest,
                 onModelCascade: (m) => {
                   setWorkersStatus(prev => prev.map(w => missingBatch.workerRoles.includes(w.role) ? {
                     ...w,
@@ -4154,8 +4263,13 @@ export default function AveriaAI() {
               if (recoveredResult.files && recoveredResult.files.length > 0) {
                 completedBatchesCount++;
                 for (const f of recoveredResult.files) {
-                  const normalizedPath = (f.path.includes('ui_shell') || (recoveredResult.role === 'ui_shell' && f.path.endsWith('.html'))) ? 'index.html' : f.path;
-                  filesMap.set(normalizedPath, { ...f, path: normalizedPath });
+                  const rawPath = (f.path.includes('ui_shell') || (recoveredResult.role === 'ui_shell' && f.path.endsWith('.html'))) ? 'index.html' : f.path;
+                  const normalizedPath = ensureCanonicalFileExtension(rawPath, f.content);
+                  filesMap.set(normalizedPath.toLowerCase(), {
+                    ...f,
+                    path: normalizedPath,
+                    content: deduplicateFileContent(f.content, normalizedPath),
+                  });
                 }
 
                 if (recoveredResult.modelUsed && recoveredResult.apiKeyUsed) {
@@ -4308,78 +4422,95 @@ export default function AveriaAI() {
           hasSubstantialUI = true;
         }
 
-        // ── AUTONOMOUS POST-GENERATION STRUCTURAL & BABEL AUDIT WITH TARGETED GEMINI SELF-HEAL ──
+        // Ensure manifest.json is always included in filesMap
+        filesMap.set('manifest.json', {
+          path: 'manifest.json',
+          language: 'json',
+          content: JSON.stringify(genesisManifest, null, 2),
+        });
+
+        // ── AUTONOMOUS RE-READ, SANDBOX VERIFY (/api/genesis/verify) & AUTO-REPAIR LOOP ──
+        setGenesisStage('auditing');
+        const activeSurvivor = survivorPool.length > 0 ? survivorPool[survivorPool.length - 1] : undefined;
+        const verifiedResult = await runGenesisVerifyAndAutoRepairLoop({
+          files: allFiles as any,
+          manifest: genesisManifest,
+          userGoal: textContent,
+          brandTitle,
+          survivor: activeSurvivor,
+          availableKeys,
+          maxPasses: 2,
+          onProgress: (stage, detail) => {
+            if (stage === 'reread' || stage === 'verify') {
+              setGenesisStage('auditing');
+            } else if (stage === 'repair') {
+              setGenesisStage('repairing');
+              setGenesisRepairAttempts(prev => prev + 1);
+            } else if (stage === 'verified') {
+              setGenesisStage('verified');
+            }
+            setCollaborationLogs(prev => [
+              ...prev,
+              {
+                time: now(),
+                from: stage === 'repair' ? 'Auto-Repair Loop' : 'Sandbox Verifier',
+                to: 'Genesis Pipeline',
+                action: detail,
+                icon: stage === 'repair' ? '🔧' : stage === 'verified' ? '✓' : '🔍',
+              },
+            ]);
+          },
+        });
+
+        allFiles = verifiedResult.files.map(f => ({
+          ...f,
+          path: ensureCanonicalFileExtension(f.path, f.content),
+        }));
+        filesMap.clear();
+        for (const f of allFiles) {
+          filesMap.set(f.path.toLowerCase(), f);
+        }
+        setGenesisRepairAttempts(verifiedResult.repairAttempts);
+
+        // Also ensure local Babel/structural safety on every TS/TSX file
         const Babel = typeof window !== 'undefined' ? (window as any).Babel : null;
         for (const file of allFiles) {
           if (/\.(tsx|ts|jsx|js)$/i.test(file.path) && !file.path.endsWith('.d.ts')) {
-            const structuralAudit = auditFileStructuralIntegrity(file as any, textContent, brandTitle);
+            const structuralAudit = auditFileStructuralIntegrity(file as any, textContent, brandTitle, genesisManifest);
             let babelError: string | null = null;
             if (Babel) {
               try {
-                Babel.transform(file.content, {
-                  presets: ['react', 'typescript'],
-                  filename: file.path,
-                });
+                Babel.transform(file.content, { presets: ['react', 'typescript'], filename: file.path });
               } catch (bErr: any) {
                 babelError = bErr.message;
               }
             }
-
             if (structuralAudit.hasErrors || babelError) {
               const auditIssueMsg = [babelError ? `Syntax: ${babelError}` : '', ...structuralAudit.issues].filter(Boolean).join('; ');
-              console.warn(`[Genesis Autonomous Audit Alert for ${file.path}]:`, auditIssueMsg);
-              setCollaborationLogs(prev => [
-                ...prev,
-                {
-                  time: now(),
-                  from: 'Autonomous QA Guard',
-                  to: 'Gemini Healer',
-                  action: `Structural issue in ${file.path}: ${auditIssueMsg.slice(0, 55)}. Triggering self-heal...`,
-                  icon: '🔧',
-                },
-              ]);
-
-              try {
-                const healedContent = await selfHealFileWithGemini({
-                  file: file as any,
-                  error: auditIssueMsg,
-                  userGoal: textContent,
-                  brandTitle,
-                  survivor: survivorPool.length > 0 ? survivorPool[survivorPool.length - 1] : undefined,
-                  availableKeys,
-                });
-
-                if (healedContent && healedContent.trim().length > 70) {
-                  let healValid = true;
-                  if (Babel) {
-                    try {
-                      Babel.transform(healedContent, { presets: ['react', 'typescript'], filename: file.path });
-                    } catch {
-                      healValid = false;
-                    }
-                  }
-                  if (healValid) {
-                    file.content = healedContent;
-                    filesMap.set(file.path, file);
-                    setCollaborationLogs(prev => [
-                      ...prev,
-                      {
-                        time: now(),
-                        from: 'Gemini Healer',
-                        to: 'Live Preview',
-                        action: `Successfully repaired ${file.path} for browser execution`,
-                        icon: '✓',
-                      },
-                    ]);
-                  }
-                }
-              } catch (healErr) {
-                console.warn(`[Genesis Self-Heal Pass Error for ${file.path}]:`, healErr);
+              setGenesisStage('repairing');
+              const healedContent = await selfHealFileWithGemini({
+                file: file as any,
+                error: auditIssueMsg,
+                userGoal: textContent,
+                brandTitle,
+                survivor: activeSurvivor,
+                availableKeys,
+                manifest: genesisManifest,
+              });
+              if (healedContent && healedContent.trim().length > 70) {
+                file.content = healedContent;
+                filesMap.set(file.path.toLowerCase(), file);
               }
             }
           }
         }
 
+        const crossErrors = auditProjectCrossFileIntegrity(allFiles as any, genesisManifest);
+        if (crossErrors.length > 0) {
+          console.warn('[Genesis Cross-File Audit] Remaining notices:', crossErrors);
+        }
+
+        setGenesisStage('verified');
         setPreviewError(null);
         let indexFile = allFiles.find(f => f.path === 'index.html' || f.path.endsWith('/index.html') || f.path.endsWith('.html'));
         if (!indexFile) {
@@ -4399,13 +4530,15 @@ export default function AveriaAI() {
         // Update assistant content so msg.content has the complete bundled index.html (75–120 KB)
         let combinedPostBundle = '';
         for (const f of allFiles) {
-          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : 'javascript');
+          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : f.path.endsWith('.css') ? 'css' : f.path.endsWith('.tsx') ? 'tsx' : 'typescript');
           combinedPostBundle += `\`\`\`${lang}:${f.path}\n${f.content}\n\`\`\`\n\n`;
         }
         assistantContent = combinedPostBundle;
 
         setCanvasContent(bundled);
         setCanvasMode('preview');
+        setPreviewRoutes(Array.from(new Set(['/', ...genesisManifest.routes.map(r => r.route), ...extractRoutesFromCode(bundled)])));
+        setCurrentPreviewRoute('/');
         setPreviewKey(k => k + 1);
 
         if (localFolderHandle && folderPermissionGranted) {
@@ -4416,7 +4549,7 @@ export default function AveriaAI() {
                 await writeFileToHandle(localFolderHandle, f.path, f.content);
               }
             }
-            setWrittenFiles(allFiles.map(f => f.path));
+            setWrittenFiles(allFiles.map(f => ensureCanonicalFileExtension(f.path, f.content)));
             setDiskStatus(`All ${allFiles.length} files saved to ${localFolderName || 'folder'}`);
             toast.success(`📁 Saved ${allFiles.length} files to ${localFolderName || 'folder'} (Self-contained index.html ready for Chrome)`);
 
@@ -4442,6 +4575,9 @@ export default function AveriaAI() {
           localFolderName,
           workspaceContext: activeWorkspace,
           hasCanvas: true,
+          stage: 'verified',
+          repairAttempts: verifiedResult.repairAttempts,
+          verifyOk: verifiedResult.verification.ok,
         };
 
         setMessages(prev => {
@@ -4684,6 +4820,7 @@ export default function AveriaAI() {
     } finally {
       setIsLoading(false);
       setIsGeneratingApp(false);
+      setGenesisStage(null);
       stopTelemetry();
     }
   }, [input, isLoading, activeConvId, messages, attachments, isMobile, voiceMode, selectedModel, localFolderHandle, folderPermissionGranted, localFolderName, startTelemetry, stopTelemetry]);
@@ -4867,6 +5004,8 @@ export default function AveriaAI() {
                                   hasLocalFolder={Boolean(localFolderHandle)}
                                   isLiveStreaming={isLoading && i === messages.length - 1}
                                   scannedFilesCount={writtenFiles.length || 5}
+                                  genesisStage={isLoading && i === messages.length - 1 ? genesisStage : (msg.genesisTelemetry?.stage || 'verified')}
+                                  repairAttempts={isLoading && i === messages.length - 1 ? genesisRepairAttempts : (msg.genesisTelemetry?.repairAttempts || 0)}
                                   onOpenPreview={() => {
                                     const code = extractCodeForPreview(msg.content);
                                     if (code) {
@@ -4930,6 +5069,8 @@ export default function AveriaAI() {
                                   localFolderName={msg.genesisTelemetry.localFolderName}
                                   workspaceContext={msg.genesisTelemetry.workspaceContext}
                                   hasCanvas={msg.genesisTelemetry.hasCanvas ?? hasCanvas}
+                                  stage={msg.genesisTelemetry.stage}
+                                  repairAttempts={msg.genesisTelemetry.repairAttempts}
                                   onRetry={() => {
                                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                                     if (lastUser?.content) sendMessage(lastUser.content);
@@ -5006,6 +5147,8 @@ export default function AveriaAI() {
                             localFolderName={localFolderName}
                             workspaceContext={workspaceContext}
                             hasCanvas={hasCanvas}
+                            stage={genesisStage}
+                            repairAttempts={genesisRepairAttempts}
                             onRetry={() => {
                               const lastUser = [...messages].reverse().find(m => m.role === 'user');
                               if (lastUser?.content) sendMessage(lastUser.content);

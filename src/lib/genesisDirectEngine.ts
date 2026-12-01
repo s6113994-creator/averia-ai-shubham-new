@@ -17,6 +17,172 @@ export interface GenesisProjectFile {
   language?: string;
 }
 
+export interface GenesisRouteManifestEntry {
+  route: string;
+  label: string;
+  componentName: string;
+  filePath: string;
+  description?: string;
+}
+
+export interface GenesisManifest {
+  appTitle: string;
+  userGoal: string;
+  isGame: boolean;
+  mountId: string;
+  routes: GenesisRouteManifestEntry[];
+  requiredFiles: string[];
+}
+
+export interface GenesisVerifyError {
+  file: string;
+  line: number;
+  message: string;
+  rule: string;
+}
+
+export interface GenesisVerifyResponse {
+  ok: boolean;
+  errors: GenesisVerifyError[];
+  checksRun?: string[];
+  fallbackUsed?: boolean;
+}
+
+const KNOWN_EXTENSIONLESS_MAP: Record<string, string> = {
+  router: 'src/router.tsx',
+  'src/router': 'src/router.tsx',
+  apppages: 'src/pages/AppPages.tsx',
+  'src/pages/apppages': 'src/pages/AppPages.tsx',
+  homepage: 'src/pages/HomePage.tsx',
+  'src/pages/homepage': 'src/pages/HomePage.tsx',
+  datasdk: 'src/lib/dataSdk.ts',
+  'src/lib/datasdk': 'src/lib/dataSdk.ts',
+  engine: 'src/lib/engine.ts',
+  'src/lib/engine': 'src/lib/engine.ts',
+  qaguard: 'src/lib/qaGuard.ts',
+  'src/lib/qaguard': 'src/lib/qaGuard.ts',
+  ui: 'src/components/ui.tsx',
+  'src/components/ui': 'src/components/ui.tsx',
+  styles: 'src/styles.css',
+  'src/styles': 'src/styles.css',
+  schema: 'schema.sql',
+  manifest: 'manifest.json',
+  package: 'package.json',
+  readme: 'README.md',
+  'server/index': 'server/index.ts',
+  'api/handler': 'api/handler.ts',
+  'src/db/schema': 'src/db/schema.ts',
+  'drizzle.config': 'drizzle.config.ts',
+  'vite.config': 'vite.config.ts',
+  'tailwind.config': 'tailwind.config.ts',
+  tsconfig: 'tsconfig.json',
+};
+
+/**
+ * Guarantees every project file path has an explicit, canonical extension
+ * (.ts, .tsx, .css, .sql, .html, .json, .md) before storing, bundling, or syncing to disk.
+ */
+export function ensureCanonicalFileExtension(rawPath: string, content = ''): string {
+  let clean = (rawPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^[\.\/]+/, '')
+    .replace(/^['"`]|['"`]$/g, '')
+    .replace(/^file:/i, '')
+    .trim();
+
+  if (!clean) return 'src/module.ts';
+  if (/^Dockerfile$/i.test(clean) || /\.env(\.[a-z0-9]+)?$/i.test(clean)) return clean;
+
+  const lower = clean.toLowerCase();
+  if (KNOWN_EXTENSIONLESS_MAP[lower]) {
+    return KNOWN_EXTENSIONLESS_MAP[lower];
+  }
+
+  // Already has a valid extension
+  if (/\.[a-zA-Z0-9]{1,8}$/.test(clean)) {
+    return clean;
+  }
+
+  // Infer extensionless "index" from content or directory
+  if (lower === 'index' || lower.endsWith('/index')) {
+    if (lower.startsWith('server/') || /express\(|app\.listen/i.test(content)) return `${clean}.ts`;
+    if (/<!DOCTYPE|<html|<main|<body/i.test(content) || lower === 'index') return 'index.html';
+    return `${clean}.tsx`;
+  }
+
+  // Infer from content
+  const trimmed = content.trim();
+  if (/^<!DOCTYPE\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed)) return `${clean}.html`;
+  if (/CREATE\s+TABLE|INSERT\s+INTO|ALTER\s+TABLE/i.test(trimmed)) return `${clean}.sql`;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try { JSON.parse(trimmed); return `${clean}.json`; } catch {}
+  }
+  if (/(?:@keyframes|::-webkit-scrollbar|^\s*\.[a-z0-9_-]+\s*\{)/im.test(trimmed) && !/function\s+|const\s+|export\s+/.test(trimmed)) {
+    return `${clean}.css`;
+  }
+  if (/<[A-Z][A-Za-z0-9]*[\s\/>]|<[a-z]+[^>]*className=|React\.createElement/i.test(trimmed)) {
+    return `${clean}.tsx`;
+  }
+  return `${clean}.ts`;
+}
+
+export function buildGenesisManifestContract(userGoal: string, brandTitle: string): GenesisManifest {
+  const title = brandTitle || 'Averia App';
+  const goal = userGoal || 'Interactive Application';
+  const isGame = /\b(game|racing|race|car|drift|snake|pong|arcade|tetris|flappy|rpg|play|canvas|2d|3d|jump|score|runner|shooter|platformer)\b/i.test(goal);
+  const isRacing = /\b(race|racing|car|drift|garage|track|lap|nitro|speed)\b/i.test(goal);
+
+  let routes: GenesisRouteManifestEntry[];
+  if (isRacing) {
+    routes = [
+      { route: '/', label: 'Race Arena', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Playable canvas racing arena & live telemetry HUD' },
+      { route: '/garage', label: 'Garage', componentName: 'GaragePage', filePath: 'src/pages/AppPages.tsx', description: 'Car selection, upgrades & customization' },
+      { route: '/tracks', label: 'Tracks', componentName: 'TracksPage', filePath: 'src/pages/AppPages.tsx', description: 'Circuit selector & lap records' },
+      { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'High scores & time trial rankings' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio, controls & difficulty preferences' },
+    ];
+  } else if (isGame) {
+    routes = [
+      { route: '/', label: 'Play', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive game arena' },
+      { route: '/play', label: 'Arcade', componentName: 'PlayPage', filePath: 'src/pages/AppPages.tsx', description: 'Game arena wrapper' },
+      { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'High scores and rankings' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio & difficulty controls' },
+    ];
+  } else {
+    routes = [
+      { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive view' },
+      { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/AppPages.tsx', description: 'Searchable catalog & domain items' },
+      { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/AppPages.tsx', description: 'Active selection & line items' },
+      { route: '/checkout', label: 'Checkout', componentName: 'CheckoutPage', filePath: 'src/pages/AppPages.tsx', description: 'Confirmation & submission flow' },
+      { route: '/orders', label: 'Orders', componentName: 'OrdersPage', filePath: 'src/pages/AppPages.tsx', description: 'History & activity tracking' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Preferences & offline sync controls' },
+    ];
+  }
+
+  return {
+    appTitle: title,
+    userGoal: goal,
+    isGame,
+    mountId: 'app',
+    routes,
+    requiredFiles: [
+      'manifest.json',
+      'schema.sql',
+      'server/index.ts',
+      'src/lib/dataSdk.ts',
+      'src/lib/engine.ts',
+      'index.html',
+      'src/styles.css',
+      'src/components/ui.tsx',
+      'src/router.tsx',
+      'src/pages/HomePage.tsx',
+      'src/pages/AppPages.tsx',
+      'src/lib/qaGuard.ts',
+    ],
+  };
+}
+
 export interface GenesisWorkerResult {
   role: string;
   files: GenesisProjectFile[];
@@ -622,13 +788,29 @@ export function getGenesisBatchPrompt(
   batchId: string,
   userGoal: string,
   resolvedTitle: string,
-  sharedContract: string
+  sharedContract: string,
+  manifest?: GenesisManifest
 ): { batchName: string; prompt: string } {
   const title = resolvedTitle || 'Averia Project';
   const goal = userGoal || 'Full-Stack Application';
+  const resolvedManifest = manifest || buildGenesisManifestContract(goal, title);
+  const routeContractText = resolvedManifest.routes
+    .map(r => `  - "${r.route}" -> component ${r.componentName} (${r.filePath}) [label: "${r.label}"]`)
+    .join('\n');
+  const appPageRoutes = resolvedManifest.routes.filter(r => r.filePath.endsWith('AppPages.tsx'));
   const contract = sharedContract || `Application: ${title}\nRouter: window.__AVERIA_APP__\nStore: window.AveriaStore\nEngine: window.AveriaEngine\nPersistence: window.LocalDB (localStorage/IndexedDB)`;
 
-  const isGame = /\b(game|snake|pong|arcade|tetris|flappy|rpg|play|canvas|2d|jump|score|runner)\b/i.test(goal);
+  const isGame = resolvedManifest.isGame || /\b(game|snake|pong|arcade|tetris|flappy|rpg|play|canvas|2d|jump|score|runner)\b/i.test(goal);
+
+  const universalCodeStandards = `UNIVERSAL PRODUCTION STANDARDS (STRICTLY ENFORCED):
+- Output every file using: ===FILE: <exact-path-with-extension>=== followed by complete code and ===END_FILE===.
+- ALWAYS include explicit file extensions (.ts, .tsx, .css, .sql, .html, .json). NEVER output extensionless filenames.
+- NEVER write duplicate top-level declarations (const/let/function/class/export) or duplicate code blocks inside a file.
+- NEVER truncate mid-line or use placeholders like "// TODO", "// implement here", or "...".
+- REACT STATE IMMUTABILITY: Always update React state immutably (e.g., setItems(prev => prev.map(it => it.id === id ? { ...it, unlocked: true } : it))). NEVER mutate objects or state arrays directly.
+- VALID JSX: Always use className= (NEVER class=) inside .tsx/.jsx JSX elements.
+- SAFE NAVIGATION: Always define const nav = (p: string) => { if (typeof (window as any).__AVERIA_NAVIGATE__ === 'function') (window as any).__AVERIA_NAVIGATE__(p); else window.location.hash = '#' + p; }; and only navigate to routes listed in the Route Contract.
+- SINGLE REACT 18 MOUNT: Use ONLY the unified #app mount managed by the Averia runtime. NEVER call ReactDOM.render and NEVER overwrite window.__AVERIA_APP__ if it already exists.`;
 
   if (batchId === 'batch_foundation') {
     return {
@@ -637,19 +819,21 @@ export function getGenesisBatchPrompt(
 YOUR ABSOLUTE MANDATE: Build the exact application requested by the user: "${goal}".
 DO NOT generate an unrelated e-commerce store unless the user explicitly requested a shop or store!
 
-MANDATORY RULES:
-- Output every file using: ===FILE: <path>=== followed by complete, production-grade code.
-- ZERO conversational prose, ZERO placeholders, ZERO stubs (such as "// implement here").
-- Generate EXACTLY these 4 complete production files:
+${universalCodeStandards}
+
+MANDATORY FILES (EXACTLY these 4 complete files):
   1. schema.sql (Complete PostgreSQL DDL with tables, indices, and at least 10 authentic seed records matching "${goal}")
   2. server/index.ts (Complete Express REST API with full CRUD endpoints matching the domain)
-  3. src/lib/dataSdk.ts (Complete Client Data SDK backed by window.LocalDB, defining DataSDK, AveriaStore, and domain interfaces)
-  4. src/lib/engine.ts (${isGame ? 'Full 60FPS canvas game loop, collision detection, player controls, Web Audio synthesizer' : 'Core business calculation algorithms, data ranking, analytics, and domain logic'})
+  3. src/lib/dataSdk.ts (Complete Client Data SDK backed by window.LocalDB, defining DataSDK, AveriaStore, and domain interfaces with immutable updates)
+  4. src/lib/engine.ts (${isGame ? 'Full 60FPS canvas game loop, collision detection, player controls, Web Audio synthesizer, complete methods with zero truncated lines' : 'Core business calculation algorithms, data ranking, analytics, and domain logic'})
 
 SHARED CONTRACT:
 ${contract}
 
-Output all 4 complete files in ===FILE: <path>=== format immediately:`
+MANIFEST ROUTE CONTRACT:
+${routeContractText}
+
+Output all 4 complete files in ===FILE: <path>=== ... ===END_FILE=== format immediately:`
     };
   }
 
@@ -659,50 +843,98 @@ Output all 4 complete files in ===FILE: <path>=== format immediately:`
       prompt: `You are the UI Shell & Router Architecture Team for "${title}" (${goal}).
 YOUR MANDATE: Generate the modern responsive HTML5 shell, CSS design system, reusable React UI components, and the client-side SPA router for "${title}".
 
-MANDATORY RULES:
-- Output every file using: ===FILE: <path>=== followed by complete code.
+${universalCodeStandards}
+
+MANDATORY RULES FOR SHELL & ROUTER:
 - ZERO external npm imports (use React globally from window.React, and use FontAwesome icons).
-- Navigation links/buttons MUST use both onclick="if(window.__AVERIA_NAVIGATE__) window.__AVERIA_NAVIGATE__('/...'); else if(window.__AVERIA_APP__) window.__AVERIA_APP__.navigate('/...');" and href="#/..." for dual routing.
-- Generate EXACTLY these 4 complete production files:
-  1. index.html (Responsive HTML5 shell with brand navbar, main viewport <main id="app" class="flex-1 w-full min-h-screen"></main> with ZERO static placeholder text inside so React mounts cleanly, modal-root, toast-container, and script manifest)
-  2. src/styles.css (Modern CSS tokens, animations, custom scrollbars, and dark theme utility styles)
-  3. src/components/ui.tsx (Reusable Button, Card, Modal, Input, Badge, Tabs attached to window.UI and window: window.Button = Button; window.Card = Card; window.Modal = Modal; window.Input = Input;)
-  4. src/router.tsx (Complete client router that ALWAYS resolves pages via window.HomePage, window.AppPages, and window.__RESOLVE_ROUTE_COMPONENT__ instead of unbundled ESM imports. Mounts cleanly to document.getElementById('app') and listens to 'hashchange' and 'averia:navigate')
+- EVERY navigation link/button in index.html MUST map 1-to-1 to a route in the MANIFEST ROUTE CONTRACT below, and call:
+  onclick="if(window.__AVERIA_NAVIGATE__) window.__AVERIA_NAVIGATE__('/...'); else window.location.hash='#/...';"
+- index.html MUST have <main id="app" class="flex-1 w-full min-h-screen"></main> with ZERO static placeholder text inside.
+- All <script> tags referencing .ts/.tsx files MUST use type="text/babel" data-presets="react,typescript". Never put TypeScript type annotations inside plain <script> tags.
+- src/router.tsx MUST NOT overwrite window.__AVERIA_APP__ if already defined, MUST NOT call ReactDOM.render, and MUST use ReactDOM.createRoot cleanly on #app, listening to both 'hashchange' and 'averia:navigate' (supporting both e.detail.path and e.detail.route).
+
+MANIFEST ROUTE CONTRACT (1-TO-1 MAPPING):
+${routeContractText}
+
+GENERATE EXACTLY THESE 4 COMPLETE FILES:
+  1. index.html
+  2. src/styles.css
+  3. src/components/ui.tsx (Reusable Button, Card, Modal, Input, Badge, Tabs attached to window.UI and window)
+  4. src/router.tsx
 
 SHARED CONTRACT:
 ${contract}
 
-Output all 4 complete files in ===FILE: <path>=== format immediately:`
+Output all 4 complete files in ===FILE: <path>=== ... ===END_FILE=== format immediately:`
     };
   }
 
   // batch_views_qa
+  const requiredComponentsList = appPageRoutes.map(r => `${r.componentName} (for route "${r.route}")`).join(', ');
   return {
     batchName: 'Application Views & Runtime Guard',
     prompt: `You are the Lead Frontend & QA Architect for "${title}" (${goal}).
 YOUR MANDATE: Generate the primary interactive view, secondary multi-page views, and runtime security guard for "${title}".
 Tailor all views strictly to the user's requested application: "${goal}".
-${isGame ? 'Create an authentic, fully playable HTML5 Canvas Game with live score HUD, controls, game-over screen, and leaderboards.' : 'Create a rich, multi-page responsive application with authentic domain cards, forms, filters, and modal dialogs.'}
+${isGame ? 'Create an authentic, fully playable HTML5 Canvas Game with live score HUD, controls, game-over screen, and secondary views.' : 'Create a rich, multi-page responsive application with authentic domain cards, forms, filters, and modal dialogs.'}
 
-MANDATORY RULES:
-- Output every file using: ===FILE: <path>=== followed by complete code.
-- ZERO external npm imports. Use window.React, window.ReactDOM, and window.LocalDB.
-- Generate EXACTLY these 3 complete production files:
-  1. src/pages/HomePage.tsx (Primary interactive view: ${isGame ? 'Playable HTML5 Canvas Game' : 'Hero banner, domain data grid/dashboard, search, filter tabs, interactive detail modal'}. ALWAYS attaches window.HomePage = HomePage; window.__AVERIA_PAGES__ = window.__AVERIA_PAGES__ || {}; window.__AVERIA_PAGES__.HomePage = HomePage; window.__AVERIA_PAGES__['/'] = HomePage; export default HomePage; Renders COMPLETE, rich domain content with buttons calling window.__AVERIA_NAVIGATE__('/...'))
-  2. src/pages/AppPages.tsx (Secondary multi-page views matching domain: e.g. ExplorePage, CartPage, OrdersPage, SettingsPage, LeaderboardPage, PlayPage, AdminDashboard. ALWAYS attaches EVERY inner page component both individually: window.ExplorePage = ...; window.CartPage = ...; AND as window.AppPages = { ... }; AND registers on window.__AVERIA_PAGES__. Includes full interactive state, forms, lists, modals, and window.__AVERIA_NAVIGATE__('/...') on every button/link)
-  3. src/lib/qaGuard.ts (Runtime security guard: sanitizeHTML, safeJSONParse, showToast, runHealthCheck)
+${universalCodeStandards}
+
+MANIFEST ROUTE CONTRACT (EVERY ROUTE MUST HAVE A REAL EXPORTED COMPONENT):
+${routeContractText}
+
+MANDATORY FILES (EXACTLY these 3 complete files):
+  1. src/pages/HomePage.tsx — Exports HomePage for route "/". Attaches window.HomePage = HomePage; window.__AVERIA_PAGES__ = window.__AVERIA_PAGES__ || {}; window.__AVERIA_PAGES__.HomePage = HomePage; window.__AVERIA_PAGES__['/'] = HomePage; export default HomePage;
+  2. src/pages/AppPages.tsx — MUST implement and export EVERY secondary page component from the Manifest Route Contract: ${requiredComponentsList || 'ExplorePage, SettingsPage'}. Attach EVERY component individually on window AND in window.AppPages AND in window.__AVERIA_PAGES__ (including route keys like window.__AVERIA_PAGES__['/settings'] = SettingsPage). Every interactive action uses immutable React state updates and persists via window.LocalDB / window.AveriaStore.
+  3. src/lib/qaGuard.ts — Runtime security guard: sanitizeHTML, safeJSONParse, showToast, runHealthCheck.
 
 SHARED CONTRACT:
 ${contract}
 
-Output all 3 complete files in ===FILE: <path>=== format immediately:`
+Output all 3 complete files in ===FILE: <path>=== ... ===END_FILE=== format immediately:`
   };
 }
 
+/**
+ * Strips accidental duplicate whole-file blocks inside a single file buffer
+ * (e.g. when a stream concatenated the same module twice).
+ */
+export function deduplicateFileContent(content: string, filePath: string): string {
+  const trimmed = (content || '').trim();
+  if (!trimmed || trimmed.length < 120) return trimmed;
+  const lower = filePath.toLowerCase();
+
+  // Check for exact or near-exact repeated halves
+  const lines = trimmed.split('\n');
+  if (lines.length >= 20) {
+    const firstNonEmpty = lines.find(l => l.trim().length > 10)?.trim();
+    if (firstNonEmpty) {
+      for (let i = Math.floor(lines.length * 0.35); i < lines.length - 5; i++) {
+        if (lines[i].trim() === firstNonEmpty) {
+          const secondStart = lines.slice(i, i + 4).join('\n').trim();
+          const firstStart = lines.slice(0, 4).join('\n').trim();
+          if (secondStart === firstStart) {
+            return lines.slice(0, i).join('\n').trim();
+          }
+        }
+      }
+    }
+  }
+
+  // For HTML, if multiple <!DOCTYPE html> blocks were concatenated, keep the last complete or first complete doc
+  if (lower.endsWith('.html')) {
+    const docMatches = trimmed.match(/<!DOCTYPE\s+html[\s\S]*?<\/html>/gi);
+    if (docMatches && docMatches.length > 1) {
+      return docMatches[docMatches.length - 1].trim();
+    }
+  }
+
+  return trimmed;
+}
+
 export function extractFencedProjectFiles(text: string): GenesisProjectFile[] {
-  const files: GenesisProjectFile[] = [];
-  if (!text) return files;
-  const seen = new Set<string>();
+  if (!text) return [];
+  const fileMap = new Map<string, GenesisProjectFile>();
 
   const getLanguageFromPath = (cleanPath: string): string => {
     if (cleanPath.endsWith('.html')) return 'html';
@@ -715,26 +947,32 @@ export function extractFencedProjectFiles(text: string): GenesisProjectFile[] {
     return 'javascript';
   };
 
+  const upsertAtomic = (rawPath: string, rawContent: string, explicitLang?: string) => {
+    let body = (rawContent || '').trim();
+    body = body.replace(/===END_FILE===/gi, '').replace(/```+$/g, '').trim();
+    const innerBlock = body.match(/^```[a-zA-Z0-9_\-]*\s*([\s\S]*?)```$/);
+    if (innerBlock) body = innerBlock[1].trim();
+    if (!body || body.length < 2) return;
+
+    const cleanPath = ensureCanonicalFileExtension(rawPath, body);
+    const deduped = deduplicateFileContent(body, cleanPath);
+    const key = cleanPath.toLowerCase();
+
+    // Single-write atomic replacement: if re-emitted, keep the newer complete replacement rather than merging
+    fileMap.set(key, {
+      path: cleanPath,
+      content: deduped,
+      language: explicitLang || getLanguageFromPath(cleanPath),
+    });
+  };
+
   // 1. Match ===FILE: <path>=== ... ===END_FILE=== or next ===FILE:
   const markerRegex = /(?:===FILE:\s*([^\n\r=]+?)\s*===|(?:\/\*+|\/{2,})\s*===FILE:\s*([^\n\r=]+?)\s*===\s*\*?\/?)[\r\n]+([\s\S]*?)(?=(?:===FILE:|\/\*+\s*===FILE:|\/{2,}\s*===FILE:|$))/gi;
   let mMatch: RegExpExecArray | null;
   while ((mMatch = markerRegex.exec(text)) !== null) {
     const rawPath = (mMatch[1] || mMatch[2] || '').trim();
-    if (!rawPath || !rawPath.includes('.')) continue;
-    const cleanPath = rawPath.replace(/^[\\\/]+/, '').trim();
-    if (seen.has(cleanPath)) continue;
-    seen.add(cleanPath);
-
-    let content = mMatch[3].trim();
-    content = content.replace(/===END_FILE===/gi, '').replace(/```+$/g, '').trim();
-    const innerBlock = content.match(/^```[a-zA-Z0-9_\-]*\s*([\s\S]*?)```$/);
-    if (innerBlock) content = innerBlock[1].trim();
-
-    files.push({
-      path: cleanPath,
-      content,
-      language: getLanguageFromPath(cleanPath),
-    });
+    if (!rawPath) continue;
+    upsertAtomic(rawPath, mMatch[3]);
   }
 
   // 2. Also match standard fenced code blocks: ```[lang]:[filepath] ... ``` or ```file:[filepath] ... ```
@@ -745,18 +983,10 @@ export function extractFencedProjectFiles(text: string): GenesisProjectFile[] {
     if (!rawPath.includes('.') && !rawPath.includes('/') && !rawPath.includes('\\')) {
       continue;
     }
-    const cleanPath = rawPath.replace(/^[\\\/]+/, '').replace(/^file:/i, '').trim();
-    if (seen.has(cleanPath)) continue;
-    seen.add(cleanPath);
-
-    files.push({
-      path: cleanPath,
-      content: match[3],
-      language: match[1] || getLanguageFromPath(cleanPath),
-    });
+    upsertAtomic(rawPath, match[3], match[1]);
   }
 
-  return files;
+  return Array.from(fileMap.values());
 }
 
 /**
@@ -1048,7 +1278,7 @@ export async function streamGeminiRoleDirect({
           if (role === 'qa_security' && (f.path.includes('qa') || f.path.includes('guard'))) {
             return { ...f, path: 'src/lib/qaGuard.ts' };
           }
-          return f;
+          return { ...f, path: ensureCanonicalFileExtension(f.path, f.content) };
         });
 
         // Single fallback if code block missing fence name
@@ -1110,6 +1340,7 @@ export async function streamGenesisBatchDirect({
   resolvedTitle,
   sharedContract,
   availableKeys,
+  manifest,
   onChunk,
   onModelCascade,
   onKeyRotate,
@@ -1119,6 +1350,7 @@ export async function streamGenesisBatchDirect({
   resolvedTitle: string;
   sharedContract: string;
   availableKeys: string[];
+  manifest?: GenesisManifest;
   onChunk: (delta: string, bytes: number, files: GenesisProjectFile[]) => void;
   onModelCascade?: (model: string) => void;
   onKeyRotate?: (newSlot: number) => void;
@@ -1127,7 +1359,7 @@ export async function streamGenesisBatchDirect({
     throw new Error('No Gemini API keys available. Please add at least 1 Gemini API key.');
   }
 
-  const batchConfig = getGenesisBatchPrompt(batch.batchId, userGoal, resolvedTitle, sharedContract);
+  const batchConfig = getGenesisBatchPrompt(batch.batchId, userGoal, resolvedTitle, sharedContract, manifest);
   const userPrompt = `Generate all required files for "${resolvedTitle}" (${userGoal}) in ${batch.batchName}. Follow the system instructions strictly and output every file with ===FILE: <path>=== and complete, production-grade code.`;
 
   const getHealthyKeys = () => {
@@ -1519,9 +1751,17 @@ export function synthesizeDeterministicProject(
 
   const title = brandTitle || 'Averia App';
   const goal = userGoal || 'Interactive Application';
-  const isGame = /\b(game|snake|pong|arcade|tetris|flappy|rpg|play|canvas|2d|jump|score|runner)\b/i.test(goal);
+  const manifest = buildGenesisManifestContract(goal, title);
+  const isGame = manifest.isGame;
 
   const files: GenesisProjectFile[] = [];
+
+  // 0. manifest.json (Strict Route & Component Contract)
+  files.push({
+    path: 'manifest.json',
+    language: 'json',
+    content: JSON.stringify(manifest, null, 2),
+  });
 
   // 1. schema.sql
   files.push({
@@ -1785,7 +2025,7 @@ export default { Button, Card };`,
   files.push({
     path: 'src/router.tsx',
     language: 'tsx',
-    content: `// Multi-Page SPA Client Router for ${title}
+    content: `// Multi-Page SPA Client Router for ${title} (Unified React 18 createRoot on #app)
 class AveriaRouter {
   private routes: Record<string, any> = {};
 
@@ -1793,50 +2033,51 @@ class AveriaRouter {
     if (path && component) this.routes[path.toLowerCase()] = component;
   }
 
-  navigate(path: string) {
+  navigate(path: string, params?: any) {
     if (typeof window !== 'undefined' && typeof (window as any).__AVERIA_NAVIGATE__ === 'function') {
-      (window as any).__AVERIA_NAVIGATE__(path);
+      (window as any).__AVERIA_NAVIGATE__(path, params);
     } else {
       const clean = path.startsWith('#') ? path : '#/' + path.replace(/^\\/+/, '');
       window.location.hash = clean;
-      this.mount();
+      this.mount(clean, params);
     }
   }
 
-  mount() {
-    const raw = (window.location.hash || '#/').replace(/^#\\/?/, '').toLowerCase();
+  mount(explicitPath?: string, params?: any) {
+    const rawSource = explicitPath || window.location.hash || '#/';
+    const raw = rawSource.replace(/^#\\/?/, '').toLowerCase();
     const clean = '/' + (raw.split('?')[0] || '');
-    
-    // Resolve dynamically via universal route component resolver
+
     let comp = null;
     if (typeof (window as any).__RESOLVE_ROUTE_COMPONENT__ === 'function') {
       comp = (window as any).__RESOLVE_ROUTE_COMPONENT__(clean);
     }
     if (!comp) comp = this.routes[clean] || this.routes['/'] || (window as any).HomePage;
-    
+
     const container = document.getElementById('app') || document.getElementById('root');
     if (!container || !comp) return;
 
-    container.innerHTML = '';
-    if (comp.render && typeof comp.render === 'function') {
-      comp.render();
-    } else if (window.ReactDOM && (window.ReactDOM as any).createRoot) {
-      if (!(window as any).__router_root__) {
-        (window as any).__router_root__ = (window.ReactDOM as any).createRoot(container);
+    if ((window as any).ReactDOM && typeof (window as any).ReactDOM.createRoot === 'function' && (window as any).React) {
+      if (!(window as any).__averia_react_root__) {
+        container.innerHTML = '';
+        (window as any).__averia_react_root__ = (window as any).ReactDOM.createRoot(container);
       }
-      (window as any).__router_root__.render(React.createElement(comp));
-    } else if (window.ReactDOM && (window.ReactDOM as any).render) {
-      (window as any).ReactDOM.render(React.createElement(comp), container);
+      (window as any).__averia_react_root__.render((window as any).React.createElement(comp, params || {}));
     }
   }
 }
 
 const router = new AveriaRouter();
 if (typeof window !== 'undefined') {
-  (window as any).__AVERIA_APP__ = router;
-  (window as any).__AVERIA_ROUTER__ = router;
+  if (!(window as any).__AVERIA_APP__) {
+    (window as any).__AVERIA_APP__ = router;
+  }
+  (window as any).__AVERIA_ROUTER__ = (window as any).__AVERIA_ROUTER__ || router;
   window.addEventListener('hashchange', () => router.mount());
-  window.addEventListener('averia:navigate', () => router.mount());
+  window.addEventListener('averia:navigate', (e: any) => {
+    const nextPath = e?.detail?.path || e?.detail?.route || window.location.hash || '/';
+    router.mount(nextPath, e?.detail?.params);
+  });
 }
 export default router;`,
   });
@@ -2141,13 +2382,15 @@ export function HomePage() {
   );
 }
 
-HomePage.render = function() {
+HomePage.render = function(params?: any) {
   const container = document.getElementById('app') || document.getElementById('root');
   if (!container) return;
-  container.innerHTML = '';
   if (window.ReactDOM && (window.ReactDOM as any).createRoot) {
-    if (!(window as any).__root__) (window as any).__root__ = (window.ReactDOM as any).createRoot(container);
-    (window as any).__root__.render(React.createElement(HomePage));
+    if (!(window as any).__averia_react_root__) {
+      container.innerHTML = '';
+      (window as any).__averia_react_root__ = (window.ReactDOM as any).createRoot(container);
+    }
+    (window as any).__averia_react_root__.render(React.createElement(HomePage, params || {}));
   }
 };
 
@@ -2224,13 +2467,15 @@ export function HomePage() {
   );
 }
 
-HomePage.render = function() {
+HomePage.render = function(params?: any) {
   const container = document.getElementById('app') || document.getElementById('root');
   if (!container) return;
-  container.innerHTML = '';
   if (window.ReactDOM && (window.ReactDOM as any).createRoot) {
-    if (!(window as any).__root__) (window as any).__root__ = (window.ReactDOM as any).createRoot(container);
-    (window as any).__root__.render(React.createElement(HomePage));
+    if (!(window as any).__averia_react_root__) {
+      container.innerHTML = '';
+      (window as any).__averia_react_root__ = (window.ReactDOM as any).createRoot(container);
+    }
+    (window as any).__averia_react_root__.render(React.createElement(HomePage, params || {}));
   }
 };
 
@@ -2512,68 +2757,356 @@ export interface FileAuditResult {
   path: string;
   hasErrors: boolean;
   issues: string[];
+  structuredErrors?: GenesisVerifyError[];
 }
 
-export function auditFileStructuralIntegrity(file: GenesisProjectFile, userGoal: string, brandTitle: string): FileAuditResult {
+/**
+ * Lexical delimiter & truncation scanner for JS/TS/TSX/CSS.
+ * Accurately ignores string literals, template literals, and comments.
+ */
+function scanCodeBalanceAndTruncation(content: string, isCss = false): { issues: string[]; line: number } {
   const issues: string[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let line = 1;
+
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    const next = content[i + 1] || '';
+    const prev = content[i - 1] || '';
+
+    if (ch === '\n') {
+      line++;
+      inLineComment = false;
+      continue;
+    }
+    if (inLineComment) continue;
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+
+    if (inSingle) {
+      if (ch === "'" && prev !== '\\') inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"' && prev !== '\\') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '`' && prev !== '\\') inTemplate = false;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+
+    if (ch === "'" && !isCss) { inSingle = true; continue; }
+    if (ch === '"' && !isCss) { inDouble = true; continue; }
+    if (ch === '`' && !isCss) { inTemplate = true; continue; }
+
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth--;
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth--;
+
+    if (braceDepth < 0) {
+      issues.push(`Unexpected closing '}' near line ${line}.`);
+      braceDepth = 0;
+    }
+    if (parenDepth < 0) {
+      issues.push(`Unexpected closing ')' near line ${line}.`);
+      parenDepth = 0;
+    }
+    if (bracketDepth < 0) {
+      issues.push(`Unexpected closing ']' near line ${line}.`);
+      bracketDepth = 0;
+    }
+  }
+
+  if (inBlockComment) issues.push('Unclosed block comment /* ... */ (possible truncation).');
+  if (inSingle || inDouble || inTemplate) issues.push('Unclosed string or template literal (mid-line truncation detected).');
+  if (braceDepth !== 0) issues.push(`Unbalanced curly braces '{' vs '}' (remaining open: ${braceDepth}).`);
+  if (parenDepth !== 0) issues.push(`Unbalanced parentheses '(' vs ')' (remaining open: ${parenDepth}).`);
+  if (bracketDepth !== 0) issues.push(`Unbalanced square brackets '[' vs ']' (remaining open: ${bracketDepth}).`);
+
+  if (!isCss) {
+    const lastLine = (content.trim().split('\n').pop() || '').trim();
+    if (/(?:\.|=>|[=+\-*,:([]|&&|\|\|)$/.test(lastLine) && !lastLine.endsWith('++') && !lastLine.endsWith('--')) {
+      issues.push(`File appears truncated mid-statement on final line: "${lastLine.slice(-40)}".`);
+    }
+  }
+
+  return { issues, line };
+}
+
+/**
+ * Checks for duplicate top-level declarations (const/let/var/function/class/export default)
+ * at brace depth 0.
+ */
+function findDuplicateTopLevelDeclarations(content: string): Array<{ name: string; line: number }> {
+  const duplicates: Array<{ name: string; line: number }> = [];
+  const declared = new Set<string>();
+  let exportDefaultCount = 0;
+  let depth = 0;
+  const lines = content.split('\n');
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const rawLine = lines[idx];
+    const trimmed = rawLine.trim();
+
+    if (depth === 0 && trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('/*') && !trimmed.startsWith('*')) {
+      if (/^export\s+default\b/.test(trimmed)) {
+        exportDefaultCount++;
+        if (exportDefaultCount > 1) {
+          duplicates.push({ name: 'export default', line: idx + 1 });
+        }
+      }
+      const declMatch = trimmed.match(/^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/);
+      if (declMatch) {
+        const name = declMatch[1];
+        if (declared.has(name)) {
+          duplicates.push({ name, line: idx + 1 });
+        } else {
+          declared.add(name);
+        }
+      }
+    }
+
+    // Rough depth update per line ignoring strings
+    const stripped = trimmed.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '');
+    for (const ch of stripped) {
+      if (ch === '{') depth++;
+      else if (ch === '}') depth = Math.max(0, depth - 1);
+    }
+  }
+
+  return duplicates;
+}
+
+export function auditFileStructuralIntegrity(
+  file: GenesisProjectFile,
+  _userGoal: string,
+  _brandTitle: string,
+  manifest?: GenesisManifest
+): FileAuditResult {
+  const issues: string[] = [];
+  const structuredErrors: GenesisVerifyError[] = [];
   const content = (file.content || '').trim();
   const path = file.path.toLowerCase();
+  const totalLines = content ? content.split('\n').length : 0;
+
+  const pushError = (message: string, rule: string, line = totalLines || 1) => {
+    issues.push(message);
+    structuredErrors.push({ file: file.path, line, message, rule });
+  };
+
+  // 0. File extension enforcement
+  if (!/\.[a-zA-Z0-9]{1,8}$/.test(path) && !/^dockerfile$/i.test(path)) {
+    pushError(`File "${file.path}" is missing an explicit extension (.ts, .tsx, .css, .sql, .html, .json).`, 'missing-extension', 1);
+  }
 
   // 1. Length check
-  if (content.length < 60) {
-    issues.push(`File is too short (${content.length} chars) - potential incomplete stub.`);
+  if (content.length < 40) {
+    pushError(`File is too short (${content.length} chars) - potential incomplete stub.`, 'empty-or-stub', 1);
   }
 
   // 2. Placeholder/stub check
-  if (/\b(?:TODO|FIXME|\/\/ implement here|\/\/ write code here|\/\* placeholder \*\/|\/\/ stub)\b/i.test(content)) {
-    issues.push('Contains unfinished TODO or placeholder comments.');
+  if (/\b(?:TODO|FIXME)\b|\/\/\s*(?:implement here|write code here|stub)\b|\/\*\s*placeholder\s*\*\//i.test(content)) {
+    pushError('Contains unfinished TODO or placeholder comments.', 'no-placeholders', 1);
   }
 
-  // 3. React / UI export check
+  // 3. Language-specific completeness & syntax balance checks
+  if (path.endsWith('.json')) {
+    try {
+      JSON.parse(content);
+    } catch (jsonErr: any) {
+      pushError(`Invalid JSON syntax: ${jsonErr.message}`, 'json-parse', totalLines);
+    }
+  } else if (path.endsWith('.html')) {
+    if (!/<\/html>/i.test(content) && !/<\/body>/i.test(content)) {
+      pushError('HTML document is missing closing </body> or </html> tag (truncated).', 'html-truncated', totalLines);
+    }
+    if (!content.includes('id="app"') && !content.includes("id='app'") && !content.includes('id="root"')) {
+      pushError('index.html is missing <main id="app"> mount container.', 'missing-mount-point', 1);
+    }
+    // Check inline <script> blocks without babel presets for TypeScript annotations
+    const plainScripts = content.matchAll(/<script(?![^>]*(?:type=["']text\/babel["']|src=))[^>]*>([\s\S]*?)<\/script>/gi);
+    for (const m of plainScripts) {
+      const body = m[1] || '';
+      if (/\(\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*:\s*(?:string|number|boolean|any|Record<|React\.)/m.test(body)) {
+        pushError('Plain non-Babel <script> tag contains raw TypeScript type annotations.', 'ts-in-plain-script', 1);
+      }
+    }
+  } else if (path.endsWith('.css')) {
+    const bal = scanCodeBalanceAndTruncation(content, true);
+    for (const iss of bal.issues) pushError(iss, 'css-balance', bal.line);
+  } else if (/\.(ts|tsx|js|jsx)$/i.test(path) && !path.endsWith('.d.ts')) {
+    const bal = scanCodeBalanceAndTruncation(content, false);
+    for (const iss of bal.issues) pushError(iss, 'syntax-balance', bal.line);
+
+    const dups = findDuplicateTopLevelDeclarations(content);
+    for (const d of dups) {
+      pushError(`Duplicate top-level declaration "${d.name}" at line ${d.line}.`, 'duplicate-declaration', d.line);
+    }
+
+    if (/\bReactDOM\.render\s*\(/.test(content)) {
+      pushError('Legacy ReactDOM.render() detected; must use unified React 18 createRoot() on #app.', 'legacy-reactdom-render', 1);
+    }
+
+    if (/\.(tsx|jsx)$/i.test(path)) {
+      if (/<[a-zA-Z][a-zA-Z0-9]*\b[^>]*\sclass=["'][^"']*["']/.test(content)) {
+        pushError('Invalid JSX attribute "class=" found; must use "className=".', 'jsx-class-attribute', 1);
+      }
+      const openDiv = (content.match(/<div\b/g) || []).length;
+      const closeDiv = (content.match(/<\/div>/g) || []).length;
+      if (Math.abs(openDiv - closeDiv) > 2) {
+        pushError(`JSX <div> tag imbalance (${openDiv} opening vs ${closeDiv} closing).`, 'jsx-tag-imbalance', totalLines);
+      }
+    }
+  }
+
+  // 4. React / UI export & contract checks
   if (path.endsWith('homepage.tsx') || path.endsWith('homepage.jsx')) {
     if (!content.includes('HomePage') && !content.includes('export default')) {
-      issues.push('HomePage does not export a primary component.');
+      pushError('HomePage does not export a primary component.', 'missing-homepage-export', 1);
     }
     if (!content.includes('window.HomePage') && !content.includes('window.__AVERIA_PAGES__')) {
-      issues.push('HomePage does not attach to window.HomePage or window.__AVERIA_PAGES__.');
+      pushError('HomePage does not attach to window.HomePage or window.__AVERIA_PAGES__.', 'missing-window-registration', 1);
     }
   }
 
   if (path.endsWith('apppages.tsx') || path.endsWith('apppages.jsx')) {
     if (!content.includes('window.AppPages') && !content.includes('export') && !content.includes('window.__AVERIA_PAGES__')) {
-      issues.push('AppPages does not export sub-page components.');
+      pushError('AppPages does not export sub-page components.', 'missing-apppages-export', 1);
+    }
+    if (manifest) {
+      for (const r of manifest.routes) {
+        if (r.filePath.endsWith('AppPages.tsx') && !new RegExp(`\\b${r.componentName}\\b`).test(content)) {
+          pushError(`Manifest route "${r.route}" requires component "${r.componentName}" in AppPages.tsx, but it is missing.`, 'manifest-route-missing-component', 1);
+        }
+      }
     }
   }
 
   if (path.endsWith('router.tsx')) {
-    if (!content.includes('window.__AVERIA_APP__') && !content.includes('window.__AVERIA_ROUTER__') && !content.includes('router') && !content.includes('Router')) {
-      issues.push('Router does not attach to window.__AVERIA_APP__ or window.__AVERIA_ROUTER__.');
+    if (!content.includes('window.__AVERIA_APP__') && !content.includes('window.__AVERIA_ROUTER__') && !content.includes('Router')) {
+      pushError('Router does not register with window.__AVERIA_APP__ or window.__AVERIA_ROUTER__.', 'missing-router-registration', 1);
+    }
+    if (/\(window as any\)\.__AVERIA_APP__\s*=\s*router\s*;/.test(content) && !content.includes('!((window as any).__AVERIA_APP__)') && !content.includes('if (!window.__AVERIA_APP__)')) {
+      pushError('router.tsx unconditionally overwrites window.__AVERIA_APP__ instead of guarding existing runtime bus.', 'router-overwrite-averia-app', 1);
     }
   }
 
   if (path.endsWith('ui.tsx')) {
     if (!content.includes('Button') && !content.includes('Card') && !content.includes('window.UI')) {
-      issues.push('UI primitives do not export standard Button/Card components.');
+      pushError('UI primitives do not export standard Button/Card components.', 'missing-ui-exports', 1);
     }
-  }
-
-  // 4. JSX tag balance check
-  const openDiv = (content.match(/<div\b/g) || []).length;
-  const closeDiv = (content.match(/<\/div>/g) || []).length;
-  if (Math.abs(openDiv - closeDiv) > 4) {
-    issues.push(`Severe JSX div tag imbalance detected (${openDiv} opening vs ${closeDiv} closing).`);
   }
 
   return {
     path: file.path,
     hasErrors: issues.length > 0,
     issues,
+    structuredErrors,
   };
 }
 
 /**
+ * Cross-file contract & route consistency audit across all generated files.
+ */
+export function auditProjectCrossFileIntegrity(
+  files: GenesisProjectFile[],
+  manifest?: GenesisManifest
+): GenesisVerifyError[] {
+  const errors: GenesisVerifyError[] = [];
+  const homeFile = files.find(f => /HomePage\.(tsx|jsx)$/i.test(f.path));
+  const appPagesFile = files.find(f => /AppPages\.(tsx|jsx)$/i.test(f.path));
+  const indexFile = files.find(f => /(^|\/)index\.html$/i.test(f.path));
+
+  const pagesContent = `${homeFile?.content || ''}\n${appPagesFile?.content || ''}`;
+
+  // Collect exported component names from HomePage & AppPages
+  const exportedComponents = new Set<string>();
+  const compMatches = pagesContent.matchAll(/(?:export\s+(?:default\s+)?function|function|const|class)\s+([A-Z][A-Za-z0-9_$]*)\b/g);
+  for (const m of compMatches) {
+    exportedComponents.add(m[1].toLowerCase());
+  }
+
+  // Verify every manifest route maps 1-to-1 to a real component
+  if (manifest) {
+    for (const r of manifest.routes) {
+      if (!exportedComponents.has(r.componentName.toLowerCase())) {
+        errors.push({
+          file: r.filePath,
+          line: 1,
+          message: `Route "${r.route}" in manifest expects exported component "${r.componentName}", which was not found.`,
+          rule: 'cross-file-missing-route-component',
+        });
+      }
+    }
+  }
+
+  // Scan nav targets in index.html & pages to ensure no dead route links exist
+  const navRoutes = new Set<string>();
+  const allCode = files.filter(f => /\.(html|tsx|jsx|ts|js)$/i.test(f.path)).map(f => f.content).join('\n');
+  const navCallMatches = allCode.matchAll(/(?:__AVERIA_NAVIGATE__|__AVERIA_APP__\.navigate|__AVERIA_ROUTER__\.navigate|nav)\(\s*['"](\/[a-zA-Z0-9_-]*)['"]/g);
+  for (const m of navCallMatches) {
+    if (m[1] && m[1] !== '/') navRoutes.add(m[1].toLowerCase());
+  }
+  const hashHrefMatches = (indexFile?.content || '').matchAll(/href=['"]#(\/[a-zA-Z0-9_-]+)['"]/g);
+  for (const m of hashHrefMatches) {
+    if (m[1] && m[1] !== '/') navRoutes.add(m[1].toLowerCase());
+  }
+
+  for (const routePath of navRoutes) {
+    const seg = routePath.replace(/^\//, '').split('/')[0];
+    const inManifest = manifest?.routes.some(r => r.route.toLowerCase() === routePath);
+    const hasMatchingComponent = Array.from(exportedComponents).some(c => c === seg || c === `${seg}page` || c === `${seg}view` || c.includes(seg));
+    if (!inManifest && !hasMatchingComponent && appPagesFile) {
+      errors.push({
+        file: appPagesFile.path,
+        line: 1,
+        message: `Navigation links reference route "${routePath}" which has no matching page component in AppPages.tsx.`,
+        rule: 'cross-file-unmapped-nav-route',
+      });
+    }
+  }
+
+  // Verify index.html exists and mounts #app
+  if (!indexFile) {
+    errors.push({ file: 'index.html', line: 1, message: 'Missing index.html entry shell.', rule: 'missing-index-html' });
+  } else if (!indexFile.content.includes('id="app"') && !indexFile.content.includes("id='app'") && !indexFile.content.includes('id="root"')) {
+    errors.push({ file: 'index.html', line: 1, message: 'index.html does not contain <main id="app"> mount container.', rule: 'missing-app-mount' });
+  }
+
+  return errors;
+}
+
+/**
  * Targeted In-Build Self-Healing pass:
- * Calls Gemini directly to repair a specific file that failed Babel compilation or runtime check.
+ * Calls Gemini directly to repair a specific file that failed syntax, completeness, or cross-file checks.
  */
 export async function selfHealFileWithGemini({
   file,
@@ -2582,6 +3115,7 @@ export async function selfHealFileWithGemini({
   brandTitle,
   survivor,
   availableKeys = [],
+  manifest,
 }: {
   file: GenesisProjectFile;
   error: string;
@@ -2589,18 +3123,25 @@ export async function selfHealFileWithGemini({
   brandTitle: string;
   survivor?: SurvivorInfo;
   availableKeys?: string[];
+  manifest?: GenesisManifest;
 }): Promise<string> {
+  const routeContract = manifest
+    ? `\nMANIFEST ROUTE CONTRACT (EVERY ROUTE MUST BE IMPLEMENTED):\n${manifest.routes.map(r => `- "${r.route}" -> ${r.componentName} (${r.filePath})`).join('\n')}`
+    : '';
+
   const prompt = `You are the Lead Senior Self-Healing Compiler Engineer.
-The file "${file.path}" for "${brandTitle}" (${userGoal}) failed Babel syntax validation with this error:
+The file "${file.path}" for "${brandTitle}" (${userGoal}) failed verification with these errors:
 ${error}
+${routeContract}
 
 Current Code:
 ${file.content}
 
 MANDATORY INSTRUCTIONS:
-- Fix the syntax/Babel error completely while preserving all intended functionality.
-- Ensure all React hooks, JSX syntax, types, and exports are 100% valid for @babel/standalone browser compilation.
-- Output ONLY the fixed file inside ===FILE: ${file.path}=== ... ===END_FILE=== without any conversational prose.`;
+- Fix EVERY reported error completely while preserving and completing all intended functionality.
+- Ensure balanced braces/brackets/parens/JSX tags, ZERO mid-line truncation, ZERO duplicate top-level declarations, valid JSX className= (no class=), immutable React state updates, and NO ReactDOM.render.
+- Ensure all React hooks, JSX syntax, types, and exports are 100% valid for @babel/standalone AND TypeScript tsc --noEmit.
+- Output ONLY the complete fixed file inside ===FILE: ${file.path}=== ... ===END_FILE=== without any conversational prose.`;
 
   const models = [
     survivor?.model || 'gemini-2.5-flash',
@@ -2628,17 +3169,33 @@ MANDATORY INSTRUCTIONS:
         if (!response.ok || !response.body) continue;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
+        let sseBuffer = '';
         let fullText = '';
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          fullText += decoder.decode(value, { stream: true });
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split('\n');
+          sseBuffer = lines.pop() || '';
+          for (const line of lines) {
+            const cleanLine = line.trim();
+            if (!cleanLine.startsWith('data:')) continue;
+            const dataStr = cleanLine.replace(/^data:\s*/, '').trim();
+            if (dataStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(dataStr);
+              const delta = parsed?.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (delta) fullText += delta;
+            } catch {
+              // ignore partial SSE JSON
+            }
+          }
         }
         const extracted = extractFencedProjectFiles(fullText);
         const match = extracted.find(f => f.path.toLowerCase() === file.path.toLowerCase()) || extracted[0];
         if (match && match.content && match.content.length > 50) {
           console.log(`[Self-Heal Pass] Successfully repaired ${file.path} via ${model}`);
-          return match.content;
+          return deduplicateFileContent(match.content, file.path);
         }
       } catch (err) {
         console.warn(`[Self-Heal Pass] Model ${model} failed:`, err);
@@ -2648,6 +3205,170 @@ MANDATORY INSTRUCTIONS:
 
   return file.content;
 }
+
+/**
+ * Calls the backend sandbox verification endpoint (POST /api/genesis/verify).
+ * Falls back gracefully to in-browser Babel + structural verification if the endpoint is unavailable.
+ */
+export async function verifyProjectWithBackend(
+  files: GenesisProjectFile[],
+  manifest?: GenesisManifest
+): Promise<GenesisVerifyResponse> {
+  const normalizedFiles = files.map(f => ({
+    ...f,
+    path: ensureCanonicalFileExtension(f.path, f.content),
+  }));
+
+  try {
+    const resp = await fetch('/api/genesis/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: normalizedFiles, manifest }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (typeof data?.ok === 'boolean' && Array.isArray(data?.errors)) {
+        return data as GenesisVerifyResponse;
+      }
+    }
+  } catch (err) {
+    console.warn('[Genesis Verify] /api/genesis/verify unavailable, running local sandbox audit fallback:', err);
+  }
+
+  // Client-side fallback audit if backend API is unavailable
+  const errors: GenesisVerifyError[] = [];
+  const Babel = typeof window !== 'undefined' ? (window as any).Babel : null;
+  for (const f of normalizedFiles) {
+    const structural = auditFileStructuralIntegrity(f, manifest?.userGoal || '', manifest?.appTitle || '', manifest);
+    if (structural.structuredErrors) errors.push(...structural.structuredErrors);
+    if (Babel && /\.(tsx|ts|jsx|js)$/i.test(f.path) && !f.path.endsWith('.d.ts')) {
+      try {
+        Babel.transform(f.content, { presets: ['react', 'typescript'], filename: f.path });
+      } catch (bErr: any) {
+        errors.push({
+          file: f.path,
+          line: bErr?.loc?.line || 1,
+          message: bErr?.message || 'Babel syntax error',
+          rule: 'babel-parse',
+        });
+      }
+    }
+  }
+  errors.push(...auditProjectCrossFileIntegrity(normalizedFiles, manifest));
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    checksRun: ['structural-audit', 'cross-file-manifest-audit', ...(Babel ? ['babel-transform'] : [])],
+    fallbackUsed: true,
+  };
+}
+
+/**
+ * Re-reads all generated files, runs /api/genesis/verify, and auto-repairs failing files
+ * for up to maxPasses iterations before finalizing.
+ */
+export async function runGenesisVerifyAndAutoRepairLoop({
+  files,
+  manifest,
+  userGoal,
+  brandTitle,
+  survivor,
+  availableKeys,
+  maxPasses = 2,
+  onProgress,
+}: {
+  files: GenesisProjectFile[];
+  manifest: GenesisManifest;
+  userGoal: string;
+  brandTitle: string;
+  survivor?: SurvivorInfo;
+  availableKeys: string[];
+  maxPasses?: number;
+  onProgress?: (stage: 'reread' | 'verify' | 'repair' | 'verified', detail: string) => void;
+}): Promise<{ files: GenesisProjectFile[]; verification: GenesisVerifyResponse; repairAttempts: number }> {
+  let currentFiles = files.map(f => ({
+    ...f,
+    path: ensureCanonicalFileExtension(f.path, f.content),
+    content: deduplicateFileContent(f.content, f.path),
+  }));
+
+  let repairAttempts = 0;
+  let lastVerify: GenesisVerifyResponse = { ok: false, errors: [] };
+
+  for (let pass = 0; pass <= maxPasses; pass++) {
+    onProgress?.('reread', `Re-reading ${currentFiles.length} generated files before sandbox audit...`);
+    // Ensure atomic deduplicated map & manifest.json presence
+    const map = new Map<string, GenesisProjectFile>();
+    for (const f of currentFiles) {
+      map.set(f.path.toLowerCase(), f);
+    }
+    if (!map.has('manifest.json')) {
+      map.set('manifest.json', {
+        path: 'manifest.json',
+        language: 'json',
+        content: JSON.stringify(manifest, null, 2),
+      });
+    }
+    currentFiles = Array.from(map.values());
+
+    onProgress?.('verify', `Running sandbox build audit (pass ${pass + 1}/${maxPasses + 1})...`);
+    lastVerify = await verifyProjectWithBackend(currentFiles, manifest);
+    if (lastVerify.ok || lastVerify.errors.length === 0) {
+      onProgress?.('verified', `Sandbox audit passed (${lastVerify.checksRun?.join(', ') || 'all checks'})`);
+      return { files: currentFiles, verification: lastVerify, repairAttempts };
+    }
+
+    if (pass === maxPasses) break;
+
+    repairAttempts++;
+    const errorsByFile = new Map<string, GenesisVerifyError[]>();
+    for (const err of lastVerify.errors) {
+      const key = ensureCanonicalFileExtension(err.file).toLowerCase();
+      if (!errorsByFile.has(key)) errorsByFile.set(key, []);
+      errorsByFile.get(key)!.push(err);
+    }
+
+    onProgress?.('repair', `Auto-repairing ${errorsByFile.size} failing file(s) (attempt ${repairAttempts}/${maxPasses})...`);
+
+    const deterministicFallback = synthesizeDeterministicProject(brandTitle, userGoal, currentFiles);
+
+    for (const [fileKey, fileErrors] of errorsByFile.entries()) {
+      const targetIdx = currentFiles.findIndex(f => f.path.toLowerCase() === fileKey);
+      const errSummary = fileErrors.map(e => `Line ${e.line} [${e.rule}]: ${e.message}`).join('\n');
+
+      if (targetIdx === -1) {
+        // Missing required file -> regenerate from deterministic template
+        const fallbackFile = deterministicFallback.find(d => d.path.toLowerCase() === fileKey);
+        if (fallbackFile) currentFiles.push(fallbackFile);
+        continue;
+      }
+
+      const targetFile = currentFiles[targetIdx];
+      let repaired = await selfHealFileWithGemini({
+        file: targetFile,
+        error: errSummary,
+        userGoal,
+        brandTitle,
+        survivor,
+        availableKeys,
+        manifest,
+      });
+
+      const postAudit = auditFileStructuralIntegrity({ ...targetFile, content: repaired }, userGoal, brandTitle, manifest);
+      if (postAudit.hasErrors) {
+        const fallbackFile = deterministicFallback.find(d => d.path.toLowerCase() === fileKey);
+        if (fallbackFile) {
+          repaired = fallbackFile.content;
+        }
+      }
+
+      currentFiles[targetIdx] = { ...targetFile, content: repaired };
+    }
+  }
+
+  return { files: currentFiles, verification: lastVerify, repairAttempts };
+}
 export async function recoverMissingDeliverablesWithSurvivor({
   survivor,
   missingBatch,
@@ -2656,6 +3377,7 @@ export async function recoverMissingDeliverablesWithSurvivor({
   resolvedTitle,
   sharedContract,
   availableKeys = [],
+  manifest,
   onChunk,
   onModelCascade,
 }: {
@@ -2666,6 +3388,7 @@ export async function recoverMissingDeliverablesWithSurvivor({
   resolvedTitle: string;
   sharedContract: string;
   availableKeys?: string[];
+  manifest?: GenesisManifest;
   onChunk?: (delta: string, fullText: string, speedKbps?: number) => void;
   onModelCascade?: (model: string) => void;
 }): Promise<GenesisWorkerResult> {
@@ -2673,7 +3396,8 @@ export async function recoverMissingDeliverablesWithSurvivor({
     missingBatch.batchId,
     userGoal,
     resolvedTitle,
-    sharedContract
+    sharedContract,
+    manifest
   );
 
   const existingSummaries = existingFiles.map(f => `- ${f.path} (${f.content.split('\n').length} lines)`).join('\n');
