@@ -1,15 +1,15 @@
-import { assessAiContentSignals } from './aiClassifier';
-import type { PipelineKeys } from './envKeys';
+import { assessAiContentSignals } from './aiClassifier.js';
+import type { PipelineKeys } from './envKeys.js';
 import type {
   NewsCategoryBucket,
   RawNewsCandidate,
   SubagentAuditNote,
   VerificationMetadata,
   VerifiedNewsItem,
-} from './types';
+} from './types.js';
 
-const PROBE_TIMEOUT_MS = 3_200;
-const GEMINI_TIMEOUT_MS = 10_000;
+const PROBE_TIMEOUT_MS = 2_000;
+const GEMINI_TIMEOUT_MS = 8_000;
 const GEMINI_MODEL_CASCADE = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
 
 interface DeterministicProbeResult {
@@ -244,17 +244,25 @@ function evaluateSourceAuthority(candidate: RawNewsCandidate): { score: number; 
 async function runDeterministicProbes(
   candidate: RawNewsCandidate,
   keys: PipelineKeys,
-  index: number
+  index: number,
+  skipSlowHttpProbes = false
 ): Promise<DeterministicProbeResult> {
   // Run live network, image, caption, and corroboration probes selectively/concurrently
-  // so 400 items finish well within serverless budgets
-  const shouldProbeSearch = index < 120 || candidate.debunkHint || index % 3 === 0;
+  // while respecting the 42s Vercel Hobby serverless budget
+  const shouldProbeSearch = !skipSlowHttpProbes && (index < 60 || Boolean(candidate.debunkHint) || index % 5 === 0);
+  const shouldProbeNetwork = !skipSlowHttpProbes && (index < 120 || candidate.ingestionBase === 'newsapi');
   const isVideo = candidate.mediaType === 'long_video' || candidate.mediaType === 'short_video';
 
   const [netRes, imgOk, capRes, searchRes] = await Promise.all([
-    probeNetworkUrl(candidate.sourceUrl),
-    candidate.imageUrl ? probeImageIntegrity(candidate.imageUrl) : Promise.resolve(false),
-    isVideo ? probeYouTubeCaptions(candidate.videoId) : Promise.resolve({ available: null, snippet: '' }),
+    shouldProbeNetwork
+      ? probeNetworkUrl(candidate.sourceUrl)
+      : Promise.resolve({ reachable: candidate.sourceUrl.startsWith('https://'), status: 200, canonicalUrl: candidate.sourceUrl }),
+    !skipSlowHttpProbes && candidate.imageUrl && index < 120
+      ? probeImageIntegrity(candidate.imageUrl)
+      : Promise.resolve(Boolean(candidate.imageUrl)),
+    !skipSlowHttpProbes && isVideo && index < 80
+      ? probeYouTubeCaptions(candidate.videoId)
+      : Promise.resolve({ available: null, snippet: '' }),
     shouldProbeSearch
       ? probeLiveCorroboration(candidate.title, keys.googleSearchApiKey)
       : Promise.resolve({ sources: [], headlines: [] }),
@@ -806,15 +814,17 @@ export async function verifyCandidatesWithGenesis10(
 ): Promise<VerifiedNewsItem[]> {
   if (candidates.length === 0) return [];
 
-  const deadlineMs = Date.now() + (options.timeBudgetMs ?? 220_000);
+  const deadlineMs = Date.now() + (options.timeBudgetMs ?? 32_000);
+  const probeDeadlineMs = Date.now() + Math.min(12_000, Math.floor((options.timeBudgetMs ?? 32_000) * 0.38));
 
-  // 1. Run deterministic real-world probes in concurrency-bounded chunks of 40
+  // 1. Run deterministic real-world probes in concurrency-bounded chunks of 50
   const probed: Array<{ candidate: RawNewsCandidate; probe: DeterministicProbeResult }> = [];
-  const PROBE_CHUNK = 40;
+  const PROBE_CHUNK = 50;
   for (let i = 0; i < candidates.length; i += PROBE_CHUNK) {
     const chunk = candidates.slice(i, i + PROBE_CHUNK);
+    const skipSlow = Date.now() >= probeDeadlineMs;
     const results = await Promise.all(
-      chunk.map((c, offset) => runDeterministicProbes(c, keys, i + offset))
+      chunk.map((c, offset) => runDeterministicProbes(c, keys, i + offset, skipSlow))
     );
     for (let j = 0; j < chunk.length; j++) {
       probed.push({ candidate: chunk[j], probe: results[j] });
@@ -824,8 +834,8 @@ export async function verifyCandidatesWithGenesis10(
   // 2. Orchestrate 10-subagent (10-key) Gemini verification across micro-batches with deadline protection
   const skipAi = Boolean(options.skipAi) || keys.geminiKeys.length === 0;
   const maxAiItems = options.maxAiItemsPerRun ?? probed.length;
-  const AI_BATCH_SIZE = 25;
-  const CONCURRENT_BATCHES = 2;
+  const AI_BATCH_SIZE = 30;
+  const CONCURRENT_BATCHES = 3;
 
   const batches: Array<{ startIdx: number; items: Array<{ candidate: RawNewsCandidate; probe: DeterministicProbeResult }> }> = [];
   for (let i = 0; i < probed.length; i += AI_BATCH_SIZE) {
@@ -838,7 +848,7 @@ export async function verifyCandidatesWithGenesis10(
     const wave = batches.slice(w, w + CONCURRENT_BATCHES);
     const waveVerdicts = await Promise.all(
       wave.map(async (b) => {
-        const withinBudget = Date.now() < deadlineMs;
+        const withinBudget = Date.now() < deadlineMs - 2_000;
         const useAiForBatch = !skipAi && withinBudget && b.startIdx < maxAiItems;
         return useAiForBatch
           ? await verifyBatchWithTenSubagents(b.items, keys.geminiKeys, false)

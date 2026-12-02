@@ -405,14 +405,22 @@ export default function AdminVault() {
                       },
                       body: JSON.stringify({ targetTotal: 400 }),
                     });
-                    const data = await res.json();
+                    const rawText = await res.text();
+                    let data: any = null;
+                    try {
+                      data = rawText ? JSON.parse(rawText) : null;
+                    } catch {
+                      data = null;
+                    }
                     if (!res.ok || !data?.ok) {
-                      toast.error(data?.error || 'Daily news sync failed');
+                      const errDetail = data?.error || rawText.slice(0, 180) || res.statusText || 'Daily news sync failed';
+                      toast.error(`Sync failed (HTTP ${res.status}): ${errDetail}`);
                     } else {
                       toast.success(`Synced ${data.upsertedCount} verified items (Verified: ${data.verified?.byCategory?.verified || 0}, AI: ${data.verified?.byCategory?.ai || 0}, Debunked: ${data.verified?.byCategory?.debunked || 0})`);
                     }
-                  } catch {
-                    toast.error('Failed to trigger news sync');
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : 'Network error';
+                    toast.error(`Failed to trigger news sync: ${msg}`);
                   } finally {
                     setSyncingNews(false);
                   }

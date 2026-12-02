@@ -1,18 +1,18 @@
-import { getAdminSupabaseClient } from '../../server/newsPipeline/envKeys';
-import { runDailyNewsSync } from '../../server/newsPipeline/runDailySync';
-import type { IngestionBase } from '../../server/newsPipeline/types';
+import { cleanEnvValue, getAdminSupabaseClient } from '../../server/newsPipeline/envKeys.js';
+import { runDailyNewsSync } from '../../server/newsPipeline/runDailySync.js';
+import type { IngestionBase } from '../../server/newsPipeline/types.js';
 
 export const config = {
-  maxDuration: 300,
+  maxDuration: 60,
 };
 
 const ADMIN_EMAIL = 's6113994@gmail.com';
 
 async function isAuthorizedRequest(req: any): Promise<boolean> {
-  const cronSecret = (process.env.CRON_SECRET || '').trim();
+  const cronSecret = cleanEnvValue(process.env.CRON_SECRET);
   const authHeader = String(req.headers?.authorization || req.headers?.Authorization || '').trim();
-  const cronHeader = String(req.headers?.['x-cron-secret'] || '').trim();
-  const querySecret = String(req.query?.secret || '').trim();
+  const cronHeader = cleanEnvValue(String(req.headers?.['x-cron-secret'] || ''));
+  const querySecret = cleanEnvValue(String(req.query?.secret || ''));
 
   if (cronSecret) {
     if (authHeader === `Bearer ${cronSecret}` || cronHeader === cronSecret || querySecret === cronSecret) {

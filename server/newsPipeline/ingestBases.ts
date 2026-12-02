@@ -1,9 +1,9 @@
-import { assessAiContentSignals } from './aiClassifier';
-import { buildYouTubeRssUrl, getAllCuratedChannels, type CuratedYouTubeChannel } from './curatedChannels';
-import type { PipelineKeys } from './envKeys';
-import type { IngestionBase, NewsMediaType, RawNewsCandidate } from './types';
+import { assessAiContentSignals } from './aiClassifier.js';
+import { buildYouTubeRssUrl, getAllCuratedChannels, type CuratedYouTubeChannel } from './curatedChannels.js';
+import type { PipelineKeys } from './envKeys.js';
+import type { IngestionBase, NewsMediaType, RawNewsCandidate } from './types.js';
 
-const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_TIMEOUT_MS = 5_000;
 
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
@@ -328,7 +328,7 @@ export async function ingestBase2YouTubeRss(
 ): Promise<RawNewsCandidate[]> {
   const channels = getAllCuratedChannels(extraChannelIds);
   const allCandidates: RawNewsCandidate[] = [];
-  const BATCH_SIZE = 10;
+  const BATCH_SIZE = 20;
 
   for (let i = 0; i < channels.length; i += BATCH_SIZE) {
     const batch = channels.slice(i, i + BATCH_SIZE);
@@ -336,7 +336,7 @@ export async function ingestBase2YouTubeRss(
       batch.map(async (channel) => {
         const res = await fetchWithTimeout(buildYouTubeRssUrl(channel.channelId), {
           headers: { Accept: 'application/atom+xml, application/xml, text/xml' },
-        }, 8_000);
+        }, 4_500);
         if (!res.ok) {
           throw new Error(`RSS ${channel.name} (${channel.channelId}) HTTP ${res.status}`);
         }

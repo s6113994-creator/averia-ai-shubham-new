@@ -15,6 +15,7 @@ export interface PipelineKeys {
   supabaseUrl: string;
   supabaseServiceKey: string;
   youtubeApiKey: string;
+  youtubeApiKeys: string[];
   newsApiKeys: string[];
   geminiKeys: string[];
   googleSearchApiKey: string;
@@ -22,9 +23,23 @@ export interface PipelineKeys {
   extraYtChannelIds: string[];
 }
 
+/**
+ * Strips whitespace and accidental surrounding single/double quotes from env vars.
+ */
+export function cleanEnvValue(raw: string | undefined | null): string {
+  if (!raw) return '';
+  let s = String(raw).trim();
+  while (
+    (s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
+    (s.startsWith("'") && s.endsWith("'") && s.length >= 2)
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function addUnique(target: string[], seen: Set<string>, raw: string | undefined | null, minLen = 8) {
-  if (!raw) return;
-  const clean = raw.trim();
+  const clean = cleanEnvValue(raw);
   if (clean.length >= minLen && !seen.has(clean)) {
     seen.add(clean);
     target.push(clean);
@@ -32,8 +47,8 @@ function addUnique(target: string[], seen: Set<string>, raw: string | undefined 
 }
 
 export function getAdminSupabaseClient(): SupabaseClient | null {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const url = cleanEnvValue(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+  const serviceKey = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
   if (!url || !serviceKey) return null;
   return createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -42,33 +57,50 @@ export function getAdminSupabaseClient(): SupabaseClient | null {
 
 /**
  * Auto-detects and loads all existing env keys and Supabase key pools
- * (`gemini_api_keys`, `news_api_keys`, `youtube_api_keys`) without duplicating secrets.
+ * (`youtube_api_keys`, `news_api_keys`, `gemini_api_keys`) without duplicating secrets.
  */
 export async function loadPipelineKeys(supabase: SupabaseClient | null): Promise<PipelineKeys> {
   const env = process.env;
 
-  const supabaseUrl = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim();
-  const supabaseServiceKey = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const cronSecret = (env.CRON_SECRET || '').trim();
-  const googleSearchApiKey = (env.GOOGLE_SEARCH_API_KEY || '').trim();
+  const supabaseUrl = cleanEnvValue(env.SUPABASE_URL || env.VITE_SUPABASE_URL);
+  const supabaseServiceKey = cleanEnvValue(env.SUPABASE_SERVICE_ROLE_KEY);
+  const cronSecret = cleanEnvValue(env.CRON_SECRET);
+  const googleSearchApiKey = cleanEnvValue(env.GOOGLE_SEARCH_API_KEY);
 
-  // Base 1: Single active YOUTUBE_API_KEY (fallback to YOUTUBE_API_KEY_1 / DB pool only if unset)
-  let youtubeApiKey = (env.YOUTUBE_API_KEY || env.YOUTUBE_API_KEY_1 || env.VITE_YOUTUBE_API_KEY || '').trim();
-  if (!youtubeApiKey && supabase) {
+  // Base 1: YouTube API Keys (env + Supabase `youtube_api_keys` table)
+  const youtubeApiKeys: string[] = [];
+  const seenYt = new Set<string>();
+
+  addUnique(youtubeApiKeys, seenYt, env.YOUTUBE_API_KEY);
+  addUnique(youtubeApiKeys, seenYt, env.VITE_YOUTUBE_API_KEY);
+  for (let i = 1; i <= 10; i++) {
+    addUnique(youtubeApiKeys, seenYt, env[`YOUTUBE_API_KEY_${i}`]);
+    addUnique(youtubeApiKeys, seenYt, env[`VITE_YOUTUBE_API_KEY_${i}`]);
+  }
+  const ytList = cleanEnvValue(env.YOUTUBE_API_KEYS);
+  if (ytList) {
+    for (const k of ytList.split(',')) addUnique(youtubeApiKeys, seenYt, k);
+  }
+
+  if (supabase) {
     try {
       const { data } = await supabase
         .from('youtube_api_keys')
         .select('api_key')
         .eq('is_active', true)
         .order('error_count', { ascending: true })
-        .limit(1);
-      if (data?.[0]?.api_key) youtubeApiKey = String(data[0].api_key).trim();
+        .order('last_used_at', { ascending: true, nullsFirst: true });
+      if (Array.isArray(data)) {
+        for (const row of data) addUnique(youtubeApiKeys, seenYt, row.api_key);
+      }
     } catch {
       // ignore optional DB lookup error
     }
   }
 
-  // Base 3: Existing 4 NewsAPI keys (env + DB pool + existing repo fallback pool)
+  const youtubeApiKey = youtubeApiKeys[0] || '';
+
+  // Base 3: NewsAPI Keys (env + Supabase `news_api_keys` table + existing repo fallback pool)
   const newsApiKeys: string[] = [];
   const seenNews = new Set<string>();
 
@@ -78,8 +110,9 @@ export async function loadPipelineKeys(supabase: SupabaseClient | null): Promise
   }
   addUnique(newsApiKeys, seenNews, env.NEWS_API_KEY);
   addUnique(newsApiKeys, seenNews, env.VITE_NEWS_API_KEY);
-  if (env.NEWS_API_KEYS) {
-    for (const k of env.NEWS_API_KEYS.split(',')) addUnique(newsApiKeys, seenNews, k);
+  const newsList = cleanEnvValue(env.NEWS_API_KEYS);
+  if (newsList) {
+    for (const k of newsList.split(',')) addUnique(newsApiKeys, seenNews, k);
   }
 
   if (supabase) {
@@ -88,7 +121,8 @@ export async function loadPipelineKeys(supabase: SupabaseClient | null): Promise
         .from('news_api_keys')
         .select('api_key')
         .eq('is_active', true)
-        .order('error_count', { ascending: true });
+        .order('error_count', { ascending: true })
+        .order('last_used_at', { ascending: true, nullsFirst: true });
       if (Array.isArray(data)) {
         for (const row of data) addUnique(newsApiKeys, seenNews, row.api_key);
       }
@@ -101,7 +135,7 @@ export async function loadPipelineKeys(supabase: SupabaseClient | null): Promise
     addUnique(newsApiKeys, seenNews, fallbackKey);
   }
 
-  // 10 Gemini keys (DB pool + all standard env naming patterns used across Averia)
+  // 10 Gemini Keys (Supabase `gemini_api_keys` table + all standard env naming patterns)
   const geminiKeys: string[] = [];
   const seenGemini = new Set<string>();
 
@@ -132,19 +166,19 @@ export async function loadPipelineKeys(supabase: SupabaseClient | null): Promise
   addUnique(geminiKeys, seenGemini, env.VITE_GEMINI_API_KEY, 20);
   addUnique(geminiKeys, seenGemini, env.VITE_GEMINI_KEY, 20);
 
-  for (const listVar of [env.GEMINI_API_KEYS, env.VITE_GEMINI_API_KEYS]) {
+  for (const listVar of [cleanEnvValue(env.GEMINI_API_KEYS), cleanEnvValue(env.VITE_GEMINI_API_KEYS)]) {
     if (listVar) {
       for (const k of listVar.split(',')) addUnique(geminiKeys, seenGemini, k, 20);
     }
   }
 
-  const lovable = (env.LOVABLE_API_KEY || '').trim();
+  const lovable = cleanEnvValue(env.LOVABLE_API_KEY);
   if (lovable && !seenGemini.has(`lovable:${lovable}`)) {
     geminiKeys.push(`lovable:${lovable}`);
   }
 
   // Extra optional YouTube channel IDs for Base 2 RSS
-  const extraYtChannelIds = (env.EXTRA_YT_CHANNEL_IDS || '')
+  const extraYtChannelIds = cleanEnvValue(env.EXTRA_YT_CHANNEL_IDS)
     .split(/[\s,;]+/)
     .map((id) => id.trim())
     .filter((id) => /^UC[A-Za-z0-9_-]{20,}$/.test(id));
@@ -153,6 +187,7 @@ export async function loadPipelineKeys(supabase: SupabaseClient | null): Promise
     supabaseUrl,
     supabaseServiceKey,
     youtubeApiKey,
+    youtubeApiKeys,
     newsApiKeys,
     geminiKeys,
     googleSearchApiKey,

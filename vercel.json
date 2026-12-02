@@ -7,7 +7,7 @@
   ],
   "functions": {
     "api/cron/daily-news-sync.ts": {
-      "maxDuration": 300
+      "maxDuration": 60
     }
   },
   "rewrites": [

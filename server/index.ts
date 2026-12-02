@@ -1,6 +1,6 @@
 import http from 'node:http';
-import { verifyGenesisProjectFiles } from './genesisVerify';
-import dailyNewsSyncHandler from '../api/cron/daily-news-sync';
+import { verifyGenesisProjectFiles } from './genesisVerify.js';
+import dailyNewsSyncHandler from '../api/cron/daily-news-sync.js';
 
 const PORT = Number(process.env.PORT || 3001);
 

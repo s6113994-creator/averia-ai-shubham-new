@@ -1,13 +1,13 @@
-import { getAdminSupabaseClient, loadPipelineKeys } from './envKeys';
-import { runThreeBaseIngestion } from './ingestBases';
+import { getAdminSupabaseClient, loadPipelineKeys } from './envKeys.js';
+import { runThreeBaseIngestion } from './ingestBases.js';
 import type {
   DailySyncOptions,
   DailySyncReport,
   NewsCategoryBucket,
   NewsMediaType,
   VerifiedNewsItem,
-} from './types';
-import { verifyCandidatesWithGenesis10 } from './verificationEngine';
+} from './types.js';
+import { verifyCandidatesWithGenesis10 } from './verificationEngine.js';
 
 export async function upsertVerifiedNewsItems(
   items: VerifiedNewsItem[]
@@ -44,6 +44,8 @@ export async function upsertVerifiedNewsItems(
 export async function runDailyNewsSync(options: DailySyncOptions = {}): Promise<DailySyncReport> {
   const startedAt = new Date().toISOString();
   const startMs = Date.now();
+  // Keep total execution inside Vercel Hobby 60s limit (42s budget -> HTTP 200 guaranteed)
+  const serverlessBudgetMs = 42_000;
   const supabase = getAdminSupabaseClient();
   const keys = await loadPipelineKeys(supabase);
 
@@ -52,9 +54,13 @@ export async function runDailyNewsSync(options: DailySyncOptions = {}): Promise<
     bases: options.bases,
   });
 
+  const elapsedMs = Date.now() - startMs;
+  const remainingVerificationBudgetMs = Math.max(4_000, serverlessBudgetMs - elapsedMs - 2_000);
+
   const verifiedItems = await verifyCandidatesWithGenesis10(candidates, keys, {
     skipAi: options.skipAi,
     maxAiItemsPerRun: options.maxAiItemsPerRun,
+    timeBudgetMs: remainingVerificationBudgetMs,
   });
 
   let upsertedCount = 0;
@@ -109,7 +115,7 @@ export async function runDailyNewsSync(options: DailySyncOptions = {}): Promise<
     },
     upsertedCount,
     keysDetected: {
-      youtube: keys.youtubeApiKey ? 1 : 0,
+      youtube: keys.youtubeApiKeys.length || (keys.youtubeApiKey ? 1 : 0),
       newsApi: keys.newsApiKeys.length,
       gemini: keys.geminiKeys.length,
     },

@@ -1,4 +1,4 @@
-import { verifyGenesisProjectFiles } from '../../server/genesisVerify';
+import { verifyGenesisProjectFiles } from '../../server/genesisVerify.js';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
