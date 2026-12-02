@@ -23,6 +23,7 @@ export default function ArticleDetail() {
   const [loadingSummary, setLoadingSummary] = useState(false);
 
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
     if (!article) {
       navigate('/news');
       return;

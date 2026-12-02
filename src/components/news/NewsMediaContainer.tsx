@@ -295,8 +295,9 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
     SUBSECTIONS.some(s => s.id === current?.mediaType) ? (current!.mediaType as MediaType) : 'long_video',
   );
 
-  /* --- immersive chrome lockdown: no header, sidebar, DP or bottom nav --- */
+  /* --- immersive chrome lockdown & auto-collapse global sidebar --- */
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
     document.body.classList.add('averia-immersive');
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -479,21 +480,23 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
     </div>
   );
 
-  const backButton = (
-    <AnimatePresence>
-      {backVisible && (
-        <motion.button
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={(e) => { e.stopPropagation(); onClose(); }}
-          className="fixed top-3 left-3 z-[130] h-8 w-8 rounded-full bg-black/45 backdrop-blur-xl flex items-center justify-center text-white"
-          aria-label="Close player"
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </motion.button>
-      )}
-    </AnimatePresence>
+  const playerHeader = (
+    <header className="h-12 shrink-0 flex items-center gap-3 px-3 border-b border-white/[0.06] bg-background/95 backdrop-blur-xl z-20">
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onClose(); }}
+        className="h-8 w-8 shrink-0 rounded-full bg-white/[0.08] hover:bg-white/[0.15] active:scale-95 flex items-center justify-center text-foreground transition"
+        aria-label="Close player"
+      >
+        <ArrowLeft className="h-4 w-4" />
+      </button>
+      <div className="min-w-0 flex-1 flex items-center gap-2">
+        <span className="text-[13px] font-medium truncate">{stripHtml(current.title)}</span>
+      </div>
+      <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.08] text-foreground/80 shrink-0">
+        {mode === 'debunked' ? 'Debunked' : mode === 'ai' ? 'AI' : 'Verified'}
+      </span>
+    </header>
   );
 
   const stage = isReel && reels.length > 0 ? (
@@ -514,54 +517,55 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-[120] bg-background overflow-hidden"
-        style={{ width: '100vw', height: '100dvh' }}
+        className="fixed inset-0 z-[120] bg-background flex flex-col w-full h-[100dvh] overflow-hidden"
         onClick={pingActivity}
         onTouchStart={pingActivity}
       >
-        {backButton}
+        {playerHeader}
 
-        {stage ? (
-          <div className="absolute inset-0">{stage}</div>
-        ) : (
-          <div className="h-full overflow-y-auto" style={{ paddingBottom: drawerOpen ? '46vh' : '72px' }}>
-            {body}
-          </div>
-        )}
-
-        {/* Bottom Up-Next drawer */}
-        <motion.div
-          animate={{ y: drawerOpen ? 0 : 'calc(100% - 52px)' }}
-          transition={{ type: 'spring', stiffness: 320, damping: 34 }}
-          drag="y"
-          dragConstraints={{ top: 0, bottom: 0 }}
-          onDragEnd={(_, info) => { if (info.offset.y > 60) setDrawerOpen(false); if (info.offset.y < -60) setDrawerOpen(true); }}
-          className="absolute inset-x-0 bottom-0 z-[125] rounded-t-3xl bg-background/85 backdrop-blur-2xl shadow-2xl"
-          style={{ height: '45vh' }}
-        >
-          <button
-            onClick={() => setDrawerOpen(o => !o)}
-            className="w-full h-13 py-4 flex items-center justify-center"
-            aria-label="Toggle up next"
-          >
-            <span className="h-1.5 w-12 rounded-full bg-white/25" />
-          </button>
-          <div className="px-4 pb-2">{subsectionPills}</div>
-          <div
-            ref={drawerScrollRef}
-            onScroll={handleDrawerScroll}
-            className="px-4 pb-6 pt-3 flex gap-3 overflow-x-auto scrollbar-hide"
-          >
-            {upNext.map(a => (
-              <div key={a.id} className="w-64 shrink-0">
-                <NewsMediaCard article={a} variant="compact" onOpen={() => openArticle(a.id)} />
-              </div>
-            ))}
-            <div className="flex items-center justify-center w-16 shrink-0">
-              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+        <div className="relative flex-1 min-w-0 min-h-0 overflow-hidden">
+          {stage ? (
+            <div className="absolute inset-0">{stage}</div>
+          ) : (
+            <div className="h-full overflow-y-auto" style={{ paddingBottom: drawerOpen ? '46vh' : '72px' }}>
+              {body}
             </div>
-          </div>
-        </motion.div>
+          )}
+
+          {/* Bottom Up-Next drawer */}
+          <motion.div
+            animate={{ y: drawerOpen ? 0 : 'calc(100% - 52px)' }}
+            transition={{ type: 'spring', stiffness: 320, damping: 34 }}
+            drag="y"
+            dragConstraints={{ top: 0, bottom: 0 }}
+            onDragEnd={(_, info) => { if (info.offset.y > 60) setDrawerOpen(false); if (info.offset.y < -60) setDrawerOpen(true); }}
+            className="absolute inset-x-0 bottom-0 z-[125] rounded-t-3xl bg-background/85 backdrop-blur-2xl shadow-2xl"
+            style={{ height: '45vh' }}
+          >
+            <button
+              onClick={() => setDrawerOpen(o => !o)}
+              className="w-full h-13 py-4 flex items-center justify-center"
+              aria-label="Toggle up next"
+            >
+              <span className="h-1.5 w-12 rounded-full bg-white/25" />
+            </button>
+            <div className="px-4 pb-2">{subsectionPills}</div>
+            <div
+              ref={drawerScrollRef}
+              onScroll={handleDrawerScroll}
+              className="px-4 pb-6 pt-3 flex gap-3 overflow-x-auto scrollbar-hide"
+            >
+              {upNext.map(a => (
+                <div key={a.id} className="w-64 shrink-0">
+                  <NewsMediaCard article={a} variant="compact" onOpen={() => openArticle(a.id)} />
+                </div>
+              ))}
+              <div className="flex items-center justify-center w-16 shrink-0">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
+            </div>
+          </motion.div>
+        </div>
 
         <AnimatePresence>
           {showEvidence && <EvidenceDeepDive article={current} onClose={() => setShowEvidence(false)} />}
@@ -576,32 +580,35 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[120] bg-background flex"
-      style={{ width: '100vw', height: '100vh' }}
+      className="fixed inset-0 z-[120] bg-background flex flex-col w-full h-[100dvh] overflow-hidden"
       onMouseMove={pingActivity}
     >
-      {backButton}
+      {playerHeader}
 
-      <div className="flex-1 min-w-0 overflow-hidden" style={{ flexBasis: '80%' }}>
-        {stage ? stage : <div className="h-full overflow-y-auto">{body}</div>}
-      </div>
-
-      <aside className="hidden lg:flex flex-col shrink-0 bg-white/[0.02]" style={{ width: '20%', minWidth: 280 }}>
-        <div className="px-3 pt-4 pb-3 bg-background/80 backdrop-blur-xl z-10 space-y-3 shrink-0">
-          <p className="text-[13px] font-semibold px-1">
-            Up Next · {mode === 'debunked' ? 'Debunked' : mode === 'ai' ? 'AI' : 'Real'}
-          </p>
-          {subsectionPills}
+      <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 overflow-hidden">
+          {stage ? stage : <div className="h-full overflow-y-auto">{body}</div>}
         </div>
-        <div onScroll={handleSidebarScroll} className="flex-1 overflow-y-auto px-2 pb-8 space-y-2">
-          {upNext.map(a => (
-            <NewsMediaCard key={a.id} article={a} variant="compact" onOpen={() => openArticle(a.id)} />
-          ))}
-          <div className="flex justify-center py-4">
-            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+
+        <aside className="hidden lg:flex flex-col shrink-0 border-l border-white/[0.06] bg-white/[0.02] min-h-0 w-[300px] xl:w-[320px]">
+          <div className="px-3 pt-3 pb-2.5 bg-background/80 backdrop-blur-xl z-10 space-y-2.5 shrink-0 border-b border-white/[0.05]">
+            <p className="text-[13px] font-semibold px-1">
+              Up Next · {mode === 'debunked' ? 'Debunked' : mode === 'ai' ? 'AI' : 'Verified'}
+            </p>
+            {subsectionPills}
           </div>
-        </div>
-      </aside>
+          <div onScroll={handleSidebarScroll} className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2">
+            {upNext.map(a => (
+              <NewsMediaCard key={a.id} article={a} variant="compact" onOpen={() => openArticle(a.id)} />
+            ))}
+            <div className="flex justify-center py-4">
+              {(loadingMore || upNext.length > 0) && (
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              )}
+            </div>
+          </div>
+        </aside>
+      </div>
 
       <AnimatePresence>
         {showEvidence && <EvidenceDeepDive article={current} onClose={() => setShowEvidence(false)} />}

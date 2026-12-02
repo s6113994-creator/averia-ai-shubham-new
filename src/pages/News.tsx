@@ -295,13 +295,20 @@ export default function News() {
 
       const liveAi = liveItems.filter(isStrictAiArticle);
       const liveVerified = liveItems.filter((a) => !isStrictAiArticle(a));
-      if (liveVerified.length > 0) {
-        setRealNews((prev) => strictMergeDedup(liveVerified, prev));
+      const liveDebunked: MediaNewsArticle[] = Array.isArray(newsData?.debunkedArticles)
+        ? newsData.debunkedArticles.map((a: any) => ({
+            ...a,
+            mediaType: a.mediaType || classifyMediaType(a),
+            isDebunked: true,
+            verdict: 'misleading' as const,
+          }))
+        : [];
+      setRealNews(liveVerified);
+      setAiNews(liveAi);
+      if (liveDebunked.length > 0) setDebunkedNews(liveDebunked);
+      if (liveItems.length > 0) {
+        toast.success(`Live search loaded ${liveItems.length} fresh items`);
       }
-      if (liveAi.length > 0) {
-        setAiNews((prev) => strictMergeDedup(liveAi, prev));
-      }
-      toast.success(`Live search loaded ${liveItems.length} fresh items`);
     } catch {
       toast.error('Live search failed. Showing archived Supabase results.');
     } finally {
@@ -333,6 +340,13 @@ export default function News() {
 
         const fallbackCacheMatches = dbMatches.length === 0 ? await searchApiCacheFirst(searchText) : [];
         const combinedMatches = dbMatches.length > 0 ? dbMatches : fallbackCacheMatches;
+
+        if (combinedMatches.length === 0) {
+          await runLiveSearch(searchText);
+          setInitialFeedLoaded(true);
+          setLoading(false);
+          return;
+        }
 
         const verifiedMatches = seededShuffle(
           combinedMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'),
@@ -584,7 +598,7 @@ export default function News() {
       setInitialFeedLoaded(true);
       setLoading(false);
     }
-  }, [feedSeed, selectedCategory, debouncedSearchQuery, searchApiCacheFirst, archiveNewsToCache, buildNewsCacheKey]);
+  }, [feedSeed, selectedCategory, debouncedSearchQuery, runLiveSearch, searchApiCacheFirst, archiveNewsToCache, buildNewsCacheKey]);
 
   // Load more news articles (infinite scroll for text/image/all or AI/Debunked from Supabase news_items)
   const handleLoadMoreNews = useCallback(async (viewOverride?: NewsTopTab, mediaTypeOverride?: MediaType | 'all') => {
@@ -977,24 +991,24 @@ export default function News() {
           style={{ width: `${scrollProgress}%` }}
         />
       </div>
-      <div className="container mx-auto px-4 pt-0 pb-3">
-        {/* ROW 1 — compact: centered "News" + [+], refresh on the right */}
-        <div className="sticky top-0 z-40 flex h-[52px] max-h-[52px] flex-row items-center justify-between bg-background/90 pl-14 pr-14 backdrop-blur-xl md:pl-0">
-          <div className="flex items-center gap-2">
-            <h1 className="font-heading text-lg md:text-xl font-semibold leading-none whitespace-nowrap">News</h1>
+      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-3">
+        {/* ROW 1 — compact YouTube-style top bar */}
+        <div className="sticky top-0 z-40 flex h-[44px] max-h-[44px] flex-row items-center justify-between bg-background/90 pl-12 pr-1 backdrop-blur-xl md:pl-1">
+          <div className="flex items-center gap-1.5">
+            <h1 className="font-heading text-base md:text-lg font-semibold leading-none whitespace-nowrap">News</h1>
             <button
               onClick={() => window.dispatchEvent(new CustomEvent('averia:create-news'))}
-              className="h-10 w-10 rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center transition"
+              className="h-8 w-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] active:scale-95 flex items-center justify-center transition"
               aria-label="Create news"
             >
-              <Plus className="h-4.5 w-4.5" />
+              <Plus className="h-4 w-4" />
             </button>
           </div>
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="icon" onClick={() => setSearchOpen(true)} className="h-11 w-11 shrink-0" aria-label="Open Channi search">
-              <Search className="h-5 w-5" />
+          <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="icon" onClick={() => setSearchOpen(true)} className="h-9 w-9 shrink-0" aria-label="Open Channi search">
+              <Search className="h-4.5 w-4.5" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => fetchNews(true)} disabled={loading} className="h-11 w-11 shrink-0" aria-label="Refresh news">
+            <Button variant="ghost" size="icon" onClick={() => fetchNews(true)} disabled={loading} className="h-9 w-9 shrink-0" aria-label="Refresh news">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </Button>
           </div>

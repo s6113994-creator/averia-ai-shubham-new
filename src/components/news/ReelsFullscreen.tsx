@@ -65,6 +65,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
   }, []);
 
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
     if (ytId) requestPlay(`reel-${ytId}`);
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = ''; };

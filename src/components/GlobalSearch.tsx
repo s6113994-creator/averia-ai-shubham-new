@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { Search, X, Newspaper, Shield, Users, FileText, TrendingUp, Film, Smartphone, Loader2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { motion, AnimatePresence } from 'framer-motion';
-import { searchFullArchive } from '@/lib/youtube-client';
+import { fetchTrendingVideos, searchFullArchive } from '@/lib/youtube-client';
 import { searchNewsItemsSupabaseFirst } from '@/lib/newsFeedClient';
-import type { MediaNewsArticle } from '@/types/news-media';
+import { supabase } from '@/integrations/supabase/client';
+import { classifyMediaType, type MediaNewsArticle } from '@/types/news-media';
 
 interface SearchResult {
   id: string;
@@ -75,9 +76,31 @@ export function GlobalSearch() {
 
     const timer = setTimeout(async () => {
       setSearching(true);
+      const q = query.trim();
       try {
-        const primaryMatches = await searchNewsItemsSupabaseFirst({ query: query.trim(), limit: 20 });
-        const articles = primaryMatches.length > 0 ? primaryMatches : await searchFullArchive(query.trim(), 20);
+        const primaryMatches = await searchNewsItemsSupabaseFirst({ query: q, limit: 20 });
+        let articles = primaryMatches.length > 0 ? primaryMatches : await searchFullArchive(q, 20);
+
+        if (articles.length === 0) {
+          // Automatic live fallback when Supabase has zero matches for this query
+          const [liveNewsRes, liveYtRes] = await Promise.allSettled([
+            supabase.functions.invoke('fetch-news', {
+              body: { query: q, pageSize: 10, page: 1 },
+            }),
+            fetchTrendingVideos('long', 5, null, q),
+          ]);
+          const fallbackItems: MediaNewsArticle[] = [];
+          if (liveNewsRes.status === 'fulfilled' && liveNewsRes.value.data?.articles) {
+            for (const a of liveNewsRes.value.data.articles) {
+              fallbackItems.push({ ...a, mediaType: a.mediaType || classifyMediaType(a) });
+            }
+          }
+          if (liveYtRes.status === 'fulfilled' && liveYtRes.value.articles?.length) {
+            fallbackItems.push(...liveYtRes.value.articles);
+          }
+          articles = fallbackItems;
+        }
+
         setArchiveResults(articles.map(mapArticleToResult));
       } catch {
         setArchiveResults([]);

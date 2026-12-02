@@ -58,18 +58,18 @@ function VideoCard({ article, onClick }: { article: MediaNewsArticle; onClick: (
         </div>
       </div>
 
-      <div className="p-4">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground mb-2 flex-wrap">
-          <span className="font-medium text-primary">{article.source.name}</span>
+      <div className="p-3">
+        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mb-1.5 flex-wrap">
+          <span className="font-medium text-primary truncate max-w-[110px]">{article.source.name}</span>
           <span>•</span>
           <span>{formatNewsDate(article.publishedAt)}</span>
           <VerifiedBadge />
           <TrustScoreBadge score={article.tier === 'top' ? 91 : article.tier === 'trending' ? 77 : 64} />
         </div>
-        <h3 className="font-heading font-semibold line-clamp-2 mb-2 group-hover:text-primary transition-colors">
+        <h3 className="font-heading font-semibold text-sm leading-snug line-clamp-2 mb-1 group-hover:text-primary transition-colors">
           {article.title}
         </h3>
-        <p className="text-sm text-muted-foreground line-clamp-2">{article.description}</p>
+        <p className="text-xs text-muted-foreground line-clamp-1">{article.description}</p>
       </div>
     </motion.div>
   );
@@ -110,7 +110,7 @@ export function NewsVideoPlayer({ articles, onLoadMore, hasMore, loadingMore, on
 
   return (
     <div>
-      <div ref={gridRef} className="grid md:grid-cols-2 gap-4">
+      <div ref={gridRef} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {articles.map((article, i) => (
           <VideoCard key={article.id} article={article} onClick={() => (onOpen ? onOpen(article) : setCinemaIndex(i))} />
         ))}

@@ -21,7 +21,6 @@ import {
 import { toast } from 'sonner';
 import { NotificationCenter } from '@/components/NotificationCenter';
 import { AccountSwitcher } from '@/components/joint/AccountSwitcher';
-import { GlobalProfileAnchor } from '@/components/GlobalProfileAnchor';
 import { useScope } from '@/lib/scope';
 
 
@@ -46,6 +45,12 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
 
   const [open, setOpen] = useState(!isMobile);
   useEffect(() => { setOpen(!isMobile); }, [isMobile]);
+
+  useEffect(() => {
+    const collapse = () => setOpen(false);
+    window.addEventListener('averia:collapse-sidebar', collapse);
+    return () => window.removeEventListener('averia:collapse-sidebar', collapse);
+  }, []);
 
   const [chatSearch, setChatSearch] = useState('');
   const [convs, setConvs] = useState<Conv[]>([]);
@@ -164,6 +169,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
 
   const Sidebar = (
     <motion.aside
+      data-app-sidebar
       initial={false}
       animate={{ width: sidebarWidth }}
       transition={{ duration: 0.22, ease: [0.4, 0, 0.2, 1] }}
@@ -376,11 +382,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
         </button>
       )}
 
-      {/* Global top-right profile anchor — uploaded DP, dual-avatar in Joint. Click => Dashboard. */}
-      <GlobalProfileAnchor />
-
-
-      <main className="app-ambient-mesh flex-1 min-w-0 overflow-auto relative">
+      <main className="app-ambient-mesh flex-1 min-w-0 overflow-x-hidden overflow-y-auto relative">
         {children}
       </main>
 

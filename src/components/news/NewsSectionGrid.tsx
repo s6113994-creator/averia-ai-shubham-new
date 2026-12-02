@@ -101,7 +101,7 @@ function InfiniteScrollGrid({
 
   return (
     <div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {articles.map((article) => (
           <NewsMediaCard
             key={article.id}
@@ -230,7 +230,7 @@ function AllSectionContent({
           <h3 className="font-heading font-semibold text-lg mb-3 flex items-center gap-2">
             <FileText className="h-5 w-5 text-primary" /> Articles
           </h3>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {otherArticles.map((article) => (
               <NewsMediaCard
                 key={article.id}
@@ -374,7 +374,7 @@ function SectionContent({
       {liveArticles.length > 0 && (
         <div>
           <DualContainerHeader isLive />
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {liveArticles.map((article) => (
               <NewsMediaCard
                 key={article.id}
@@ -392,7 +392,7 @@ function SectionContent({
       {archivedArticles.length > 0 && (
         <div>
           <DualContainerHeader isLive={false} />
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {archivedArticles.map((article) => (
               <NewsMediaCard
                 key={article.id}
@@ -421,7 +421,7 @@ function ContentSkeletonLoader() {
         <Loader2 className="h-5 w-5 animate-spin text-primary" />
         <span className="text-sm text-muted-foreground font-medium animate-pulse">Fetching latest news...</span>
       </div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {[...Array(6)].map((_, i) => (
           <div key={i} className="glass-card rounded-xl overflow-hidden">
             <Skeleton className="h-48 w-full rounded-none" />
@@ -665,18 +665,22 @@ export function NewsSectionGrid({
   };
 
   return (
-    <div className="space-y-4">
-      {/* ---------- ROW 2: collapsible verification switch ---------- */}
+    <div className="space-y-2.5">
+      {/* ---------- ROW 2: compact collapsible verification switch ---------- */}
       <div
-        className={`flex flex-row flex-nowrap items-center justify-between gap-1.5 overflow-hidden origin-top transition-transform duration-300 ${chromeHidden ? '-translate-y-full h-0 opacity-0 pointer-events-none' : 'translate-y-0 h-11 opacity-100'}`}
+        className={`flex flex-row flex-nowrap items-center justify-between gap-1.5 overflow-hidden origin-top transition-transform duration-300 ${chromeHidden ? '-translate-y-full h-0 opacity-0 pointer-events-none' : 'translate-y-0 h-9 opacity-100'}`}
       >
-        <div className="inline-flex p-0.5 rounded-full bg-white/[0.06] shrink-0">
+        <div className="inline-flex p-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] shrink-0">
           {(['real', 'debunked', 'ai'] as const).map((v) => (
             <button
               key={v}
+              type="button"
+              aria-pressed={activeView === v}
               onClick={() => setActiveView(v)}
-              className={`h-9 px-2.5 sm:px-3 rounded-full text-[11.5px] sm:text-[12.5px] font-medium whitespace-nowrap transition ${
-                activeView === v ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'
+              className={`h-7 px-3 rounded-full text-[12px] whitespace-nowrap transition-all active:scale-95 ${
+                activeView === v
+                  ? 'bg-white text-black font-semibold shadow-sm'
+                  : 'text-muted-foreground font-medium hover:text-foreground hover:bg-white/[0.06]'
               }`}
             >
               {v === 'real' ? 'Verified' : v === 'debunked' ? 'Debunked' : 'AI'}
@@ -684,20 +688,22 @@ export function NewsSectionGrid({
           ))}
         </div>
 
-        <span className="text-xs text-muted-foreground">{categories?.find(category => category.value === selectedCategory)?.label ?? 'All'}</span>
+        <span className="text-[11px] font-medium text-muted-foreground px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.06]">
+          {categories?.find(category => category.value === selectedCategory)?.label ?? 'All'}
+        </span>
       </div>
 
-
-
-      {/* ---------- ROW 3: sticky subsection pills ---------- */}
+      {/* ---------- ROW 3: compact sticky subsection pills ---------- */}
       <div
         ref={tabsRef}
-        className={`sticky top-[52px] z-30 -mx-4 bg-background/85 px-4 py-2 backdrop-blur-xl transition-transform duration-300 ${chromeHidden ? '-translate-y-full' : 'translate-y-0'}`}
+        className={`sticky top-[44px] z-30 -mx-4 bg-background/90 px-4 py-1.5 backdrop-blur-xl border-b border-white/[0.05] transition-transform duration-300 ${chromeHidden ? '-translate-y-full' : 'translate-y-0'}`}
       >
-        <div className="flex gap-2 overflow-x-auto scrollbar-hide" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>
+        <div className="flex gap-1.5 overflow-x-auto scrollbar-hide" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>
           {SECTIONS.map((section) => (
             <button
               key={section.id}
+              type="button"
+              aria-pressed={activeTab === section.id}
               onClick={() => {
                 setActiveTab(section.id);
                 if (section.id === 'all') {
@@ -705,11 +711,10 @@ export function NewsSectionGrid({
                   onSearchChange?.('');
                 }
               }}
-
-              className={`flex items-center gap-1.5 px-4 h-10 text-[13px] font-medium rounded-full whitespace-nowrap shrink-0 transition ${
+              className={`flex items-center gap-1.5 px-3.5 h-8 text-[12.5px] rounded-full whitespace-nowrap shrink-0 transition-all active:scale-95 ${
                 activeTab === section.id
-                  ? 'bg-foreground text-background'
-                  : 'bg-white/[0.06] text-muted-foreground hover:text-foreground'
+                  ? 'bg-white text-black font-semibold shadow-sm'
+                  : 'bg-white/[0.06] text-muted-foreground font-medium hover:text-foreground hover:bg-white/[0.12]'
               }`}
             >
               {iconMap[section.icon]}

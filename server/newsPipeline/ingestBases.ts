@@ -88,6 +88,7 @@ interface YtQuerySpec {
   expectedMediaType: 'long_video' | 'short_video';
   topic: string;
   aiHint?: boolean;
+  debunkHint?: boolean;
   maxResults: number;
 }
 
@@ -115,6 +116,14 @@ const BASE_1_YOUTUBE_QUERIES: YtQuerySpec[] = [
     maxResults: 20,
   },
   {
+    q: '"fact check" OR "fake news debunked" OR "viral claim debunked" explained',
+    duration: 'medium',
+    expectedMediaType: 'long_video',
+    topic: 'fact-check',
+    debunkHint: true,
+    maxResults: 15,
+  },
+  {
     q: 'trending news technology science explained #shorts',
     duration: 'short',
     expectedMediaType: 'short_video',
@@ -128,6 +137,14 @@ const BASE_1_YOUTUBE_QUERIES: YtQuerySpec[] = [
     topic: 'ai',
     aiHint: true,
     maxResults: 25,
+  },
+  {
+    q: '"fact check" OR "debunked" OR "hoax exposed" #shorts',
+    duration: 'short',
+    expectedMediaType: 'short_video',
+    topic: 'fact-check',
+    debunkHint: true,
+    maxResults: 15,
   },
 ];
 
@@ -252,6 +269,7 @@ export async function ingestBase1YouTubeApi(
       ingestionBase: 'youtube_api',
       publishedAt: normalizePublishedAt(snippet.publishedAt),
       aiHint: aiCheck.qualifiesForAiTab,
+      debunkHint: Boolean(spec.debunkHint),
       channelId: snippet.channelId,
     });
   }
@@ -300,6 +318,10 @@ export function parseYouTubeRssXml(xml: string, channel: CuratedYouTubeChannel):
       topic: channel.topic,
     });
 
+    const isRssDebunk = /\b(fact[- ]?check|debunk(?:ed|s)?|hoax exposed|fake news|viral claim false)\b/i.test(
+      `${title} ${description || ''}`
+    );
+
     results.push({
       sourceUrl,
       title,
@@ -315,6 +337,7 @@ export function parseYouTubeRssXml(xml: string, channel: CuratedYouTubeChannel):
       ingestionBase: 'youtube_rss',
       publishedAt: normalizePublishedAt(publishedRaw),
       aiHint: aiCheck.qualifiesForAiTab,
+      debunkHint: isRssDebunk,
       channelId: channel.channelId,
     });
   }

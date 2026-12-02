@@ -47,7 +47,7 @@ function MediaBadge({ type }: { type: string }) {
   const c = config[type] || config.text;
 
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-full ${c.className}`}>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-medium rounded-full ${c.className}`}>
       {c.icon}
       {c.label}
     </span>
@@ -101,15 +101,14 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
 
   return (
     <motion.article
-      initial={{ opacity: 0, y: 15 }}
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      className="glass-card rounded-2xl overflow-hidden hover:bg-white/[0.08] transition-all group relative cursor-pointer"
-      style={{ minHeight: '200px' }}
+      className="glass-card rounded-xl overflow-hidden hover:bg-white/[0.08] transition-all group relative cursor-pointer flex flex-col"
       onClick={handleCardClick}
     >
       {/* Source indicator dot - Green = today's data, Purple = historical */}
       <div
-        className={`absolute top-2 right-2 z-20 h-2.5 w-2.5 rounded-full border border-background/50 ${
+        className={`absolute top-2 right-2 z-20 h-2 w-2 rounded-full border border-background/50 ${
           isWithin24Hours(article._fetchedAt || article.publishedAt)
             ? 'bg-green-500 animate-[pulse-glow_2s_ease-in-out_infinite]'
             : 'bg-purple-500'
@@ -117,8 +116,8 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
         title={isWithin24Hours(article._fetchedAt || article.publishedAt) ? '🟢 Live (< 24h)' : '🟣 Archived'}
       />
       {article.isDebunked && (
-        <div className="absolute top-3 right-8 z-10">
-          <span className="debunked-badge flex items-center gap-1 text-xs">
+        <div className="absolute top-2 right-6 z-10">
+          <span className="debunked-badge flex items-center gap-1 text-[10px] px-2 py-0.5">
             <XCircle className="h-3 w-3" />
             DEBUNKED
           </span>
@@ -126,7 +125,7 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
       )}
 
       {article.mediaType === 'image' && article.urlToImage && (
-        <div className="relative h-52 overflow-hidden">
+        <div className="relative aspect-video max-h-40 overflow-hidden bg-secondary/40">
           <img
             src={article.urlToImage}
             alt={article.title}
@@ -144,7 +143,7 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
       )}
 
       {(article.mediaType === 'long_video' || article.mediaType === 'short_video') && article.urlToImage && (
-        <div className={`relative overflow-hidden ${article.mediaType === 'short_video' ? 'aspect-[9/16]' : 'h-52'}`}>
+        <div className={`relative overflow-hidden bg-secondary/40 ${article.mediaType === 'short_video' ? 'aspect-[9/14] max-h-56' : 'aspect-video max-h-40'}`}>
           <img
             src={article.urlToImage}
             alt={article.title}
@@ -156,25 +155,25 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
           />
           <div className="absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="h-14 w-14 rounded-full bg-primary/80 flex items-center justify-center backdrop-blur-sm">
-              <Play className="h-7 w-7 text-primary-foreground ml-0.5" />
+            <div className="h-10 w-10 rounded-full bg-primary/85 flex items-center justify-center backdrop-blur-sm">
+              <Play className="h-5 w-5 text-primary-foreground ml-0.5" />
             </div>
           </div>
         </div>
       )}
 
       {article.mediaType === 'audio' && (
-        <div className="h-32 bg-gradient-to-br from-primary/10 to-accent/10 flex items-center justify-center">
+        <div className="h-24 bg-gradient-to-br from-primary/10 to-accent/10 flex items-center justify-center">
           <div className="flex items-center gap-3">
-            <div className="h-14 w-14 rounded-full bg-primary/20 flex items-center justify-center">
-              <Headphones className="h-7 w-7 text-primary" />
+            <div className="h-10 w-10 rounded-full bg-primary/20 flex items-center justify-center">
+              <Headphones className="h-5 w-5 text-primary" />
             </div>
             <div className="flex gap-0.5">
-              {[...Array(20)].map((_, i) => (
+              {[...Array(16)].map((_, i) => (
                 <div
                   key={i}
                   className="w-1 bg-primary/40 rounded-full"
-                  style={{ height: `${Math.random() * 24 + 8}px` }}
+                  style={{ height: `${((i * 7) % 18) + 6}px` }}
                 />
               ))}
             </div>
@@ -182,33 +181,30 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
         </div>
       )}
 
-      <div className="p-5">
-        <div className="flex items-center gap-2 mb-3 flex-wrap">
+      <div className="p-3.5 flex-1 flex flex-col">
+        <div className="flex items-center gap-1.5 mb-2 flex-wrap text-[11px] text-muted-foreground">
           <MediaBadge type={article.mediaType} />
-          <span className="text-[13px] text-muted-foreground">{article.source.name}</span>
-          <span className="text-[13px] text-muted-foreground">•</span>
-          <span className="text-[13px] text-muted-foreground">
-            {formatNewsDate(article.publishedAt)}
-          </span>
+          <span className="truncate max-w-[110px] font-medium text-foreground/80">{article.source.name}</span>
+          <span>•</span>
+          <span>{formatNewsDate(article.publishedAt)}</span>
           <VerificationBadge score={displayTrustScore(article)} debunked={article.isDebunked} />
           <TrustScoreBadge score={displayTrustScore(article)} />
         </div>
 
-        <h3 className={`font-heading font-semibold text-[17px] leading-snug mb-2.5 line-clamp-2 group-hover:text-primary transition-colors ${article.isDebunked ? 'text-destructive/80' : ''}`}>
+        <h3 className={`font-heading font-semibold text-[15px] leading-snug mb-1.5 line-clamp-2 group-hover:text-primary transition-colors ${article.isDebunked ? 'text-destructive/80' : ''}`}>
           {stripHtml(article.title)}
         </h3>
 
-        <p className="text-[14px] text-muted-foreground line-clamp-2 mb-4">
+        <p className="text-[12.5px] text-muted-foreground line-clamp-2 mb-3">
           {stripHtml(article.description)}
         </p>
 
-
-        <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-1.5 mt-auto" onClick={(e) => e.stopPropagation()}>
           <Button
             variant="outline"
             size="sm"
             onClick={() => setShowEvidence(true)}
-            className="flex-1 gap-1 text-xs"
+            className="flex-1 h-7 gap-1 text-[11px] px-2"
           >
             <Search className="h-3 w-3" />
             View Evidence
@@ -219,7 +215,7 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
               size="sm"
               onClick={onVerify}
               disabled={isVerifying}
-              className="flex-1 gap-1 text-xs"
+              className="flex-1 h-7 gap-1 text-[11px] px-2"
             >
               {isVerifying ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -233,10 +229,10 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
             <Button
               variant="ghost"
               size="icon"
-              className="h-8 w-8"
+              className="h-7 w-7 shrink-0"
               onClick={onSave}
             >
-              <Bookmark className={`h-4 w-4 ${isSaved ? 'fill-primary text-primary' : ''}`} />
+              <Bookmark className={`h-3.5 w-3.5 ${isSaved ? 'fill-primary text-primary' : ''}`} />
             </Button>
           )}
         </div>

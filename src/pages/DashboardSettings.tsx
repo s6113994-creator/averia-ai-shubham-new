@@ -12,6 +12,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { WalletCard } from '@/components/WalletCard';
+import { ContactForm } from '@/components/ContactForm';
 import { useScope } from '@/lib/scope';
 import { lockPersonalVault } from '@/components/dashboard/TripleVault';
 import { SavedNewsDetailModal } from '@/components/dashboard/SavedNewsDetailModal';
@@ -108,7 +109,13 @@ export default function DashboardSettings() {
                 {active === 'launch'  && <LaunchSection />}
                 {active === 'upgrade' && <UpgradeSection />}
                 {active === 'settings' && (
-                  isSupported ? <PushSection isSubscribed={isSubscribed} pushLoading={pushLoading} subscribe={subscribe} unsubscribe={unsubscribe} /> : <p className="text-sm text-muted-foreground">No additional settings yet.</p>
+                  <SettingsAndLegalSection
+                    isSupported={isSupported}
+                    isSubscribed={isSubscribed}
+                    pushLoading={pushLoading}
+                    subscribe={subscribe}
+                    unsubscribe={unsubscribe}
+                  />
                 )}
                 {active === 'signout' && <SignOutSection onSignOut={async () => { lockPersonalVault(); await signOut(); navigate('/'); }} />}
               </motion.div>
@@ -446,20 +453,66 @@ function UpgradeSection() {
   );
 }
 
-function PushSection({ isSubscribed, pushLoading, subscribe, unsubscribe }: any) {
+function SettingsAndLegalSection({ isSupported, isSubscribed, pushLoading, subscribe, unsubscribe }: any) {
+  const navigate = useNavigate();
   return (
-    <div>
-      <h2 className="font-heading text-xl font-bold mb-1">Settings</h2>
-      <p className="text-muted-foreground text-sm mb-5">Account-wide preferences.</p>
-      <div className="bg-secondary/30 border border-border/50 rounded-xl p-5 flex items-center justify-between max-w-md">
-        <div className="flex items-center gap-3">
-          <Bell className="h-5 w-5 text-primary" />
-          <div>
-            <h4 className="font-medium">Push Notifications</h4>
-            <p className="text-sm text-muted-foreground">Alerts for payments and breaking news</p>
+    <div className="space-y-6">
+      <div>
+        <h2 className="font-heading text-xl font-bold mb-1">Settings</h2>
+        <p className="text-muted-foreground text-sm mb-4">Account-wide preferences, support &amp; legal information.</p>
+        {isSupported && (
+          <div className="bg-secondary/30 border border-border/50 rounded-xl p-5 flex items-center justify-between max-w-md">
+            <div className="flex items-center gap-3">
+              <Bell className="h-5 w-5 text-primary" />
+              <div>
+                <h4 className="font-medium">Push Notifications</h4>
+                <p className="text-sm text-muted-foreground">Alerts for payments and breaking news</p>
+              </div>
+            </div>
+            <Switch checked={isSubscribed} onCheckedChange={() => isSubscribed ? unsubscribe() : subscribe()} disabled={pushLoading} />
           </div>
+        )}
+      </div>
+
+      <div className="border-t border-border/40 pt-5 space-y-4">
+        <h3 className="font-heading font-semibold text-base">Quick Navigation</h3>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { label: 'Real News', path: '/news' },
+            { label: 'Fact Scanner', path: '/scanner' },
+            { label: 'AI Detector', path: '/detector' },
+            { label: 'Debunked Repository', path: '/debunked' },
+            { label: 'Pricing', path: '/pricing' },
+          ].map((item) => (
+            <Button key={item.path} variant="outline" size="sm" onClick={() => navigate(item.path)}>
+              {item.label}
+            </Button>
+          ))}
         </div>
-        <Switch checked={isSubscribed} onCheckedChange={() => isSubscribed ? unsubscribe() : subscribe()} disabled={pushLoading} />
+      </div>
+
+      <div className="border-t border-border/40 pt-5 space-y-3">
+        <h3 className="font-heading font-semibold text-base">Support &amp; Legal</h3>
+        <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
+          <a href="mailto:s6113994@gmail.com" className="hover:text-foreground transition-colors">
+            Support Email
+          </a>
+          <span>•</span>
+          <a href="#privacy-policy" onClick={(e) => { e.preventDefault(); toast.info('Privacy Policy: Averia AI stores only verified session and saved preferences.'); }} className="hover:text-foreground transition-colors">
+            Privacy Policy
+          </a>
+          <span>•</span>
+          <a href="#terms-of-service" onClick={(e) => { e.preventDefault(); toast.info('Terms of Service: Automated verification scores assist editorial judgment.'); }} className="hover:text-foreground transition-colors">
+            Terms of Service
+          </a>
+          <span>•</span>
+          <a href="#cookie-policy" onClick={(e) => { e.preventDefault(); toast.info('Cookie Policy: Local session tokens are used solely for authentication.'); }} className="hover:text-foreground transition-colors">
+            Cookie Policy
+          </a>
+        </div>
+        <div className="pt-2">
+          <ContactForm />
+        </div>
       </div>
     </div>
   );

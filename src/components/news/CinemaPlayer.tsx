@@ -98,6 +98,7 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
   const videoId = current?.videoId;
 
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
     if (videoId) requestPlay(`cinema-${videoId}`);
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = ''; };

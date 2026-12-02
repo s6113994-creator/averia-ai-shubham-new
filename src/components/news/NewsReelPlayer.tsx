@@ -50,8 +50,8 @@ function ReelThumbnail({ article, onClick }: { article: MediaNewsArticle; onClic
         <VerifiedBadge />
       </div>
 
-      <div className="absolute bottom-0 left-0 right-0 px-3.5 pb-3.5 pt-6">
-        <h4 className="text-[14px] leading-snug font-medium text-foreground line-clamp-2">{article.title}</h4>
+      <div className="absolute bottom-0 left-0 right-0 px-2.5 pb-2.5 pt-6">
+        <h4 className="text-[12.5px] leading-snug font-medium text-foreground line-clamp-2">{article.title}</h4>
       </div>
     </motion.div>
   );
@@ -82,14 +82,14 @@ export function NewsReelPlayer({ articles, onLoadMore, hasMore, maxRows, onSwitc
     );
   }
 
-  const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 4 : 3;
+  const cols = typeof window !== 'undefined' ? (window.innerWidth >= 1280 ? 6 : window.innerWidth >= 1024 ? 5 : window.innerWidth >= 768 ? 4 : window.innerWidth >= 640 ? 3 : 2) : 4;
   const displayArticles = maxRows ? articles.slice(0, maxRows * cols) : articles;
 
   return (
     <div>
       <div
         ref={scrollRef}
-        className="grid grid-cols-3 sm:grid-cols-4 gap-3 pb-2"
+        className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 pb-2"
       >
         {displayArticles.map((article, i) => (
           <ReelThumbnail
