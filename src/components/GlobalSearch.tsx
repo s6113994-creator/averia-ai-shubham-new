@@ -82,7 +82,24 @@ export function GlobalSearch() {
         let articles = primaryMatches.length > 0 ? primaryMatches : await searchFullArchive(q, 20);
 
         if (articles.length === 0) {
-          // Automatic live fallback when Supabase has zero matches for this query
+          // Live search -> 10-rule verification -> Supabase `news_items` upsert -> re-query Supabase
+          try {
+            await fetch('/api/news/search-sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: q, maxItems: 25 }),
+            });
+            const syncedMatches = await searchNewsItemsSupabaseFirst({ query: q, limit: 20 });
+            if (syncedMatches.length > 0) {
+              articles = syncedMatches;
+            }
+          } catch {
+            // fallback if /api/news/search-sync is unreachable
+          }
+        }
+
+        if (articles.length === 0) {
+          // Automatic live fallback when Supabase still has zero matches
           const [liveNewsRes, liveYtRes] = await Promise.allSettled([
             supabase.functions.invoke('fetch-news', {
               body: { query: q, pageSize: 10, page: 1 },

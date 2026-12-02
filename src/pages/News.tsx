@@ -1,8 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { FloatingAIChatBubble } from '@/components/FloatingAIChatBubble';
-import { Search, RefreshCw, Plus, X } from 'lucide-react';
+import { Search, RefreshCw, Plus, X, ChevronDown, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
@@ -84,6 +90,8 @@ export default function News() {
   const [initialFeedLoaded, setInitialFeedLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const [unifiedSearchItems, setUnifiedSearchItems] = useState<MediaNewsArticle[]>([]);
+  const lastSyncedSearchRef = useRef<string>('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [liveSearching, setLiveSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -257,60 +265,80 @@ export default function News() {
     [feedSeed, selectedCategory, applySupabasePage]
   );
 
-  const runLiveSearch = useCallback(async (queryText: string) => {
+  const runLiveSearch = useCallback(async (queryText: string, forceSync = false) => {
     const q = queryText.trim();
     if (!q) return;
     setLiveSearching(true);
     try {
-      const [newsRes, ytLongRes, ytShortRes] = await Promise.allSettled([
-        supabase.functions.invoke('fetch-news', {
-          body: {
-            category: selectedCategory === 'all' ? 'general' : selectedCategory,
-            pageSize: 30,
-            page: 1,
-            query: q,
-            bypassCache: true,
-          },
-        }),
-        fetchTrendingVideos('long', 15, null, `${q} news technology`),
-        fetchTrendingVideos('short', 15, null, `${q} shorts`),
-      ]);
-
-      const liveItems: MediaNewsArticle[] = [];
-      const nowISO = new Date().toISOString();
-      const newsData = newsRes.status === 'fulfilled' ? newsRes.value.data : null;
-      if (newsData?.success && Array.isArray(newsData.articles)) {
-        for (const a of newsData.articles) {
-          liveItems.push({
-            ...a,
-            mediaType: a.mediaType || classifyMediaType(a),
-            isDebunked: false,
-            _source: 'live',
-            _fetchedAt: nowISO,
+      const normalizedKey = q.toLowerCase();
+      if (forceSync || lastSyncedSearchRef.current !== normalizedKey) {
+        lastSyncedSearchRef.current = normalizedKey;
+        try {
+          const syncResp = await fetch('/api/news/search-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: q, maxItems: 25 }),
           });
+          if (syncResp.ok) {
+            const syncData = await syncResp.json().catch(() => null);
+            if (syncData?.ok && (syncData.upsertedCount > 0 || syncData.verifiedCount > 0)) {
+              toast.success(`Verified & saved ${syncData.upsertedCount || syncData.verifiedCount} results for "${q}"`);
+            }
+          }
+        } catch {
+          // Fallback cleanly to querying Supabase + client live APIs below
         }
       }
-      if (ytLongRes.status === 'fulfilled') liveItems.push(...ytLongRes.value.articles);
-      if (ytShortRes.status === 'fulfilled') liveItems.push(...ytShortRes.value.articles);
 
-      const liveAi = liveItems.filter(isStrictAiArticle);
-      const liveVerified = liveItems.filter((a) => !isStrictAiArticle(a));
-      const liveDebunked: MediaNewsArticle[] = Array.isArray(newsData?.debunkedArticles)
-        ? newsData.debunkedArticles.map((a: any) => ({
-            ...a,
-            mediaType: a.mediaType || classifyMediaType(a),
-            isDebunked: true,
-            verdict: 'misleading' as const,
-          }))
-        : [];
-      setRealNews(liveVerified);
-      setAiNews(liveAi);
-      if (liveDebunked.length > 0) setDebunkedNews(liveDebunked);
-      if (liveItems.length > 0) {
-        toast.success(`Live search loaded ${liveItems.length} fresh items`);
+      // Query/refresh directly from Supabase `news_items`
+      const dbMatches = await searchNewsItemsSupabaseFirst({
+        query: q,
+        topic: selectedCategory === 'all' ? undefined : selectedCategory,
+        limit: 90,
+      });
+
+      let finalMatches = dbMatches;
+
+      // Fallback only if both /api/news/search-sync and Supabase returned zero rows
+      if (finalMatches.length === 0) {
+        const [newsRes, ytLongRes, ytShortRes] = await Promise.allSettled([
+          supabase.functions.invoke('fetch-news', {
+            body: {
+              category: selectedCategory === 'all' ? 'general' : selectedCategory,
+              pageSize: 25,
+              page: 1,
+              query: q,
+              bypassCache: true,
+            },
+          }),
+          fetchTrendingVideos('long', 10, null, `${q} news technology`),
+          fetchTrendingVideos('short', 10, null, `${q} shorts`),
+        ]);
+        const fallbackItems: MediaNewsArticle[] = [];
+        const nowISO = new Date().toISOString();
+        const newsData = newsRes.status === 'fulfilled' ? newsRes.value.data : null;
+        if (newsData?.success && Array.isArray(newsData.articles)) {
+          for (const a of newsData.articles) {
+            fallbackItems.push({
+              ...a,
+              mediaType: a.mediaType || classifyMediaType(a),
+              isDebunked: false,
+              _source: 'live',
+              _fetchedAt: nowISO,
+            });
+          }
+        }
+        if (ytLongRes.status === 'fulfilled') fallbackItems.push(...ytLongRes.value.articles);
+        if (ytShortRes.status === 'fulfilled') fallbackItems.push(...ytShortRes.value.articles);
+        finalMatches = fallbackItems;
       }
+
+      setUnifiedSearchItems(finalMatches);
+      setRealNews(finalMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
+      setDebunkedNews(finalMatches.filter((a) => a.isDebunked || a.newsCategory === 'debunked'));
+      setAiNews(finalMatches.filter((a) => (a.newsCategory === 'ai' || !a.isDebunked) && isStrictAiArticle(a)));
     } catch {
-      toast.error('Live search failed. Showing archived Supabase results.');
+      toast.error('Search failed. Showing available Supabase results.');
     } finally {
       setLiveSearching(false);
     }
@@ -330,44 +358,15 @@ export default function News() {
     try {
       const searchText = debouncedSearchQuery.trim();
 
-      // Supabase-First Search across `news_items` (quota-free), with `api_cache` fallback
+      // Unified Search: Live Search -> 10-Rule Verification -> Supabase `news_items` -> Unified Feed
       if (searchText) {
-        const dbMatches = await searchNewsItemsSupabaseFirst({
-          query: searchText,
-          topic: selectedCategory === 'all' ? undefined : selectedCategory,
-          limit: 90,
-        });
-
-        const fallbackCacheMatches = dbMatches.length === 0 ? await searchApiCacheFirst(searchText) : [];
-        const combinedMatches = dbMatches.length > 0 ? dbMatches : fallbackCacheMatches;
-
-        if (combinedMatches.length === 0) {
-          await runLiveSearch(searchText);
-          setInitialFeedLoaded(true);
-          setLoading(false);
-          return;
-        }
-
-        const verifiedMatches = seededShuffle(
-          combinedMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'),
-          activeSeed
-        );
-        const debunkedMatches = seededShuffle(
-          combinedMatches.filter((a) => a.isDebunked || a.newsCategory === 'debunked'),
-          activeSeed
-        );
-        const aiMatches = seededShuffle(
-          combinedMatches.filter((a) => (a.newsCategory === 'ai' || !a.isDebunked) && isStrictAiArticle(a)),
-          activeSeed
-        );
-
-        setRealNews(verifiedMatches);
-        setDebunkedNews(debunkedMatches);
-        setAiNews(aiMatches);
+        await runLiveSearch(searchText, forceNewSeed);
         setInitialFeedLoaded(true);
         setLoading(false);
         return;
       }
+
+      setUnifiedSearchItems([]);
 
       // 1. Instant Supabase `news_items` permanent storage load across all buckets (30 items/bucket)
       const [
@@ -992,11 +991,13 @@ export default function News() {
         />
       </div>
       <div className="container mx-auto px-3 sm:px-4 pt-0 pb-3">
-        {/* ROW 1 — compact YouTube-style top bar */}
-        <div className="sticky top-0 z-40 flex h-[44px] max-h-[44px] flex-row items-center justify-between bg-background/90 pl-12 pr-1 backdrop-blur-xl md:pl-1">
-          <div className="flex items-center gap-1.5">
+        {/* ROW 1 — unified compact YouTube-style header aligned with mobile sidebar trigger */}
+        <div className="sticky top-0 z-40 flex h-14 max-h-14 flex-row items-center justify-between gap-2 bg-background/95 pl-12 pr-0 backdrop-blur-xl md:pl-1">
+          <div className="flex items-center gap-1.5 min-w-0">
             <h1 className="font-heading text-base md:text-lg font-semibold leading-none whitespace-nowrap">News</h1>
             <button
+              type="button"
+              data-compact-pill
               onClick={() => window.dispatchEvent(new CustomEvent('averia:create-news'))}
               className="h-8 w-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] active:scale-95 flex items-center justify-center transition"
               aria-label="Create news"
@@ -1004,13 +1005,70 @@ export default function News() {
               <Plus className="h-4 w-4" />
             </button>
           </div>
-          <div className="flex items-center gap-0.5">
-            <Button variant="ghost" size="icon" onClick={() => setSearchOpen(true)} className="h-9 w-9 shrink-0" aria-label="Open Channi search">
-              <Search className="h-4.5 w-4.5" />
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              data-compact-pill
+              onClick={() => setSearchOpen(true)}
+              className="h-9 w-9 shrink-0 rounded-full"
+              aria-label="Open Channi search"
+            >
+              <Search className="h-4 w-4" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => fetchNews(true)} disabled={loading} className="h-9 w-9 shrink-0" aria-label="Refresh news">
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <Button
+              variant="ghost"
+              size="icon"
+              data-compact-pill
+              onClick={() => fetchNews(true)}
+              disabled={loading || liveSearching}
+              className="h-9 w-9 shrink-0 rounded-full"
+              aria-label="Refresh news"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading || liveSearching ? 'animate-spin' : ''}`} />
             </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-compact-pill
+                  data-active="true"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs !bg-white !text-black font-semibold shadow-sm hover:opacity-95 active:scale-95 transition shrink-0"
+                  aria-label="Switch news category"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      activeView === 'real'
+                        ? 'bg-emerald-500'
+                        : activeView === 'debunked'
+                          ? 'bg-rose-500'
+                          : 'bg-sky-500'
+                    }`}
+                  />
+                  <span>{activeView === 'real' ? 'Verified' : activeView === 'debunked' ? 'Debunked' : 'AI'}</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-75" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-40 z-[120]">
+                {([
+                  { id: 'real', label: 'Verified', dot: 'bg-emerald-500' },
+                  { id: 'debunked', label: 'Debunked', dot: 'bg-rose-500' },
+                  { id: 'ai', label: 'AI', dot: 'bg-sky-500' },
+                ] as const).map((opt) => (
+                  <DropdownMenuItem
+                    key={opt.id}
+                    onClick={() => setActiveView(opt.id)}
+                    className="flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className={`h-2 w-2 rounded-full ${opt.dot}`} />
+                      <span className={activeView === opt.id ? 'font-semibold' : ''}>{opt.label}</span>
+                    </span>
+                    {activeView === opt.id && <Check className="h-3.5 w-3.5 text-primary" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
@@ -1051,6 +1109,15 @@ export default function News() {
             onCategoryChange={(v) => setSelectedCategory(v as NewsCategory | 'all')}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
+            activeSearchQuery={debouncedSearchQuery}
+            unifiedSearchItems={unifiedSearchItems}
+            searchingLive={liveSearching}
+            onClearSearch={() => {
+              lastSyncedSearchRef.current = '';
+              setSearchQuery('');
+              setDebouncedSearchQuery('');
+              setUnifiedSearchItems([]);
+            }}
           />
 
         {searchOpen && (
@@ -1063,37 +1130,50 @@ export default function News() {
                     ref={searchInputRef}
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    onKeyDown={(event) => event.key === 'Enter' && setSearchOpen(false)}
-                    placeholder="Search Supabase archive first (news, AI, topics, sources)"
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        setDebouncedSearchQuery(searchQuery);
+                        setActiveMediaTab('all');
+                        setSearchOpen(false);
+                      }
+                    }}
+                    placeholder="Search live + verified Supabase archive..."
                     className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
                   />
                   {searchQuery && (
-                    <Button variant="ghost" size="icon" onClick={() => setSearchQuery('')} className="h-11 w-11 shrink-0" aria-label="Clear search">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => {
+                        lastSyncedSearchRef.current = '';
+                        setSearchQuery('');
+                        setDebouncedSearchQuery('');
+                        setUnifiedSearchItems([]);
+                      }}
+                      className="h-11 w-11 shrink-0"
+                      aria-label="Clear search"
+                    >
                       <X className="h-5 w-5" />
                     </Button>
                   )}
                 </div>
+                <Button
+                  variant="secondary"
+                  disabled={liveSearching || !searchQuery.trim()}
+                  onClick={() => {
+                    lastSyncedSearchRef.current = '';
+                    setDebouncedSearchQuery(searchQuery);
+                    setActiveMediaTab('all');
+                    setSearchOpen(false);
+                  }}
+                  className="h-11 px-4 rounded-full shrink-0"
+                >
+                  {liveSearching ? 'Syncing...' : 'Search'}
+                </Button>
                 <Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} className="h-11 w-11 shrink-0" aria-label="Close search">
                   <X className="h-5 w-5" />
                 </Button>
               </div>
-              {searchQuery.trim().length > 0 && (
-                <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/60 px-4 py-2.5 text-xs text-muted-foreground">
-                  <span>Searching Supabase permanent archive first (quota-free).</span>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={liveSearching}
-                    onClick={() => {
-                      runLiveSearch(searchQuery);
-                      setSearchOpen(false);
-                    }}
-                    className="rounded-full shrink-0"
-                  >
-                    {liveSearching ? 'Searching Live...' : 'Run Live Search'}
-                  </Button>
-                </div>
-              )}
               <div className="mt-6 flex flex-wrap gap-2">
                 {categories.map((category) => (
                   <Button

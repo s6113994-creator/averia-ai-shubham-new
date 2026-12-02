@@ -70,6 +70,10 @@ interface NewsSectionGridProps {
   onCategoryChange?: (v: string) => void;
   searchQuery?: string;
   onSearchChange?: (v: string) => void;
+  activeSearchQuery?: string;
+  unifiedSearchItems?: MediaNewsArticle[];
+  onClearSearch?: () => void;
+  searchingLive?: boolean;
 }
 
 
@@ -463,6 +467,10 @@ export function NewsSectionGrid({
   onCategoryChange,
   searchQuery,
   onSearchChange,
+  activeSearchQuery = '',
+  unifiedSearchItems,
+  onClearSearch,
+  searchingLive = false,
 }: NewsSectionGridProps) {
   const [internalView, setInternalView] = useState<NewsTopTab>('real');
   const [internalTab, setInternalTab] = useState('long_video');
@@ -529,12 +537,18 @@ export function NewsSectionGrid({
 
   // Strict AI-Only guardrail: ONLY verified AI-generated / AI-focused items may enter `AI` tab
   const strictAiArticles = aiNews.filter(isStrictAiArticle);
-  const currentArticles =
+  const categoryArticles =
     activeView === 'real'
       ? realNews
       : activeView === 'debunked'
         ? debunkedNews
         : strictAiArticles;
+
+  // During active search, never drop valid Supabase search matches due to category mismatch
+  const isSearchMode = activeSearchQuery.trim().length > 0;
+  const currentArticles = isSearchMode
+    ? (categoryArticles.length > 0 ? categoryArticles : (unifiedSearchItems || []))
+    : categoryArticles;
 
   // Row 1 [+] button in the page header opens the create modal.
   useEffect(() => {
@@ -665,64 +679,65 @@ export function NewsSectionGrid({
   };
 
   return (
-    <div className="space-y-2.5">
-      {/* ---------- ROW 2: compact collapsible verification switch ---------- */}
-      <div
-        className={`flex flex-row flex-nowrap items-center justify-between gap-1.5 overflow-hidden origin-top transition-transform duration-300 ${chromeHidden ? '-translate-y-full h-0 opacity-0 pointer-events-none' : 'translate-y-0 h-9 opacity-100'}`}
-      >
-        <div className="inline-flex p-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] shrink-0">
-          {(['real', 'debunked', 'ai'] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              aria-pressed={activeView === v}
-              onClick={() => setActiveView(v)}
-              className={`h-7 px-3 rounded-full text-[12px] whitespace-nowrap transition-all active:scale-95 ${
-                activeView === v
-                  ? 'bg-white text-black font-semibold shadow-sm'
-                  : 'text-muted-foreground font-medium hover:text-foreground hover:bg-white/[0.06]'
-              }`}
-            >
-              {v === 'real' ? 'Verified' : v === 'debunked' ? 'Debunked' : 'AI'}
-            </button>
-          ))}
-        </div>
-
-        <span className="text-[11px] font-medium text-muted-foreground px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.06]">
-          {categories?.find(category => category.value === selectedCategory)?.label ?? 'All'}
-        </span>
-      </div>
-
-      {/* ---------- ROW 3: compact sticky subsection pills ---------- */}
+    <div className="space-y-2">
+      {/* ---------- Slim sticky horizontal subsection strip ---------- */}
       <div
         ref={tabsRef}
-        className={`sticky top-[44px] z-30 -mx-4 bg-background/90 px-4 py-1.5 backdrop-blur-xl border-b border-white/[0.05] transition-transform duration-300 ${chromeHidden ? '-translate-y-full' : 'translate-y-0'}`}
+        className={`sticky top-14 z-30 -mx-3 sm:-mx-4 bg-background/95 px-3 sm:px-4 py-1.5 backdrop-blur-xl border-b border-white/[0.06] transition-transform duration-300 ${chromeHidden ? '-translate-y-full' : 'translate-y-0'}`}
       >
-        <div className="flex gap-1.5 overflow-x-auto scrollbar-hide" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>
-          {SECTIONS.map((section) => (
-            <button
-              key={section.id}
-              type="button"
-              aria-pressed={activeTab === section.id}
-              onClick={() => {
-                setActiveTab(section.id);
-                if (section.id === 'all') {
-                  onCategoryChange?.('all');
-                  onSearchChange?.('');
-                }
-              }}
-              className={`flex items-center gap-1.5 px-3.5 h-8 text-[12.5px] rounded-full whitespace-nowrap shrink-0 transition-all active:scale-95 ${
-                activeTab === section.id
-                  ? 'bg-white text-black font-semibold shadow-sm'
-                  : 'bg-white/[0.06] text-muted-foreground font-medium hover:text-foreground hover:bg-white/[0.12]'
-              }`}
-            >
-              {iconMap[section.icon]}
-              {section.label}
-            </button>
-          ))}
+        <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-hide" style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>
+          {SECTIONS.map((section) => {
+            const isActive = activeTab === section.id;
+            return (
+              <button
+                key={section.id}
+                type="button"
+                data-compact-pill
+                data-active={isActive ? 'true' : undefined}
+                aria-pressed={isActive}
+                onClick={() => {
+                  setActiveTab(section.id);
+                  if (section.id === 'all' && !isSearchMode) {
+                    onCategoryChange?.('all');
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-3.5 h-8 text-[12.5px] rounded-full whitespace-nowrap shrink-0 transition-all active:scale-95 ${
+                  isActive
+                    ? '!bg-white !text-black font-semibold shadow-sm'
+                    : 'bg-white/5 text-zinc-400 font-medium hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {iconMap[section.icon]}
+                {section.label}
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      {isSearchMode && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs">
+          <div className="min-w-0 flex items-center gap-2 text-muted-foreground">
+            {searchingLive && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />}
+            <span className="truncate">
+              {searchingLive
+                ? `Verifying & syncing live results for "${activeSearchQuery}"...`
+                : `Showing ${currentArticles.length} results for "${activeSearchQuery}"`}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-compact-pill
+            onClick={() => {
+              onClearSearch?.();
+              onSearchChange?.('');
+            }}
+            className="h-7 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-foreground font-medium text-[11px] shrink-0 transition"
+          >
+            Clear
+          </button>
+        </div>
+      )}
 
       {/* Content */}
       <motion.div

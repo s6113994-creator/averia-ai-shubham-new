@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { verifyGenesisProjectFiles } from './genesisVerify.js';
 import dailyNewsSyncHandler from '../api/cron/daily-news-sync.js';
+import searchSyncHandler from '../api/news/search-sync.js';
 
 const PORT = Number(process.env.PORT || 3001);
 
@@ -60,6 +61,37 @@ export const server = http.createServer(async (req, res) => {
       },
     };
     await dailyNewsSyncHandler(adaptedReq, adaptedRes);
+    return;
+  }
+
+  if (urlPath === '/api/news/search-sync' && (req.method === 'GET' || req.method === 'POST')) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    const query = Object.fromEntries(urlObj.searchParams.entries());
+    const adaptedReq = {
+      method: req.method,
+      headers: req.headers,
+      query,
+      body: raw || '{}',
+    };
+    const adaptedRes = {
+      statusCode: 200,
+      setHeader(k: string, v: string) { res.setHeader(k, v); },
+      status(code: number) { this.statusCode = code; return this; },
+      json(data: unknown) {
+        res.writeHead(this.statusCode, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(data));
+      },
+      end(body?: string) {
+        res.writeHead(this.statusCode);
+        res.end(body);
+      },
+    };
+    await searchSyncHandler(adaptedReq, adaptedRes);
     return;
   }
 

@@ -8,6 +8,9 @@
   "functions": {
     "api/cron/daily-news-sync.ts": {
       "maxDuration": 60
+    },
+    "api/news/search-sync.ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

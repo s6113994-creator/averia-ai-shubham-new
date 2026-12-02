@@ -285,7 +285,7 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
   const [stack, setStack] = useState<string[]>([initialId]);
   const [showEvidence, setShowEvidence] = useState(false);
   const [backVisible, setBackVisible] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const idleTimer = useRef<number | null>(null);
   const debunked = mode === 'debunked';
 
@@ -338,7 +338,7 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
 
   const openArticle = useCallback((id: string) => {
     setStack(prev => [...prev, id]);
-    setDrawerOpen(true);
+    setDrawerOpen(false);
     pingActivity();
   }, [pingActivity]);
 
@@ -464,19 +464,28 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
   );
 
   const subsectionPills = (
-    <div className="flex gap-2 overflow-x-auto scrollbar-hide">
-      {SUBSECTIONS.map((s) => (
-        <button
-          key={s.id}
-          onClick={() => { setSubsection(s.id); pingActivity(); }}
-          className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-[12.5px] font-medium whitespace-nowrap shrink-0 transition ${
-            subsection === s.id ? 'bg-foreground text-background' : 'bg-white/[0.06] text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <s.icon className="h-3.5 w-3.5" />
-          {s.label}
-        </button>
-      ))}
+    <div className="flex flex-nowrap gap-1.5 overflow-x-auto scrollbar-hide">
+      {SUBSECTIONS.map((s) => {
+        const isActive = subsection === s.id;
+        return (
+          <button
+            key={s.id}
+            type="button"
+            data-compact-pill
+            data-active={isActive ? 'true' : undefined}
+            aria-pressed={isActive}
+            onClick={() => { setSubsection(s.id); pingActivity(); }}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-all active:scale-95 ${
+              isActive
+                ? '!bg-white !text-black font-semibold shadow-sm'
+                : 'bg-white/5 text-zinc-400 font-medium hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <s.icon className="h-3.5 w-3.5" />
+            {s.label}
+          </button>
+        );
+      })}
     </div>
   );
 
@@ -532,36 +541,44 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
             </div>
           )}
 
-          {/* Bottom Up-Next drawer */}
+          {/* Bottom Up-Next drawer — starts collapsed in minimal peek bar on open */}
           <motion.div
-            animate={{ y: drawerOpen ? 0 : 'calc(100% - 52px)' }}
+            initial={{ y: 'calc(100% - 48px)' }}
+            animate={{ y: drawerOpen ? 0 : 'calc(100% - 48px)' }}
             transition={{ type: 'spring', stiffness: 320, damping: 34 }}
             drag="y"
             dragConstraints={{ top: 0, bottom: 0 }}
-            onDragEnd={(_, info) => { if (info.offset.y > 60) setDrawerOpen(false); if (info.offset.y < -60) setDrawerOpen(true); }}
-            className="absolute inset-x-0 bottom-0 z-[125] rounded-t-3xl bg-background/85 backdrop-blur-2xl shadow-2xl"
-            style={{ height: '45vh' }}
+            onDragEnd={(_, info) => { if (info.offset.y > 50) setDrawerOpen(false); if (info.offset.y < -50) setDrawerOpen(true); }}
+            className="absolute inset-x-0 bottom-0 z-[125] rounded-t-2xl border-t border-white/[0.08] bg-background/90 backdrop-blur-2xl shadow-2xl flex flex-col"
+            style={{ height: '58vh' }}
           >
             <button
+              type="button"
+              data-compact-pill
               onClick={() => setDrawerOpen(o => !o)}
-              className="w-full h-13 py-4 flex items-center justify-center"
+              className="w-full h-12 shrink-0 px-4 flex flex-col items-center justify-center gap-1"
               aria-label="Toggle up next"
             >
-              <span className="h-1.5 w-12 rounded-full bg-white/25" />
+              <span className="h-1 w-10 rounded-full bg-white/30" />
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {drawerOpen ? 'Swipe down to minimize' : `Up Next (${upNext.length}) · Swipe up`}
+              </span>
             </button>
-            <div className="px-4 pb-2">{subsectionPills}</div>
+            <div className="px-4 pb-2 shrink-0">{subsectionPills}</div>
             <div
               ref={drawerScrollRef}
               onScroll={handleDrawerScroll}
-              className="px-4 pb-6 pt-3 flex gap-3 overflow-x-auto scrollbar-hide"
+              className="flex-1 min-h-0 px-4 pb-6 pt-2 flex gap-3 overflow-x-auto scrollbar-hide items-start"
             >
               {upNext.map(a => (
-                <div key={a.id} className="w-64 shrink-0">
-                  <NewsMediaCard article={a} variant="compact" onOpen={() => openArticle(a.id)} />
+                <div key={a.id} className="w-72 shrink-0">
+                  <NewsMediaCard article={a} onOpen={() => openArticle(a.id)} />
                 </div>
               ))}
-              <div className="flex items-center justify-center w-16 shrink-0">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              <div className="flex items-center justify-center w-16 h-32 shrink-0">
+                {(loadingMore || upNext.length > 0) && (
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                )}
               </div>
             </div>
           </motion.div>
@@ -590,16 +607,16 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
           {stage ? stage : <div className="h-full overflow-y-auto">{body}</div>}
         </div>
 
-        <aside className="hidden lg:flex flex-col shrink-0 border-l border-white/[0.06] bg-white/[0.02] min-h-0 w-[300px] xl:w-[320px]">
-          <div className="px-3 pt-3 pb-2.5 bg-background/80 backdrop-blur-xl z-10 space-y-2.5 shrink-0 border-b border-white/[0.05]">
+        <aside className="hidden lg:flex flex-col shrink-0 border-l border-white/[0.06] bg-white/[0.02] min-h-0 w-[330px] xl:w-[360px]">
+          <div className="px-3 pt-3 pb-2.5 bg-background/85 backdrop-blur-xl z-10 space-y-2.5 shrink-0 border-b border-white/[0.05]">
             <p className="text-[13px] font-semibold px-1">
               Up Next · {mode === 'debunked' ? 'Debunked' : mode === 'ai' ? 'AI' : 'Verified'}
             </p>
             {subsectionPills}
           </div>
-          <div onScroll={handleSidebarScroll} className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2">
+          <div onScroll={handleSidebarScroll} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
             {upNext.map(a => (
-              <NewsMediaCard key={a.id} article={a} variant="compact" onOpen={() => openArticle(a.id)} />
+              <NewsMediaCard key={a.id} article={a} onOpen={() => openArticle(a.id)} />
             ))}
             <div className="flex justify-center py-4">
               {(loadingMore || upNext.length > 0) && (

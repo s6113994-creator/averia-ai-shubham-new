@@ -165,6 +165,19 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
     setHighlightText(bullets || 'No messages yet.');
   };
 
+  const isImagesActive = location.pathname === '/averia-ai' && location.search.includes('Generate');
+  const isDashboardActive = location.pathname.startsWith('/dashboard');
+  const isNewsActive = location.pathname === '/news' || location.pathname === '/debunked';
+  const isTradeActive = location.pathname.startsWith('/trade');
+  const isChatActive = location.pathname === '/chat';
+  const isVerifyActive = location.pathname === '/scanner';
+  const isProjectsActive = location.pathname === '/projects';
+
+  const navClass = (active: boolean) =>
+    active
+      ? '!bg-white !text-black font-semibold shadow-sm'
+      : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white';
+
   const sidebarWidth = open ? (isMobile ? '80vw' : 260) : 0;
 
   const Sidebar = (
@@ -224,11 +237,18 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
 
           <button
             onClick={startImage}
-            className="w-full flex items-center gap-3 px-4 py-3 rounded-full text-[15px] text-foreground/90 hover:bg-white/[0.07] transition truncate"
+            data-active={isImagesActive ? 'true' : undefined}
+            aria-current={isImagesActive ? 'page' : undefined}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-[15px] transition truncate ${navClass(isImagesActive)}`}
           >
             <ImageIcon className="h-[18px] w-[18px] shrink-0" /> <span className="truncate">Images</span>
           </button>
-          <button onClick={() => goto('/dashboard')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-[15px] hover:bg-white/[0.07] transition truncate ${location.pathname.startsWith('/dashboard') ? 'bg-white/10 text-foreground font-medium' : 'text-foreground/90'}`}>
+          <button
+            onClick={() => goto('/dashboard')}
+            data-active={isDashboardActive ? 'true' : undefined}
+            aria-current={isDashboardActive ? 'page' : undefined}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-[15px] transition truncate ${navClass(isDashboardActive)}`}
+          >
             <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> <span className="truncate">Dashboard</span>
           </button>
         </div>
@@ -236,21 +256,46 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
 
       {/* ================= Unified lower navigation and history scroll ================= */}
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2.5 py-2">
-        <div className="grid grid-cols-2 gap-1">
-          <button onClick={() => goto('/news')} className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition hover:bg-white/[0.07] ${location.pathname === '/news' || location.pathname === '/debunked' ? 'bg-white/10 text-foreground font-medium' : 'text-foreground/90'}`}>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            onClick={() => goto('/news')}
+            data-active={isNewsActive ? 'true' : undefined}
+            aria-current={isNewsActive ? 'page' : undefined}
+            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isNewsActive)}`}
+          >
             <Globe className="h-[18px] w-[18px] shrink-0" /><span className="truncate">News</span>
           </button>
-          <button onClick={() => goto('/trade')} className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition hover:bg-white/[0.07] ${location.pathname.startsWith('/trade') ? 'bg-white/10 text-foreground font-medium' : 'text-foreground/90'}`}>
+          <button
+            onClick={() => goto('/trade')}
+            data-active={isTradeActive ? 'true' : undefined}
+            aria-current={isTradeActive ? 'page' : undefined}
+            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isTradeActive)}`}
+          >
             <TrendingUp className="h-[18px] w-[18px] shrink-0" /><span className="truncate">Trade</span>
           </button>
-          <button onClick={() => goto('/chat')} className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition hover:bg-white/[0.07] ${location.pathname === '/chat' ? 'bg-white/10 text-foreground font-medium' : 'text-foreground/90'}`}>
+          <button
+            onClick={() => goto('/chat')}
+            data-active={isChatActive ? 'true' : undefined}
+            aria-current={isChatActive ? 'page' : undefined}
+            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isChatActive)}`}
+          >
             <MessageSquare className="h-[18px] w-[18px] shrink-0" /><span className="truncate">User chats</span>
           </button>
-          <button onClick={() => goto('/scanner')} className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition hover:bg-white/[0.07] ${location.pathname === '/scanner' ? 'bg-white/10 text-foreground font-medium' : 'text-foreground/90'}`}>
+          <button
+            onClick={() => goto('/scanner')}
+            data-active={isVerifyActive ? 'true' : undefined}
+            aria-current={isVerifyActive ? 'page' : undefined}
+            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isVerifyActive)}`}
+          >
             <ShieldCheck className="h-[18px] w-[18px] shrink-0" /><span className="truncate">Verify</span>
           </button>
         </div>
-        <button onClick={() => goto('/projects')} className={`mt-1 flex w-full items-center gap-3 rounded-full px-4 py-3 text-[15px] transition hover:bg-white/[0.07] ${location.pathname === '/projects' ? 'bg-white/10 text-foreground font-medium' : 'text-foreground/90'}`}>
+        <button
+          onClick={() => goto('/projects')}
+          data-active={isProjectsActive ? 'true' : undefined}
+          aria-current={isProjectsActive ? 'page' : undefined}
+          className={`mt-1.5 flex w-full items-center gap-3 rounded-full px-4 py-3 text-[15px] transition ${navClass(isProjectsActive)}`}
+        >
           <FolderOpen className="h-[18px] w-[18px] shrink-0" /><span>All Projects</span>
         </button>
 
@@ -374,7 +419,8 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
         <button
           onClick={() => setOpen(true)}
           data-app-chrome
-          className="fixed top-3 left-3 z-[45] h-11 w-11 rounded-full bg-white/[0.07] backdrop-blur-xl flex items-center justify-center hover:bg-secondary/60 transition"
+          data-compact-pill
+          className="fixed top-2 left-3 z-[45] h-10 w-10 rounded-full bg-white/[0.07] backdrop-blur-xl flex items-center justify-center hover:bg-secondary/60 transition"
           aria-label="Open sidebar"
           title="Open sidebar"
         >
