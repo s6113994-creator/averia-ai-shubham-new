@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity as ActivityIcon, ArrowUpRight, Check, CheckCircle2, Clock3, Download,
   ExternalLink, FileArchive, ImagePlus, Loader2, LockKeyhole, Plus, QrCode,
-  RefreshCw, ShieldCheck, ShoppingBag, Store, Upload, WalletCards, X,
+  RefreshCw, Search, ShieldCheck, ShoppingBag, Store, Upload, WalletCards, X,
 } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Layout } from '@/components/layout/Layout';
@@ -257,14 +257,73 @@ function BuyModal({ project, open, onOpenChange, onComplete }: { project: Projec
 }
 
 function ProjectCard({ project, onBuy, own }: { project: Project; onBuy: () => void; own: boolean }) {
-  return <article className="group flex h-full flex-col rounded-2xl bg-white/[0.04] p-5 transition hover:bg-white/[0.07]">
-    <div className="mb-5 flex items-start justify-between gap-3"><div><span className="text-xs uppercase tracking-[0.16em] text-muted-foreground">{project.category}</span><h2 className="mt-2 text-xl font-semibold tracking-tight">{project.title}</h2></div><div className="rounded-full bg-white/[0.07] px-3 py-1 text-sm font-medium">{money(project.asking_price_inr)}</div></div>
-    <p className="line-clamp-3 flex-1 text-sm leading-6 text-muted-foreground">{project.description}</p>
-    <div className="mt-5 flex flex-wrap gap-2">{project.tech_stack.slice(0, 4).map(stack => <span key={stack} className="rounded-full bg-white/[0.06] px-2.5 py-1 text-xs text-muted-foreground">{stack}</span>)}</div>
-    <div className="mt-5 flex items-center justify-between gap-3 border-t border-white/5 pt-4"><div><p className="text-xs text-muted-foreground">Listed by</p><p className="text-sm">{project.seller_name}</p></div>{project.demo_url && <Button asChild variant="ghost" size="icon" aria-label="Open demo"><a href={project.demo_url} target="_blank" rel="noreferrer"><ExternalLink /></a></Button>}</div>
-    {!own && <Button onClick={onBuy} className="mt-3 w-full bg-purple-600 text-white shadow-lg shadow-purple-500/20 hover:bg-purple-700">Buy</Button>}
-    {own && <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Clock3 className="h-4 w-4" />{project.audit_status === 'pending' ? 'Awaiting review' : 'Your active listing'}</div>}
-  </article>;
+  const verified = project.audit_status === 'verified';
+  return (
+    <article className="group flex h-full flex-col rounded-2xl border border-white/[0.07] bg-white/[0.03] p-5 transition-all hover:border-white/[0.16] hover:bg-white/[0.06]">
+      <div className="mb-3.5 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="inline-flex items-center rounded-full bg-white/[0.07] px-2.5 py-0.5 text-[10.5px] font-medium uppercase tracking-wider text-foreground/80">
+              {project.category}
+            </span>
+            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+              verified ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/[0.06] text-muted-foreground'
+            }`}>
+              <ShieldCheck className="h-3 w-3" />
+              {verified ? 'Audited' : 'Review'}
+            </span>
+          </div>
+          <h2 className="mt-2.5 font-heading text-lg font-semibold leading-snug tracking-tight line-clamp-1">{project.title}</h2>
+        </div>
+        <div className="shrink-0 rounded-xl bg-white/[0.08] px-3 py-1.5 text-sm font-semibold tabular-nums">
+          {money(project.asking_price_inr)}
+        </div>
+      </div>
+
+      <p className="line-clamp-3 flex-1 text-sm leading-relaxed text-muted-foreground">{project.description}</p>
+
+      {project.tech_stack.length > 0 && (
+        <div className="mt-4 flex flex-wrap gap-1.5">
+          {project.tech_stack.slice(0, 4).map((stack) => (
+            <span key={stack} className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] text-zinc-300">
+              {stack}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.06] pt-3.5">
+        <div className="min-w-0">
+          <p className="text-[11px] text-muted-foreground">Seller · {project.seller_averia_id}</p>
+          <p className="text-sm font-medium truncate">{project.seller_name}</p>
+        </div>
+        {project.demo_url && (
+          <Button asChild variant="outline" size="sm" className="h-8 gap-1 rounded-full text-xs shrink-0">
+            <a href={project.demo_url} target="_blank" rel="noreferrer">
+              Demo <ExternalLink className="h-3 w-3" />
+            </a>
+          </Button>
+        )}
+      </div>
+
+      {!own ? (
+        <button
+          type="button"
+          data-compact-pill
+          data-active="true"
+          onClick={onBuy}
+          className="mt-3.5 h-10 w-full rounded-full !bg-white !text-black text-sm font-semibold shadow-sm hover:opacity-95 active:scale-[0.98] transition"
+        >
+          Acquire Asset · {money(project.asking_price_inr)}
+        </button>
+      ) : (
+        <div className="mt-3.5 flex h-10 items-center justify-center gap-2 rounded-full bg-white/[0.05] text-xs font-medium text-muted-foreground">
+          <Clock3 className="h-3.5 w-3.5" />
+          {project.audit_status === 'pending' ? 'Awaiting marketplace review' : 'Your active listing'}
+        </div>
+      )}
+    </article>
+  );
 }
 
 function ActivityOverlay({ open, onOpenChange }: { open: boolean; onOpenChange: (value: boolean) => void }) {
@@ -318,12 +377,194 @@ export default function Trade() {
   const [activityOpen, setActivityOpen] = useState(false);
   const [buyProject, setBuyProject] = useState<Project | null>(null);
   const [view, setView] = useState<'market' | 'mine'>(searchParams.get('view') === 'mine' ? 'mine' : 'market');
-  const loadProjects = useCallback(async () => { setLoading(true); const { data, error } = await sb.from('trade_projects').select('*').eq('is_sold', false).order('created_at', { ascending: false }); if (error) toast.error(error.message); setProjects(data || []); setLoading(false); }, []);
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const loadProjects = useCallback(async () => {
+    setLoading(true);
+    const { data, error } = await sb.from('trade_projects').select('*').eq('is_sold', false).order('created_at', { ascending: false });
+    if (error) toast.error(error.message);
+    setProjects(data || []);
+    setLoading(false);
+  }, []);
+
   useEffect(() => { loadProjects(); }, [loadProjects]);
-  if (authLoading) return <Layout showFooter={false}><div className="flex min-h-screen items-center justify-center"><Loader2 className="animate-spin text-muted-foreground" /></div></Layout>;
-  return <Layout showFooter={false}><main className="mx-auto min-h-screen w-full max-w-7xl px-4 pb-12 pt-3 sm:px-8 lg:px-12">
-    <header className="sticky top-0 z-30 mb-6 flex min-h-[52px] flex-wrap items-center gap-2 bg-background/90 py-1 backdrop-blur-xl"><Button variant={view === 'market' ? 'secondary' : 'outline'} onClick={() => setView('market')}><Store />Marketplace</Button>{user && <Button variant={view === 'mine' ? 'secondary' : 'outline'} onClick={() => setView('mine')}><LockKeyhole />My Trade</Button>}<Button variant="outline" onClick={() => setActivityOpen(true)}><ActivityIcon />Activity</Button>{user && <Button onClick={() => setListingOpen(true)}><Plus />List New Project</Button>}</header>
-    {view === 'mine' && user ? <MyTrade userId={user.id} /> : <><div className="mb-6 flex items-center justify-between"><div><h2 className="text-xl font-semibold">Active listings</h2><p className="mt-1 text-sm text-muted-foreground">Verified projects from the Averia community.</p></div><Button variant="ghost" size="icon" onClick={loadProjects} aria-label="Refresh listings"><RefreshCw /></Button></div>{loading ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{[1, 2, 3].map(item => <div key={item} className="h-72 animate-pulse rounded-2xl bg-white/[0.04]" />)}</div> : projects.length ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{projects.map(project => <ProjectCard key={project.id} project={project} own={project.seller_id === user?.id} onBuy={() => { if (!user) { navigate('/auth'); return; } setBuyProject(project); }} />)}</div> : <div className="rounded-2xl bg-white/[0.04]"><EmptyState title="No active listings yet. Be the first to list a project!" /></div>}</>}
-    <ListingModal open={listingOpen} onOpenChange={setListingOpen} onCreated={loadProjects} /><BuyModal project={buyProject} open={!!buyProject} onOpenChange={value => !value && setBuyProject(null)} onComplete={loadProjects} /><ActivityOverlay open={activityOpen} onOpenChange={setActivityOpen} />
-  </main></Layout>;
+
+  const filteredProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.tech_stack.some((s) => s.toLowerCase().includes(q)) ||
+        p.seller_name.toLowerCase().includes(q)
+      );
+    });
+  }, [projects, selectedCategory, searchQuery]);
+
+  const floorPrice = useMemo(() => {
+    if (projects.length === 0) return 0;
+    return Math.min(...projects.map((p) => p.asking_price_inr || 0));
+  }, [projects]);
+
+  if (authLoading) return <Layout><div className="flex min-h-screen items-center justify-center"><Loader2 className="animate-spin text-muted-foreground" /></div></Layout>;
+
+  return (
+    <Layout>
+      <main className="mx-auto min-h-[calc(100dvh-64px)] w-full max-w-7xl px-3 sm:px-6 lg:px-10 pb-12 pt-0">
+        {/* Top Marketplace Workspace Header */}
+        <header className="sticky top-0 z-30 mb-5 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] bg-background/95 py-2.5 pl-12 md:pl-0 backdrop-blur-xl">
+          <div className="flex items-center gap-2">
+            <h1 className="font-heading text-base md:text-lg font-semibold leading-none whitespace-nowrap">Averia Trade</h1>
+            <span className="hidden sm:inline-flex items-center rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+              Escrow Asset Exchange
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-compact-pill
+              data-active={view === 'market' ? 'true' : undefined}
+              aria-pressed={view === 'market'}
+              onClick={() => setView('market')}
+              className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs transition active:scale-95 ${
+                view === 'market' ? '!bg-white !text-black font-semibold shadow-sm' : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
+              }`}
+            >
+              <Store className="h-3.5 w-3.5" /> Marketplace
+            </button>
+
+            {user && (
+              <button
+                type="button"
+                data-compact-pill
+                data-active={view === 'mine' ? 'true' : undefined}
+                aria-pressed={view === 'mine'}
+                onClick={() => setView('mine')}
+                className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs transition active:scale-95 ${
+                  view === 'mine' ? '!bg-white !text-black font-semibold shadow-sm' : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
+                }`}
+              >
+                <LockKeyhole className="h-3.5 w-3.5" /> My Trade
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => setActivityOpen(true)}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs bg-white/[0.05] text-zinc-300 hover:bg-white/[0.1] hover:text-white transition active:scale-95"
+            >
+              <ActivityIcon className="h-3.5 w-3.5" /> Activity
+            </button>
+
+            {user && (
+              <button
+                type="button"
+                data-compact-pill
+                data-active="true"
+                onClick={() => setListingOpen(true)}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs !bg-white !text-black font-semibold shadow-sm hover:opacity-95 active:scale-95 transition"
+              >
+                <Plus className="h-3.5 w-3.5" /> List Asset
+              </button>
+            )}
+          </div>
+        </header>
+
+        {view === 'mine' && user ? (
+          <MyTrade userId={user.id} />
+        ) : (
+          <div className="space-y-5">
+            {/* Market Stats & Filter Toolbar */}
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.03] px-4 py-3">
+                <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Active Listings</p>
+                <p className="mt-1 font-heading text-xl font-bold tabular-nums">{projects.length}</p>
+              </div>
+              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.03] px-4 py-3">
+                <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Categories</p>
+                <p className="mt-1 font-heading text-xl font-bold tabular-nums">{new Set(projects.map((p) => p.category)).size || categories.length}</p>
+              </div>
+              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.03] px-4 py-3">
+                <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Floor Price</p>
+                <p className="mt-1 font-heading text-xl font-bold tabular-nums">{projects.length ? money(floorPrice) : '—'}</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
+                {['All', ...categories].map((cat) => {
+                  const activeCat = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      data-compact-pill
+                      data-active={activeCat ? 'true' : undefined}
+                      aria-pressed={activeCat}
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`h-8 px-3.5 rounded-full text-xs whitespace-nowrap shrink-0 transition active:scale-95 ${
+                        activeCat
+                          ? '!bg-white !text-black font-semibold shadow-sm'
+                          : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="relative flex-1 sm:w-56">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter assets or stack..."
+                    className="pl-8 h-9 text-xs rounded-full bg-white/[0.05] border-white/[0.08]"
+                  />
+                </div>
+                <Button variant="ghost" size="icon" data-compact-pill onClick={loadProjects} className="h-9 w-9 rounded-full shrink-0" aria-label="Refresh listings">
+                  <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                </Button>
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {[1, 2, 3].map((item) => <div key={item} className="h-72 animate-pulse rounded-2xl bg-white/[0.04]" />)}
+              </div>
+            ) : filteredProjects.length ? (
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {filteredProjects.map((project) => (
+                  <ProjectCard
+                    key={project.id}
+                    project={project}
+                    own={project.seller_id === user?.id}
+                    onBuy={() => {
+                      if (!user) { navigate('/auth'); return; }
+                      setBuyProject(project);
+                    }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.03]">
+                <EmptyState title={projects.length ? 'No assets match this filter.' : 'No active listings yet. Be the first to list a project!'} />
+              </div>
+            )}
+          </div>
+        )}
+
+        <ListingModal open={listingOpen} onOpenChange={setListingOpen} onCreated={loadProjects} />
+        <BuyModal project={buyProject} open={!!buyProject} onOpenChange={(value) => !value && setBuyProject(null)} onComplete={loadProjects} />
+        <ActivityOverlay open={activityOpen} onOpenChange={setActivityOpen} />
+      </main>
+    </Layout>
+  );
 }

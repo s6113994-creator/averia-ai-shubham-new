@@ -464,19 +464,27 @@ body.averia-immersive [data-app-sidebar] {
 }
 :root:not(.light) button:active:not([data-no-dark]):not([data-active="true"]):not([aria-pressed="true"]):not([aria-current="page"]),
 :root:not(.light) button[data-state="on"]:not([data-active="true"]),
-:root:not(.light) button[data-state="open"]:not([data-active="true"]),
-:root:not(.light) button[aria-selected="true"]:not([data-active="true"]),
-:root:not(.light) [role="tab"][data-state="active"] {
+:root:not(.light) button[data-state="open"]:not([data-active="true"]) {
   background-color: hsl(240 4% 26%) !important;
   color: hsl(var(--foreground)) !important;
 }
-/* Unmistakable high-contrast active state for navigation, category, and subsection buttons */
-button[data-active="true"],
-button[aria-current="page"],
+/* Unmistakable high-contrast active state for navigation, category, tabs, and subsection buttons */
 :root:not(.light) button[data-active="true"],
-:root:not(.light) button[aria-current="page"] {
+:root:not(.light) button[aria-current="page"],
+:root:not(.light) button[aria-selected="true"],
+:root:not(.light) [role="tab"][data-state="active"],
+:root:not(.light) [role="tab"][aria-selected="true"] {
   background-color: #ffffff !important;
   color: #000000 !important;
+  font-weight: 600 !important;
+}
+.light button[data-active="true"],
+.light button[aria-current="page"],
+.light button[aria-selected="true"],
+.light [role="tab"][data-state="active"],
+.light [role="tab"][aria-selected="true"] {
+  background-color: #09090b !important;
+  color: #ffffff !important;
   font-weight: 600 !important;
 }
 /* Keep truly transparent affordances transparent */

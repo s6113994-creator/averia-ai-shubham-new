@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, User, History, Bookmark, Sun, Moon, Rocket, Crown, Settings as SettingsIcon, LogOut, Newspaper, Zap, Fingerprint, Copy, Bell, Trash2, ExternalLink, Shield, Users } from 'lucide-react';
+import {
+  ArrowLeft, User, History, Bookmark, Heart, Clock, Sun, Moon, Rocket, Crown,
+  Settings as SettingsIcon, LogOut, Newspaper, Zap, Fingerprint, Copy, Bell,
+  Trash2, ExternalLink, Shield, Users, Play,
+} from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,7 +19,8 @@ import { WalletCard } from '@/components/WalletCard';
 import { ContactForm } from '@/components/ContactForm';
 import { useScope } from '@/lib/scope';
 import { lockPersonalVault } from '@/components/dashboard/TripleVault';
-import { SavedNewsDetailModal } from '@/components/dashboard/SavedNewsDetailModal';
+import { useUserNewsActivity, type NewsActivityItem } from '@/hooks/useUserNewsActivity';
+import { formatNewsDate } from '@/lib/date';
 
 const LAUNCH_KEY = 'averia.defaultLaunch';
 const THEME_KEY = 'averia.theme';
@@ -26,7 +31,9 @@ type Section = { id: string; label: string; icon: any; danger?: boolean };
 const SECTIONS: Section[] = [
   { id: 'profile',  label: 'Profile',         icon: User },
   { id: 'history',  label: 'Scan History',    icon: History },
+  { id: 'liked',    label: 'Liked News',      icon: Heart },
   { id: 'saved',    label: 'Saved News',      icon: Bookmark },
+  { id: 'watch',    label: 'Watch History',   icon: Clock },
   { id: 'theme',    label: 'Theme',           icon: Sun },
   { id: 'launch',   label: 'Default Launch',  icon: Rocket },
   { id: 'upgrade',  label: 'Upgrade',         icon: Crown },
@@ -74,24 +81,33 @@ export default function DashboardSettings() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-4">
-            {/* Left rail */}
-            <nav className="glass-card rounded-xl p-2 h-fit md:sticky md:top-20">
-              {SECTIONS.map(s => (
-                <button
-                  key={s.id}
-                  onClick={() => switchSection(s.id)}
-                  className={`w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm transition-colors ${
-                    active === s.id
-                      ? 'bg-primary/15 text-primary font-semibold'
-                      : s.danger
-                        ? 'text-destructive/80 hover:bg-destructive/10'
-                        : 'text-muted-foreground hover:bg-secondary/50 hover:text-foreground'
-                  }`}
-                >
-                  <s.icon className="h-4 w-4 shrink-0" /> {s.label}
-                </button>
-              ))}
+          <div className="grid grid-cols-1 md:grid-cols-[230px_1fr] gap-4">
+            {/* Navigation rail — horizontal swipe pills on mobile, sticky rail on desktop */}
+            <nav className="glass-card rounded-xl p-2 h-fit md:sticky md:top-20 flex md:flex-col gap-1 overflow-x-auto scrollbar-hide">
+              {SECTIONS.map(s => {
+                const isActive = active === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    data-compact-pill
+                    data-active={isActive && !s.danger ? 'true' : undefined}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => switchSection(s.id)}
+                    className={`shrink-0 md:w-full text-left flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm whitespace-nowrap transition-all active:scale-95 ${
+                      isActive
+                        ? s.danger
+                          ? 'bg-destructive text-destructive-foreground font-semibold shadow-sm'
+                          : '!bg-white !text-black font-semibold shadow-sm'
+                        : s.danger
+                          ? 'text-destructive/85 hover:bg-destructive/10'
+                          : 'bg-white/[0.03] md:bg-transparent text-zinc-400 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <s.icon className="h-4 w-4 shrink-0" /> {s.label}
+                  </button>
+                );
+              })}
             </nav>
 
             {/* Right viewport */}
@@ -100,11 +116,13 @@ export default function DashboardSettings() {
                 key={active}
                 initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.2 }}
-                className="glass-card rounded-xl p-5 sm:p-6 min-h-[300px]"
+                className="glass-card rounded-xl p-5 sm:p-6 min-h-[340px]"
               >
                 {active === 'profile' && <ProfileSection />}
                 {active === 'history' && <HistorySection />}
-                {active === 'saved'   && <SavedSection />}
+                {active === 'liked'   && <NewsActivityListSection kind="liked" />}
+                {active === 'saved'   && <NewsActivityListSection kind="saved" />}
+                {active === 'watch'   && <NewsActivityListSection kind="watch" />}
                 {active === 'theme'   && <ThemeSection />}
                 {active === 'launch'  && <LaunchSection />}
                 {active === 'upgrade' && <UpgradeSection />}
@@ -313,67 +331,144 @@ function HistorySection() {
   );
 }
 
-function SavedSection() {
-  const { user } = useAuth();
+function NewsActivityListSection({ kind }: { kind: 'liked' | 'saved' | 'watch' }) {
   const navigate = useNavigate();
-  const [items, setItems] = useState<any[] | null>(null);
-  const [selected, setSelected] = useState<any | null>(null);
+  const {
+    likedItems,
+    savedItems,
+    watchHistory,
+    loading,
+    removeLiked,
+    removeSaved,
+    removeWatchItem,
+    clearWatchHistory,
+  } = useUserNewsActivity();
 
-  useEffect(() => {
-    if (!user) return;
-    (async () => {
-      const { data } = await supabase.from('saved_news').select('*').eq('user_id', user.id).order('created_at', { ascending: false });
-      setItems(data || []);
-    })();
-  }, [user]);
+  const items: NewsActivityItem[] =
+    kind === 'liked' ? likedItems : kind === 'saved' ? savedItems : watchHistory;
 
-  const remove = async (id: string) => {
-    await supabase.from('saved_news').delete().eq('id', id);
-    setItems(prev => prev?.filter(i => i.id !== id) ?? null);
+  const meta =
+    kind === 'liked'
+      ? {
+          title: 'Liked News',
+          subtitle: 'Stories, reels, and videos you liked across Averia News. Click any item to open it.',
+          emptyTitle: 'No liked news yet',
+          emptyIcon: Heart,
+        }
+      : kind === 'saved'
+        ? {
+            title: 'Saved News',
+            subtitle: 'Articles, videos, and reels bookmarked for later. Click any item to open it.',
+            emptyTitle: 'No saved articles',
+            emptyIcon: Bookmark,
+          }
+        : {
+            title: 'Watch History',
+            subtitle: 'Videos, reels, and stories you opened inside Averia News. Click any item to resume.',
+            emptyTitle: 'Your watch history is empty',
+            emptyIcon: Clock,
+          };
+
+  const EmptyIcon = meta.emptyIcon;
+
+  const handleRemove = (item: NewsActivityItem) => {
+    if (kind === 'liked') return removeLiked(item);
+    if (kind === 'saved') return removeSaved(item);
+    return removeWatchItem(item);
   };
 
   return (
     <div>
-      <div className="mb-4">
-        <h2 className="font-heading text-xl font-bold">Saved News</h2>
-        <p className="text-muted-foreground text-sm">Tap any row to open the full report inside Averia.</p>
-      </div>
-      {items === null ? <div className="text-center py-8 text-muted-foreground">Loading…</div>
-        : items.length === 0 ? (
-          <div className="text-center py-10">
-            <Bookmark className="h-10 w-10 text-muted-foreground/50 mx-auto mb-3" />
-            <p className="text-muted-foreground">No saved articles</p>
-            <Button onClick={() => navigate('/news')} className="mt-3">Browse News</Button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {items.map(item => (
-              <button
-                key={item.id}
-                onClick={() => setSelected(item)}
-                className="w-full text-left bg-secondary/30 hover:bg-secondary/50 rounded-lg p-3 flex items-start gap-3 transition-colors"
-              >
-                {item.image_url && <img src={item.image_url} alt="" className="w-16 h-16 object-cover rounded-lg shrink-0" />}
-                <div className="flex-1 min-w-0">
-                  <h4 className="font-heading font-semibold line-clamp-2 mb-1 text-sm">{item.title}</h4>
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>{item.source}</span>
-                    {item.category && <><span>•</span><span className="capitalize">{item.category}</span></>}
-                  </div>
-                </div>
-                <div className="flex gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                  <Button variant="ghost" size="icon" onClick={() => { navigator.clipboard.writeText(item.url); toast.success('Link copied'); }}>
-                    <ExternalLink className="h-4 w-4" />
-                  </Button>
-                  <Button variant="ghost" size="icon" onClick={() => remove(item.id)} className="text-muted-foreground hover:text-destructive">
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              </button>
-            ))}
-          </div>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div>
+          <h2 className="font-heading text-xl font-bold">{meta.title}</h2>
+          <p className="text-muted-foreground text-sm">{meta.subtitle}</p>
+        </div>
+        {kind === 'watch' && items.length > 0 && (
+          <Button variant="outline" size="sm" onClick={clearWatchHistory} className="shrink-0">
+            Clear History
+          </Button>
         )}
-      <SavedNewsDetailModal open={!!selected} onOpenChange={(o) => !o && setSelected(null)} item={selected} />
+      </div>
+
+      {loading && items.length === 0 ? (
+        <div className="text-center py-8 text-muted-foreground">Loading…</div>
+      ) : items.length === 0 ? (
+        <div className="text-center py-10">
+          <EmptyIcon className="h-10 w-10 text-muted-foreground/50 mx-auto mb-3" />
+          <p className="text-muted-foreground">{meta.emptyTitle}</p>
+          <Button onClick={() => navigate('/news')} className="mt-3">Browse News</Button>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {items.map((item) => (
+            <div
+              key={`${item.key}-${item.timestamp}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate('/news', { state: { openArticle: item.article } })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate('/news', { state: { openArticle: item.article } });
+                }
+              }}
+              className="w-full text-left bg-secondary/30 hover:bg-secondary/50 rounded-xl p-3 flex items-center gap-3 transition-colors cursor-pointer"
+            >
+              <div className="relative w-16 h-12 sm:w-20 sm:h-14 rounded-lg overflow-hidden bg-white/[0.06] shrink-0">
+                {item.imageUrl ? (
+                  <img
+                    src={item.imageUrl}
+                    alt=""
+                    className="w-full h-full object-cover"
+                    onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-muted-foreground">
+                    <Play className="h-4 w-4" />
+                  </div>
+                )}
+              </div>
+              <div className="flex-1 min-w-0">
+                <h4 className="font-heading font-semibold line-clamp-2 mb-0.5 text-sm leading-snug">{item.title}</h4>
+                <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
+                  <span className="truncate max-w-[140px]">{item.source}</span>
+                  <span>•</span>
+                  <span>{formatNewsDate(item.timestamp)}</span>
+                  {item.mediaType && (
+                    <>
+                      <span>•</span>
+                      <span className="capitalize">{item.mediaType.replace('_', ' ')}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    navigator.clipboard.writeText(item.url && item.url !== '#' ? item.url : window.location.href);
+                    toast.success('Link copied');
+                  }}
+                  title="Copy link"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => handleRemove(item)}
+                  className="text-muted-foreground hover:text-destructive"
+                  title="Remove"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -386,18 +481,25 @@ function ThemeSection() {
       <h2 className="font-heading text-xl font-bold mb-1">Theme</h2>
       <p className="text-muted-foreground text-sm mb-5">Switch the visual canvas across the entire app.</p>
       <div className="grid grid-cols-2 gap-3 max-w-md">
-        {(['dark', 'light'] as const).map(m => (
-          <button key={m}
-            onClick={() => { applyTheme(m); setTheme(m); toast.success(`${m === 'dark' ? 'Dark' : 'Light'} theme applied`); }}
-            className={`rounded-2xl border-2 p-5 text-left transition-all ${
-              theme === m ? 'border-primary bg-primary/10' : 'border-border/40 bg-secondary/20 hover:border-primary/40'
-            }`}
-          >
-            {m === 'dark' ? <Moon className="h-5 w-5 text-primary mb-2" /> : <Sun className="h-5 w-5 text-amber-400 mb-2" />}
-            <p className="font-heading font-bold capitalize">{m}</p>
-            <p className="text-xs text-muted-foreground mt-0.5">{m === 'dark' ? 'Deep space ambient' : 'High-clarity light'}</p>
-          </button>
-        ))}
+        {(['dark', 'light'] as const).map(m => {
+          const isActive = theme === m;
+          return (
+            <button key={m}
+              type="button"
+              data-compact-pill
+              data-active={isActive ? 'true' : undefined}
+              aria-pressed={isActive}
+              onClick={() => { applyTheme(m); setTheme(m); toast.success(`${m === 'dark' ? 'Dark' : 'Light'} theme applied`); }}
+              className={`rounded-2xl border p-5 text-left transition-all active:scale-95 ${
+                isActive ? '!bg-white !text-black border-white shadow-md' : 'border-white/10 bg-secondary/20 hover:bg-secondary/40'
+              }`}
+            >
+              {m === 'dark' ? <Moon className={`h-5 w-5 mb-2 ${isActive ? 'text-black' : 'text-primary'}`} /> : <Sun className={`h-5 w-5 mb-2 ${isActive ? 'text-black' : 'text-amber-400'}`} />}
+              <p className="font-heading font-bold capitalize">{m}</p>
+              <p className={`text-xs mt-0.5 ${isActive ? 'text-black/70' : 'text-muted-foreground'}`}>{m === 'dark' ? 'Deep space ambient' : 'High-clarity light'}</p>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -423,15 +525,23 @@ function LaunchSection() {
           { id: 'default',    label: 'Real News (default)', icon: Newspaper },
           { id: 'averia-ai',  label: 'Averia Agentic AI',    icon: Zap },
           { id: 'news',       label: 'Real News Section',    icon: Newspaper },
-        ].map(o => (
-          <button key={o.id} onClick={() => update(o.id)}
-            className={`flex items-center gap-3 rounded-xl border-2 p-4 text-left transition-all ${
-              v === o.id ? 'border-primary bg-primary/10' : 'border-border/40 bg-secondary/20 hover:border-primary/40'
-            }`}>
-            <o.icon className="h-5 w-5 text-primary" />
-            <span className="font-semibold">{o.label}</span>
-          </button>
-        ))}
+        ].map(o => {
+          const isActive = v === o.id;
+          return (
+            <button key={o.id}
+              type="button"
+              data-compact-pill
+              data-active={isActive ? 'true' : undefined}
+              aria-pressed={isActive}
+              onClick={() => update(o.id)}
+              className={`flex items-center gap-3 rounded-xl border p-4 text-left transition-all active:scale-95 ${
+                isActive ? '!bg-white !text-black border-white shadow-md' : 'border-white/10 bg-secondary/20 hover:bg-secondary/40'
+              }`}>
+              <o.icon className={`h-5 w-5 ${isActive ? 'text-black' : 'text-primary'}`} />
+              <span className="font-semibold">{o.label}</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

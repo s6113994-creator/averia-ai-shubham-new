@@ -1,9 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  ArrowLeft, Play, Pause, Search, MessageCircle, Share2, Globe,
-  Film, Smartphone, Image as ImageIcon, FileText, Headphones, Link as LinkIcon,
+  ArrowLeft, Play, Pause, Search, Share2, Globe,
+  Film, Smartphone, Image as ImageIcon, FileText,
   Heart, Bookmark, Volume2, Loader2, Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -12,6 +11,7 @@ import { TrustScoreBadge } from './TrustScoreBadge';
 import { EvidenceDeepDive } from './EvidenceDeepDive';
 import { NewsMediaCard } from './NewsMediaCard';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import { formatNewsDate, displayTrustScore } from '@/lib/date';
 import { stripHtml, toBullets } from '@/lib/text';
 import type { MediaNewsArticle, MediaType } from '@/types/news-media';
@@ -33,6 +33,7 @@ interface NewsMediaContainerProps {
   onClose: () => void;
   onLoadMore?: (type: MediaType) => void;
   loadingMore?: boolean;
+  onActiveArticleChange?: (article: MediaNewsArticle) => void;
 }
 
 function domainOf(url: string) {
@@ -60,14 +61,53 @@ function InfoStrip({ article, debunked }: { article: MediaNewsArticle; debunked:
 }
 
 function ActionPills({
-  onEvidence, onAsk, onShare, className = '',
-}: { onEvidence: () => void; onAsk: () => void; onShare: () => void; className?: string }) {
-  const base = 'inline-flex items-center gap-2 h-11 px-4 rounded-full text-[13px] font-medium bg-white/[0.06] text-foreground/90 hover:bg-white/[0.12] transition';
+  liked, saved, onLike, onSave, onShare, onEvidence, className = '',
+}: {
+  liked: boolean;
+  saved: boolean;
+  onLike: () => void;
+  onSave: () => void;
+  onShare: () => void;
+  onEvidence: () => void;
+  className?: string;
+}) {
+  const base = 'inline-flex items-center gap-2 h-10 px-4 rounded-full text-[13px] font-medium bg-white/[0.06] text-foreground/90 hover:bg-white/[0.12] transition active:scale-95';
   return (
     <div className={`flex flex-wrap gap-2 ${className}`}>
-      <button className={base} onClick={onEvidence}><Search className="h-4 w-4" /> View AI Evidence</button>
-      <button className={base} onClick={onAsk}><MessageCircle className="h-4 w-4" /> Ask Averia AI</button>
-      <button className={base} onClick={onShare}><Share2 className="h-4 w-4" /> Share</button>
+      <button
+        type="button"
+        data-compact-pill
+        data-preserve-global-button
+        aria-pressed={liked}
+        onClick={onLike}
+        className={`inline-flex items-center gap-2 h-10 px-4 rounded-full text-[13px] font-medium transition active:scale-95 ${
+          liked
+            ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+            : 'bg-white/[0.06] text-foreground/90 hover:bg-white/[0.12]'
+        }`}
+      >
+        <Heart className={`h-4 w-4 ${liked ? 'fill-current' : ''}`} /> {liked ? 'Liked' : 'Like'}
+      </button>
+      <button
+        type="button"
+        data-compact-pill
+        data-active={saved ? 'true' : undefined}
+        aria-pressed={saved}
+        onClick={onSave}
+        className={`inline-flex items-center gap-2 h-10 px-4 rounded-full text-[13px] transition active:scale-95 ${
+          saved
+            ? '!bg-white !text-black font-semibold shadow-sm'
+            : 'bg-white/[0.06] text-foreground/90 font-medium hover:bg-white/[0.12]'
+        }`}
+      >
+        <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} /> {saved ? 'Saved' : 'Save'}
+      </button>
+      <button type="button" data-compact-pill className={base} onClick={onShare}>
+        <Share2 className="h-4 w-4" /> Share
+      </button>
+      <button type="button" data-compact-pill className={base} onClick={onEvidence}>
+        <Search className="h-4 w-4" /> View AI Evidence
+      </button>
     </div>
   );
 }
@@ -169,13 +209,17 @@ function AudioPlayer({ article }: { article: MediaNewsArticle }) {
 
 /* ============ Instagram-style vertical snap reel feed ============ */
 function ReelsFeed({
-  reels, startId, onActiveChange, onAsk, onShare, debunked,
+  reels, startId, onActiveChange, isLiked, isSaved, onLike, onSave, onEvidence, onShare, debunked,
 }: {
   reels: MediaNewsArticle[];
   startId: string;
   onActiveChange: (id: string) => void;
-  onAsk: () => void;
-  onShare: () => void;
+  isLiked: (a: MediaNewsArticle) => boolean;
+  isSaved: (a: MediaNewsArticle) => boolean;
+  onLike: (a: MediaNewsArticle) => void;
+  onSave: (a: MediaNewsArticle) => void;
+  onEvidence: () => void;
+  onShare: (a: MediaNewsArticle) => void;
   debunked: boolean;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -251,16 +295,51 @@ function ReelsFeed({
             )}
 
             {/* floating right action bar */}
-            <div className="absolute right-3 bottom-32 z-20 flex flex-col gap-4">
-              {[Heart, MessageCircle, Bookmark, Share2].map((Icon, i) => (
-                <button
-                  key={i}
-                  onClick={i === 3 ? onShare : i === 1 ? onAsk : undefined}
-                  className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center text-white"
-                >
-                  <Icon className="h-5 w-5" />
-                </button>
-              ))}
+            <div className="absolute right-3 bottom-32 z-20 flex flex-col gap-3">
+              <button
+                type="button"
+                data-compact-pill
+                data-preserve-global-button
+                onClick={() => onLike(reel)}
+                title={isLiked(reel) ? 'Unlike' : 'Like'}
+                className={`h-11 w-11 rounded-full backdrop-blur-md flex items-center justify-center transition ${
+                  isLiked(reel) ? 'bg-rose-500/80 text-white' : 'bg-black/45 text-white hover:bg-black/65'
+                }`}
+              >
+                <Heart className={`h-5 w-5 ${isLiked(reel) ? 'fill-current' : ''}`} />
+              </button>
+              <button
+                type="button"
+                data-compact-pill
+                data-preserve-global-button
+                onClick={() => onSave(reel)}
+                title={isSaved(reel) ? 'Saved' : 'Save'}
+                className={`h-11 w-11 rounded-full backdrop-blur-md flex items-center justify-center transition ${
+                  isSaved(reel) ? 'bg-white text-black' : 'bg-black/45 text-white hover:bg-black/65'
+                }`}
+              >
+                <Bookmark className={`h-5 w-5 ${isSaved(reel) ? 'fill-current' : ''}`} />
+              </button>
+              <button
+                type="button"
+                data-compact-pill
+                data-preserve-global-button
+                onClick={() => onShare(reel)}
+                title="Share"
+                className="h-11 w-11 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center text-white transition"
+              >
+                <Share2 className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                data-compact-pill
+                data-preserve-global-button
+                onClick={onEvidence}
+                title="View AI Evidence"
+                className="h-11 w-11 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center text-white transition"
+              >
+                <Search className="h-5 w-5" />
+              </button>
             </div>
 
             {/* bottom gradient overlay */}
@@ -279,9 +358,9 @@ function ReelsFeed({
   );
 }
 
-export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadMore, loadingMore }: NewsMediaContainerProps) {
-  const navigate = useNavigate();
+export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadMore, loadingMore, onActiveArticleChange }: NewsMediaContainerProps) {
   const isMobile = useIsMobile();
+  const { isLiked, isSaved, toggleLike, toggleSave, recordWatch } = useUserNewsActivity();
   const [stack, setStack] = useState<string[]>([initialId]);
   const [showEvidence, setShowEvidence] = useState(false);
   const [backVisible, setBackVisible] = useState(true);
@@ -294,6 +373,12 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
   const [subsection, setSubsection] = useState<MediaType>(
     SUBSECTIONS.some(s => s.id === current?.mediaType) ? (current!.mediaType as MediaType) : 'long_video',
   );
+
+  useEffect(() => {
+    if (!current) return;
+    recordWatch(current);
+    onActiveArticleChange?.(current);
+  }, [current, recordWatch, onActiveArticleChange]);
 
   /* --- immersive chrome lockdown & auto-collapse global sidebar --- */
   useEffect(() => {
@@ -353,14 +438,12 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
 
   const reels = useMemo(() => articles.filter(a => a.mediaType === 'short_video'), [articles]);
 
-  const onAsk = () => {
-    onClose();
-    navigate('/averia-ai?q=' + encodeURIComponent(`Analyse this news: ${current?.title}`));
-  };
-  const onShare = () => {
-    navigator.clipboard.writeText(current?.url || window.location.href);
+  const onShare = useCallback((targetArticle?: MediaNewsArticle) => {
+    const target = targetArticle || current;
+    const shareUrl = target?.url && target.url !== '#' ? target.url : window.location.href;
+    navigator.clipboard.writeText(shareUrl);
     toast.success('Link copied');
-  };
+  }, [current]);
 
   /* Drawer horizontal scroll boundary → home infinite pagination */
   const drawerScrollRef = useRef<HTMLDivElement>(null);
@@ -432,7 +515,7 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
               </div>
             </div>
             <button
-              onClick={onShare}
+              onClick={() => onShare(current)}
               className="inline-flex items-center gap-2 h-11 px-4 rounded-full bg-foreground text-background text-[13px] font-medium"
             >
               <Globe className="h-4 w-4" /> Open Original Source
@@ -457,7 +540,14 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
         {(current.mediaType === 'image' || current.mediaType === 'text' || current.mediaType === 'audio') && (
           <p className="text-[15.5px] leading-relaxed text-foreground/85 whitespace-pre-line">{bodyText}</p>
         )}
-        <ActionPills onEvidence={() => setShowEvidence(true)} onAsk={onAsk} onShare={onShare} />
+        <ActionPills
+          liked={isLiked(current)}
+          saved={isSaved(current)}
+          onLike={() => toggleLike(current)}
+          onSave={() => toggleSave(current)}
+          onShare={() => onShare(current)}
+          onEvidence={() => setShowEvidence(true)}
+        />
         <ExecutiveSummary article={current} debunked={debunked} />
       </div>
     </div>
@@ -513,7 +603,11 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
       reels={reels}
       startId={current.id}
       onActiveChange={replaceCurrent}
-      onAsk={onAsk}
+      isLiked={isLiked}
+      isSaved={isSaved}
+      onLike={toggleLike}
+      onSave={toggleSave}
+      onEvidence={() => setShowEvidence(true)}
       onShare={onShare}
       debunked={debunked}
     />

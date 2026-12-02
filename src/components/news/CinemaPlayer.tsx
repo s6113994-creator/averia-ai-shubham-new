@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Play, ChevronRight, Search, Loader2, Home } from 'lucide-react';
+import { X, Play, ChevronRight, Search, Loader2, Home, Heart, Bookmark, Share2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -10,8 +11,9 @@ import { EvidenceDeepDive } from './EvidenceDeepDive';
 import { FeedSwitcherBar, type FeedTab } from './FeedSwitcherBar';
 import { useMediaPlayer } from '@/contexts/MediaPlayerContext';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import type { MediaNewsArticle } from '@/types/news-media';
-import { formatNewsDate } from '@/lib/date';
+import { formatNewsDate, displayTrustScore } from '@/lib/date';
 
 interface CinemaPlayerProps {
   articles: MediaNewsArticle[];
@@ -92,10 +94,15 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
   const [showEvidence, setShowEvidence] = useState(false);
   const { requestPlay } = useMediaPlayer();
   const isMobile = useIsMobile();
+  const { isLiked, isSaved, toggleLike, toggleSave, recordWatch } = useUserNewsActivity();
   const sentinelRef = useRef<HTMLDivElement>(null);
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const current = articles[currentIndex];
   const videoId = current?.videoId;
+
+  useEffect(() => {
+    if (current) recordWatch(current);
+  }, [current, recordWatch]);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
@@ -176,15 +183,47 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
         <span className="text-sm font-medium text-primary">{current.source.name}</span>
         <VerifiedBadge />
-        <TrustScoreBadge score={current.tier === 'top' ? 92 : current.tier === 'trending' ? 78 : 65} />
+        <TrustScoreBadge score={displayTrustScore(current)} />
         <span className="text-xs text-muted-foreground">
           {formatNewsDate(current.publishedAt)}
         </span>
       </div>
-      <p className="text-sm text-muted-foreground line-clamp-2 mb-2">{current.description}</p>
-      <Button variant="outline" size="sm" className="gap-1" onClick={() => setShowEvidence(true)}>
-        <Search className="h-3 w-3" /> View Evidence
-      </Button>
+      <p className="text-sm text-muted-foreground line-clamp-2 mb-2.5">{current.description}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          className={`gap-1.5 rounded-full ${isLiked(current) ? 'border-rose-500/40 bg-rose-500/15 text-rose-400' : ''}`}
+          onClick={() => toggleLike(current)}
+        >
+          <Heart className={`h-3.5 w-3.5 ${isLiked(current) ? 'fill-current' : ''}`} />
+          {isLiked(current) ? 'Liked' : 'Like'}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className={`gap-1.5 rounded-full ${isSaved(current) ? '!bg-white !text-black font-semibold' : ''}`}
+          onClick={() => toggleSave(current)}
+        >
+          <Bookmark className={`h-3.5 w-3.5 ${isSaved(current) ? 'fill-current' : ''}`} />
+          {isSaved(current) ? 'Saved' : 'Save'}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="gap-1.5 rounded-full"
+          onClick={() => {
+            navigator.clipboard.writeText(current.url && current.url !== '#' ? current.url : window.location.href);
+            toast.success('Link copied');
+          }}
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          Share
+        </Button>
+        <Button variant="outline" size="sm" className="gap-1.5 rounded-full" onClick={() => setShowEvidence(true)}>
+          <Search className="h-3.5 w-3.5" /> View AI Evidence
+        </Button>
+      </div>
     </div>
   );
 

@@ -74,6 +74,9 @@ interface NewsSectionGridProps {
   unifiedSearchItems?: MediaNewsArticle[];
   onClearSearch?: () => void;
   searchingLive?: boolean;
+  onActiveArticleChange?: (article: MediaNewsArticle | null) => void;
+  externalOpenArticle?: MediaNewsArticle | null;
+  onExternalArticleHandled?: () => void;
 }
 
 
@@ -471,6 +474,9 @@ export function NewsSectionGrid({
   unifiedSearchItems,
   onClearSearch,
   searchingLive = false,
+  onActiveArticleChange,
+  externalOpenArticle,
+  onExternalArticleHandled,
 }: NewsSectionGridProps) {
   const [internalView, setInternalView] = useState<NewsTopTab>('real');
   const [internalTab, setInternalTab] = useState('long_video');
@@ -500,8 +506,17 @@ export function NewsSectionGrid({
 
   const [createOpen, setCreateOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [externalArticle, setExternalArticle] = useState<MediaNewsArticle | null>(null);
   const [chromeHidden, setChromeHidden] = useState(false);
   const tabsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!externalOpenArticle) return;
+    setExternalArticle(externalOpenArticle);
+    setOpenId(externalOpenArticle.id);
+    onActiveArticleChange?.(externalOpenArticle);
+    onExternalArticleHandled?.();
+  }, [externalOpenArticle, onActiveArticleChange, onExternalArticleHandled]);
 
   // Reset visible window back to 30 when search query changes
   useEffect(() => {
@@ -530,7 +545,11 @@ export function NewsSectionGrid({
     };
   }, []);
 
-  const handleOpen = useCallback((article: MediaNewsArticle) => setOpenId(article.id), []);
+  const handleOpen = useCallback((article: MediaNewsArticle) => {
+    setExternalArticle(null);
+    setOpenId(article.id);
+    onActiveArticleChange?.(article);
+  }, [onActiveArticleChange]);
 
   const getArticlesByType = (articles: MediaNewsArticle[], type: MediaType) =>
     articles.filter((a) => a.mediaType === type);
@@ -754,10 +773,15 @@ export function NewsSectionGrid({
       <AnimatePresence>
         {openId && (
           <NewsMediaContainer
-            articles={currentArticles}
+            articles={
+              externalArticle && !currentArticles.some((a) => a.id === externalArticle.id)
+                ? [externalArticle, ...currentArticles]
+                : currentArticles
+            }
             initialId={openId}
             mode={activeView}
-            onClose={() => setOpenId(null)}
+            onClose={() => { setOpenId(null); setExternalArticle(null); }}
+            onActiveArticleChange={(a) => onActiveArticleChange?.(a)}
             onLoadMore={(type) => {
               if (type === 'long_video') advanceWindowAndLoadMore('long');
               else if (type === 'short_video') advanceWindowAndLoadMore('short');

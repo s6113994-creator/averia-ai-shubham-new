@@ -1,14 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Heart, Share2, Search, Loader2, Play, Home } from 'lucide-react';
+import { X, Heart, Bookmark, Share2, Search, Loader2, Play, Home } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { VerifiedBadge } from './VerifiedBadge';
 import { TrustScoreBadge } from './TrustScoreBadge';
 import { EvidenceDeepDive } from './EvidenceDeepDive';
 import { FeedSwitcherBar, type FeedTab } from './FeedSwitcherBar';
 import { useMediaPlayer } from '@/contexts/MediaPlayerContext';
+import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import type { MediaNewsArticle } from '@/types/news-media';
+import { displayTrustScore } from '@/lib/date';
 
 interface ReelsFullscreenProps {
   articles: MediaNewsArticle[];
@@ -35,7 +38,7 @@ function getViewportHeight() {
 export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, hasMore, onSwitchFeed }: ReelsFullscreenProps) {
   const navigate = useNavigate();
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
-  const [liked, setLiked] = useState<Set<number>>(new Set());
+  const { isLiked, isSaved, toggleLike: toggleLikeActivity, toggleSave, recordWatch } = useUserNewsActivity();
   const [showEvidence, setShowEvidence] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { requestPlay } = useMediaPlayer();
@@ -48,7 +51,8 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
 
   useEffect(() => {
     currentIndexRef.current = currentIndex;
-  }, [currentIndex]);
+    if (current) recordWatch(current);
+  }, [currentIndex, current, recordWatch]);
 
   const scrollToIndex = useCallback((idx: number, behavior: ScrollBehavior = 'smooth') => {
     const container = scrollContainerRef.current;
@@ -134,12 +138,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
   }, [initialIndex, scrollToIndex]);
 
   const toggleLike = () => {
-    setLiked(prev => {
-      const next = new Set(prev);
-      if (next.has(currentIndex)) next.delete(currentIndex);
-      else next.add(currentIndex);
-      return next;
-    });
+    if (current) toggleLikeActivity(current);
   };
 
   const handleHomeClick = useCallback(() => {
@@ -236,7 +235,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                     <div className="pointer-events-auto mb-2 flex items-center gap-2">
                       <span className="text-xs font-bold text-white drop-shadow-lg">{article.source.name}</span>
                       <VerifiedBadge />
-                      <TrustScoreBadge score={article.tier === 'top' ? 90 : 76} />
+                      <TrustScoreBadge score={displayTrustScore(article)} />
                     </div>
                     <h3 className="line-clamp-3 text-sm font-bold leading-snug text-white drop-shadow-lg">{article.title}</h3>
                     {article.description && (
@@ -245,14 +244,26 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                   </div>
 
                   {isActive && (
-                    <div className="absolute bottom-6 right-3 z-30 flex flex-col items-center gap-5">
-                      <button onClick={toggleLike} className="group flex flex-col items-center gap-1">
+                    <div className="absolute bottom-6 right-3 z-30 flex flex-col items-center gap-4">
+                      <button onClick={() => toggleLikeActivity(article)} className="group flex flex-col items-center gap-1">
                         <div className="flex h-10 w-10 items-center justify-center rounded-full bg-black/30 backdrop-blur-sm transition-colors group-hover:bg-black/50">
-                          <Heart className={`h-5 w-5 ${liked.has(idx) ? 'fill-red-500 text-red-500' : 'text-white'}`} />
+                          <Heart className={`h-5 w-5 ${isLiked(article) ? 'fill-red-500 text-red-500' : 'text-white'}`} />
                         </div>
                         <span className="text-[10px] font-medium text-white/80">Like</span>
                       </button>
-                      <button className="group flex flex-col items-center gap-1">
+                      <button onClick={() => toggleSave(article)} className="group flex flex-col items-center gap-1">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-black/30 backdrop-blur-sm transition-colors group-hover:bg-black/50">
+                          <Bookmark className={`h-5 w-5 ${isSaved(article) ? 'fill-white text-white' : 'text-white'}`} />
+                        </div>
+                        <span className="text-[10px] font-medium text-white/80">Save</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(article.url && article.url !== '#' ? article.url : window.location.href);
+                          toast.success('Link copied');
+                        }}
+                        className="group flex flex-col items-center gap-1"
+                      >
                         <div className="flex h-10 w-10 items-center justify-center rounded-full bg-black/30 backdrop-blur-sm transition-colors group-hover:bg-black/50">
                           <Share2 className="h-5 w-5 text-white" />
                         </div>

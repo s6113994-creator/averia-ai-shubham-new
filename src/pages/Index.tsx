@@ -1,4 +1,3 @@
-import { FloatingAIChatBubble } from '@/components/FloatingAIChatBubble';
 import { motion } from 'framer-motion';
 import { Link, Navigate } from 'react-router-dom';
 import { 
@@ -247,7 +246,6 @@ export default function Index() {
           </motion.div>
         </div>
       </section>
-      <FloatingAIChatBubble />
     </Layout>
   );
 }

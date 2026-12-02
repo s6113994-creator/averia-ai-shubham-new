@@ -122,7 +122,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   };
   const selectConv = (id: string) => {
     setActiveConvId(id);
-    navigate('/averia-ai');
+    navigate(`/averia-ai?conv=${encodeURIComponent(id)}`);
     window.dispatchEvent(new CustomEvent('averia:select-conv', { detail: { id } }));
     if (isMobile) setOpen(false);
   };
@@ -165,8 +165,10 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
     setHighlightText(bullets || 'No messages yet.');
   };
 
+  const isPricingActive = location.pathname === '/pricing';
+  const isSettingsActive = location.pathname === '/dashboard/settings';
   const isImagesActive = location.pathname === '/averia-ai' && location.search.includes('Generate');
-  const isDashboardActive = location.pathname.startsWith('/dashboard');
+  const isDashboardActive = location.pathname === '/dashboard';
   const isNewsActive = location.pathname === '/news' || location.pathname === '/debunked';
   const isTradeActive = location.pathname.startsWith('/trade');
   const isChatActive = location.pathname === '/chat';
@@ -204,7 +206,13 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
           <button
             onClick={() => goto('/pricing')}
             data-preserve-global-button
-            className="shrink-0 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground shadow-md hover:bg-secondary transition-all"
+            data-active={isPricingActive ? 'true' : undefined}
+            aria-current={isPricingActive ? 'page' : undefined}
+            className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-md transition-all ${
+              isPricingActive
+                ? '!bg-white !text-black border-white'
+                : 'border-border bg-background text-foreground hover:bg-secondary'
+            }`}
           >
             Upgrade
           </button>
@@ -390,7 +398,13 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
           </DropdownMenu>
           <button
             onClick={() => navigate('/dashboard/settings')}
-            className="h-10 w-10 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-white/[0.07] transition"
+            data-active={isSettingsActive ? 'true' : undefined}
+            aria-current={isSettingsActive ? 'page' : undefined}
+            className={`h-10 w-10 shrink-0 rounded-full flex items-center justify-center transition ${
+              isSettingsActive
+                ? '!bg-white !text-black shadow-sm'
+                : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07]'
+            }`}
             aria-label="Settings"
           >
             <Settings className="h-[18px] w-[18px]" />

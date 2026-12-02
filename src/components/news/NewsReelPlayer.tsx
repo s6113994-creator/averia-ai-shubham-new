@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Play } from 'lucide-react';
 import { VerifiedBadge } from './VerifiedBadge';
 import { ReelsFullscreen } from './ReelsFullscreen';
+import { emitNewsDragStart, emitNewsDragEnd } from './NewsMediaCard';
 import type { MediaNewsArticle } from '@/types/news-media';
 import type { FeedTab } from './FeedSwitcherBar';
 
@@ -20,6 +21,9 @@ function ReelThumbnail({ article, onClick }: { article: MediaNewsArticle; onClic
     <motion.div
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
+      draggable
+      onDragStart={(e) => emitNewsDragStart(article, e as unknown as React.DragEvent)}
+      onDragEnd={emitNewsDragEnd}
       className="relative aspect-[9/16] rounded-xl overflow-hidden cursor-pointer group w-full"
       onClick={onClick}
     >

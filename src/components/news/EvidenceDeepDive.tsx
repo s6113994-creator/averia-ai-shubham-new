@@ -85,18 +85,33 @@ function buildStoredEvidence(article: MediaNewsArticle): EvidenceResult | null {
   };
 }
 
+const evidenceSessionCache = new Map<string, EvidenceResult>();
+
+function evidenceCacheKey(article: MediaNewsArticle): string {
+  return (article.url && article.url !== '#' ? article.url : article.id || article.title).trim();
+}
+
 export function EvidenceDeepDive({ article, onClose }: EvidenceDeepDiveProps) {
+  const cacheKey = evidenceCacheKey(article);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<EvidenceResult | null>(() => buildStoredEvidence(article));
+  const [result, setResult] = useState<EvidenceResult | null>(
+    () => buildStoredEvidence(article) || evidenceSessionCache.get(cacheKey) || null,
+  );
   const [progress, setProgress] = useState(0);
 
   const analyze = async () => {
+    const cached = evidenceSessionCache.get(cacheKey);
+    if (cached) {
+      setResult(cached);
+      return;
+    }
+
     setLoading(true);
     setProgress(0);
 
     // Animate progress bar
     const interval = setInterval(() => {
-      setProgress(prev => Math.min(prev + Math.random() * 15, 90));
+      setProgress(prev => Math.min(prev + 12, 90));
     }, 400);
 
     try {
@@ -111,8 +126,20 @@ export function EvidenceDeepDive({ article, onClose }: EvidenceDeepDiveProps) {
 
       if (error) throw error;
       if (data?.success) {
+        const stored = buildStoredEvidence(article);
+        const groundedConfidence =
+          stored?.aiVerdict.confidence ??
+          Math.max(5, Math.min(98, Math.round(Number(data?.aiVerdict?.confidence ?? 85))));
+        const finalResult: EvidenceResult = {
+          ...data,
+          aiVerdict: {
+            ...data.aiVerdict,
+            confidence: groundedConfidence,
+          },
+        };
+        evidenceSessionCache.set(cacheKey, finalResult);
         setProgress(100);
-        setTimeout(() => setResult(data), 300);
+        setTimeout(() => setResult(finalResult), 300);
       } else {
         toast.error(data?.error || 'Analysis failed');
       }

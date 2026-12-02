@@ -633,35 +633,54 @@ export default function Chat() {
     <div className="h-[100dvh] w-full flex flex-col bg-background pt-0">
       <div className="flex-1 min-h-0 flex">
         {/* ============ CHAT LIST ============ */}
-        <aside className={`w-full md:w-[310px] xl:w-[340px] shrink-0 border-r border-border/60 flex flex-col min-h-0 ${active ? 'hidden md:flex' : 'flex'}`}>
-          <div className="w-full pl-14 pr-3 md:px-3 pt-3 pb-2 border-b border-white/5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h1 className="font-heading text-lg md:text-xl font-semibold tracking-tight whitespace-nowrap flex items-center gap-1.5">
+        <aside className={`w-full md:w-[310px] xl:w-[340px] shrink-0 border-r border-white/[0.06] flex flex-col min-h-0 ${active ? 'hidden md:flex' : 'flex'}`}>
+          <div className="w-full px-3 pt-0 pb-2.5 border-b border-white/[0.06] space-y-2.5 bg-background/95 backdrop-blur-xl">
+            <div className="h-14 pl-11 md:pl-0 flex items-center justify-between gap-2">
+              <h1 className="font-heading text-base md:text-lg font-semibold tracking-tight whitespace-nowrap flex items-center gap-2">
                 Messages
-                {isJoint && <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30">JOINT</span>}
+                {isJoint && <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-white/10 text-foreground">JOINT</span>}
               </h1>
-              <div className="flex items-center gap-1">
-                <Button size="icon" variant="ghost" className="h-7 w-7" title="Mass broadcast" onClick={() => setMassOpen(true)}>
-                  <Megaphone className="h-3.5 w-3.5" />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button size="icon" variant="ghost" data-compact-pill className="h-8 w-8 rounded-full" title="Mass broadcast" onClick={() => setMassOpen(true)}>
+                  <Megaphone className="h-4 w-4" />
                 </Button>
-                <Button size="sm" className="h-7 px-2 text-[11px] gap-1" onClick={() => setNewChat(true)}>
-                  <Plus className="h-3.5 w-3.5" /> New Chat
-                </Button>
+                <button
+                  type="button"
+                  data-compact-pill
+                  data-active="true"
+                  onClick={() => setNewChat(true)}
+                  className="inline-flex items-center gap-1 h-8 px-3 rounded-full text-xs !bg-white !text-black font-semibold shadow-sm hover:opacity-95 active:scale-95 transition"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New
+                </button>
               </div>
             </div>
             <div className="relative">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <Input value={listQuery} onChange={(e) => setListQuery(e.target.value)}
-                placeholder="Search conversations or Averia ID..." className="pl-8 h-8 text-xs bg-secondary/40" />
+                placeholder="Search threads or Averia ID..." className="pl-8 h-9 text-xs rounded-xl bg-white/[0.05] border-white/[0.08]" />
             </div>
-            <div className="flex w-full gap-1.5 overflow-x-auto no-scrollbar">
-              {([['all', 'All'], ['unread', 'Unread'], ['vault', 'Encrypted Vault'], ['pinned', 'Pinned']] as const).map(([k, label]) => (
-                <button key={k} onClick={() => setFilter(k as any)}
-                  className={`px-2.5 py-1 rounded-full text-[10px] whitespace-nowrap transition ${
-                    filter === k ? 'bg-zinc-700 text-foreground' : 'bg-zinc-900 text-muted-foreground hover:bg-zinc-800'}`}>
-                  {label}
-                </button>
-              ))}
+            <div className="flex w-full gap-1.5 overflow-x-auto scrollbar-hide">
+              {([['all', 'All'], ['unread', 'Unread'], ['vault', 'Vault'], ['pinned', 'Pinned']] as const).map(([k, label]) => {
+                const activeFilter = filter === k;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    data-compact-pill
+                    data-active={activeFilter ? 'true' : undefined}
+                    aria-pressed={activeFilter}
+                    onClick={() => setFilter(k as any)}
+                    className={`h-7 px-3 rounded-full text-[11px] whitespace-nowrap shrink-0 transition active:scale-95 ${
+                      activeFilter
+                        ? '!bg-white !text-black font-semibold shadow-sm'
+                        : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -690,7 +709,9 @@ export default function Chat() {
                 <ContextMenuTrigger asChild>
                   <div
                     onClick={() => setActive(c.userId)}
-                    className={`group w-full flex items-center gap-2.5 px-3 py-2 border-b border-border/30 text-left cursor-pointer transition-colors ${active === c.userId ? 'bg-primary/10' : 'hover:bg-secondary/40'}`}
+                    className={`group w-full flex items-center gap-2.5 px-3 py-2.5 border-b border-white/[0.04] text-left cursor-pointer transition-colors ${
+                      active === c.userId ? 'bg-white/[0.1] border-l-2 border-l-white' : 'hover:bg-white/[0.05]'
+                    }`}
                   >
                     <div className="relative shrink-0">
                       <span className={online.includes(c.userId) ? 'block rounded-full ring-2 ring-cyan-400/80 shadow-[0_0_12px_-1px_rgba(34,211,238,0.9)] animate-pulse' : 'block'}>
@@ -748,14 +769,24 @@ export default function Chat() {
           >
             {!active || !activeProfile ? (
               <div className="flex-1 flex items-center justify-center text-center px-6">
-                <div>
-                  <Users className="h-12 w-12 mx-auto mb-3 text-primary/40" />
-                  <p className="text-sm text-muted-foreground">Select a thread to open the encrypted workspace</p>
+                <div className="glass-card rounded-2xl p-8 max-w-sm border border-white/[0.07]">
+                  <Users className="h-10 w-10 mx-auto mb-3 text-foreground/70" />
+                  <p className="font-heading font-semibold text-base mb-1">Encrypted Workspace</p>
+                  <p className="text-xs text-muted-foreground mb-4">Select a conversation on the left or start a new encrypted thread using an Averia ID.</p>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-active="true"
+                    onClick={() => setNewChat(true)}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-xs !bg-white !text-black font-semibold shadow-sm hover:opacity-95 active:scale-95 transition"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Start New Chat
+                  </button>
                 </div>
               </div>
             ) : (
               <>
-                <header className="h-14 shrink-0 pl-14 md:pl-3 pr-14 border-b border-white/5 flex flex-row items-center justify-between gap-1.5 bg-card/40 backdrop-blur-sm shadow-none">
+                <header className="h-14 shrink-0 pl-14 md:pl-4 pr-3 border-b border-white/[0.06] flex flex-row items-center justify-between gap-2 bg-background/95 backdrop-blur-xl shadow-none">
                   <Button variant="ghost" size="icon" className="md:hidden h-8 w-8" onClick={() => setActive(null)}>
                     <ArrowLeft className="h-4 w-4" />
                   </Button>

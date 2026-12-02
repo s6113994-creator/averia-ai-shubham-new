@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { FloatingAIChatBubble } from '@/components/FloatingAIChatBubble';
+import { useLocation } from 'react-router-dom';
 import { Search, RefreshCw, Plus, X, ChevronDown, Check } from 'lucide-react';
+import { NewsAveriaChatDock } from '@/components/news/NewsAveriaChatDock';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -81,9 +82,14 @@ function strictMergeDedup(existing: MediaNewsArticle[], incoming: MediaNewsArtic
 
 export default function News() {
   const { user } = useAuth();
+  const location = useLocation();
   const [realNews, setRealNews] = useState<MediaNewsArticle[]>(() => loadFromLocalStorage() || []);
   const [debunkedNews, setDebunkedNews] = useState<MediaNewsArticle[]>([]);
   const [aiNews, setAiNews] = useState<MediaNewsArticle[]>([]);
+  const [activeArticleContext, setActiveArticleContext] = useState<MediaNewsArticle | null>(null);
+  const [externalOpenArticle, setExternalOpenArticle] = useState<MediaNewsArticle | null>(
+    () => ((location.state as any)?.openArticle as MediaNewsArticle | undefined) || null,
+  );
   const [activeView, setActiveView] = useState<NewsTopTab>('real');
   const [activeMediaTab, setActiveMediaTab] = useState<string>('long_video');
   const [feedSeed, setFeedSeed] = useState<number>(() => createFeedSeed());
@@ -96,7 +102,6 @@ export default function News() {
   const [liveSearching, setLiveSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [selectedCategory, setSelectedCategory] = useState<NewsCategory | 'all'>('all');
-  const [savedNews, setSavedNews] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [loadingMoreNews, setLoadingMoreNews] = useState(false);
@@ -115,6 +120,13 @@ export default function News() {
   const [hasMoreVideos, setHasMoreVideos] = useState<{ long: boolean; short: boolean }>({ long: true, short: true });
   // Archive offset for hybrid feed
   const [archiveOffset, setArchiveOffset] = useState<{ long: number; short: number; news: number }>({ long: 0, short: 0, news: 0 });
+
+  useEffect(() => {
+    const incoming = (location.state as any)?.openArticle as MediaNewsArticle | undefined;
+    if (incoming) {
+      setExternalOpenArticle(incoming);
+    }
+  }, [location.state]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -950,24 +962,6 @@ export default function News() {
     }
   };
 
-  const handleSaveNews = async (article: MediaNewsArticle) => {
-    if (!user) { toast.error('Please sign in to save articles'); return; }
-    const isSaved = savedNews.has(article.id);
-    if (isSaved) {
-      await supabase.from('saved_news').delete().eq('user_id', user.id).eq('url', article.url);
-      setSavedNews((prev) => { const next = new Set(prev); next.delete(article.id); return next; });
-      toast.success('Article removed from saved');
-    } else {
-      await supabase.from('saved_news').insert({
-        user_id: user.id, title: article.title, description: article.description,
-        url: article.url, image_url: article.urlToImage, source: article.source.name,
-        published_at: article.publishedAt, category: article.category,
-      });
-      setSavedNews((prev) => new Set(prev).add(article.id));
-      toast.success('Article saved!');
-    }
-  };
-
   // Scroll progress bar
   const [scrollProgress, setScrollProgress] = useState(0);
   useEffect(() => {
@@ -990,7 +984,7 @@ export default function News() {
           style={{ width: `${scrollProgress}%` }}
         />
       </div>
-      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-3">
+      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-28">
         {/* ROW 1 — unified compact YouTube-style header aligned with mobile sidebar trigger */}
         <div className="sticky top-0 z-40 flex h-14 max-h-14 flex-row items-center justify-between gap-2 bg-background/95 pl-12 pr-0 backdrop-blur-xl md:pl-1">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -1081,9 +1075,7 @@ export default function News() {
             activeMediaTab={activeMediaTab}
             onActiveMediaTabChange={setActiveMediaTab}
             initialFeedLoaded={initialFeedLoaded}
-            onSave={handleSaveNews}
             onVerify={handleVerifyArticle}
-            savedIds={savedNews}
             verifyingId={verifyingId}
             onLoadMoreVideos={handleLoadMoreVideos}
             onLoadMoreNews={handleLoadMoreNews}
@@ -1118,6 +1110,9 @@ export default function News() {
               setDebouncedSearchQuery('');
               setUnifiedSearchItems([]);
             }}
+            onActiveArticleChange={setActiveArticleContext}
+            externalOpenArticle={externalOpenArticle}
+            onExternalArticleHandled={() => setExternalOpenArticle(null)}
           />
 
         {searchOpen && (
@@ -1191,7 +1186,7 @@ export default function News() {
         )}
 
       </div>
-      <FloatingAIChatBubble />
+      <NewsAveriaChatDock activeArticleContext={activeArticleContext} />
     </Layout>
   );
 }

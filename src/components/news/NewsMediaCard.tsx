@@ -1,18 +1,34 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  ExternalLink, Bookmark, Shield, Loader2, 
-  Image as ImageIcon, FileText, Headphones, Link as LinkIcon, 
-  XCircle, Play, Search
+import {
+  Bookmark, Heart, Share2,
+  Image as ImageIcon, FileText, Headphones, Link as LinkIcon,
+  XCircle, Play, Search,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { Button } from '@/components/ui/button';
+import { toast } from 'sonner';
 import { VerificationBadge } from './VerificationBadge';
 import { TrustScoreBadge } from './TrustScoreBadge';
 import { EvidenceDeepDive } from './EvidenceDeepDive';
+import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import type { MediaNewsArticle } from '@/types/news-media';
 import { formatNewsDate, displayTrustScore } from '@/lib/date';
 import { stripHtml } from '@/lib/text';
+
+export function emitNewsDragStart(article: MediaNewsArticle, e: React.DragEvent) {
+  try {
+    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.setData('application/x-averia-news', JSON.stringify(article));
+    e.dataTransfer.setData('text/plain', `${article.title}${article.url ? `\n${article.url}` : ''}`);
+    window.dispatchEvent(new CustomEvent('averia:news-drag-state', { detail: { dragging: true, article } }));
+  } catch {
+    // ignore
+  }
+}
+
+export function emitNewsDragEnd() {
+  window.dispatchEvent(new CustomEvent('averia:news-drag-state', { detail: { dragging: false } }));
+}
 
 
 /** Check if a date string falls within the last 24 hours */
@@ -54,9 +70,13 @@ function MediaBadge({ type }: { type: string }) {
   );
 }
 
-export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying, onOpen, variant = 'default' }: NewsMediaCardProps) {
+export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen, variant = 'default' }: NewsMediaCardProps) {
   const navigate = useNavigate();
   const [showEvidence, setShowEvidence] = useState(false);
+  const { isLiked, isSaved, toggleLike, toggleSave } = useUserNewsActivity();
+
+  const liked = isLiked(article);
+  const saved = savedOverride ?? isSaved(article);
 
   const handleCardClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -64,9 +84,34 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
     navigate('/article', { state: { article } });
   };
 
+  const handleShare = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const shareUrl = article.url && article.url !== '#' ? article.url : window.location.href;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      toast.success('Link copied');
+    } catch {
+      toast.error('Could not copy link');
+    }
+  };
+
+  const handleLike = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    toggleLike(article);
+  };
+
+  const handleSave = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (onSave) onSave();
+    else toggleSave(article);
+  };
+
   if (variant === 'compact') {
     return (
       <article
+        draggable
+        onDragStart={(e) => emitNewsDragStart(article, e)}
+        onDragEnd={emitNewsDragEnd}
         onClick={handleCardClick}
         className="w-full flex gap-3 p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition cursor-pointer"
       >
@@ -103,6 +148,9 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
     <motion.article
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
+      draggable
+      onDragStart={(e) => emitNewsDragStart(article, e as unknown as React.DragEvent)}
+      onDragEnd={emitNewsDragEnd}
       className="glass-card rounded-xl overflow-hidden hover:bg-white/[0.08] transition-all group relative cursor-pointer flex flex-col"
       onClick={handleCardClick}
     >
@@ -199,42 +247,55 @@ export function NewsMediaCard({ article, onSave, onVerify, isSaved, isVerifying,
           {stripHtml(article.description)}
         </p>
 
-        <div className="flex items-center gap-1.5 mt-auto" onClick={(e) => e.stopPropagation()}>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowEvidence(true)}
-            className="flex-1 h-7 gap-1 text-[11px] px-2"
+        <div className="flex items-center gap-1 mt-auto pt-1" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            data-compact-pill
+            data-preserve-global-button
+            aria-pressed={liked}
+            onClick={handleLike}
+            title={liked ? 'Unlike' : 'Like'}
+            className={`inline-flex items-center justify-center h-7 w-7 rounded-full shrink-0 transition active:scale-95 ${
+              liked
+                ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                : 'bg-white/[0.06] text-zinc-400 hover:bg-white/[0.12] hover:text-white'
+            }`}
           >
-            <Search className="h-3 w-3" />
-            View Evidence
-          </Button>
-          {onVerify && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onVerify}
-              disabled={isVerifying}
-              className="flex-1 h-7 gap-1 text-[11px] px-2"
-            >
-              {isVerifying ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Shield className="h-3 w-3" />
-              )}
-              Verify
-            </Button>
-          )}
-          {onSave && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 shrink-0"
-              onClick={onSave}
-            >
-              <Bookmark className={`h-3.5 w-3.5 ${isSaved ? 'fill-primary text-primary' : ''}`} />
-            </Button>
-          )}
+            <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} />
+          </button>
+          <button
+            type="button"
+            data-compact-pill
+            data-active={saved ? 'true' : undefined}
+            aria-pressed={saved}
+            onClick={handleSave}
+            title={saved ? 'Remove from Saved' : 'Save'}
+            className={`inline-flex items-center justify-center h-7 w-7 rounded-full shrink-0 transition active:scale-95 ${
+              saved
+                ? '!bg-white !text-black shadow-sm'
+                : 'bg-white/[0.06] text-zinc-400 hover:bg-white/[0.12] hover:text-white'
+            }`}
+          >
+            <Bookmark className={`h-3.5 w-3.5 ${saved ? 'fill-current' : ''}`} />
+          </button>
+          <button
+            type="button"
+            data-compact-pill
+            onClick={handleShare}
+            title="Share link"
+            className="inline-flex items-center justify-center h-7 w-7 rounded-full shrink-0 bg-white/[0.06] text-zinc-400 hover:bg-white/[0.12] hover:text-white transition active:scale-95"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            data-compact-pill
+            onClick={() => setShowEvidence(true)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium bg-white/[0.06] text-foreground/90 hover:bg-white/[0.12] transition active:scale-95 truncate"
+          >
+            <Search className="h-3 w-3 shrink-0" />
+            <span className="truncate">View AI Evidence</span>
+          </button>
         </div>
       </div>
 

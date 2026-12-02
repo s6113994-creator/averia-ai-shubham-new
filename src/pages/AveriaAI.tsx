@@ -2980,13 +2980,19 @@ export default function AveriaAI() {
   }, [user, authLoading]);
 
   useEffect(() => {
-    if (!initialQueryHandled.current && user) {
+    if (!user) return;
+    const convParam = searchParams.get('conv');
+    if (convParam && convParam !== activeConvId) {
+      selectConversation(convParam);
+    }
+    if (!initialQueryHandled.current) {
       const q = searchParams.get('q');
       if (q) {
         initialQueryHandled.current = true;
         setInput(q);
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, searchParams]);
 
   // Global AppShell sidebar bridge — react to shell-driven actions.
