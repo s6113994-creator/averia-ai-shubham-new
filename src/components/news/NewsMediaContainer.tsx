@@ -26,10 +26,10 @@ const SUBSECTIONS: { id: MediaType; label: string; icon: typeof Film }[] = [
 const IDLE_MS = 3 * 60 * 1000;
 
 interface NewsMediaContainerProps {
-  /** Full pool of articles for the active mode (real OR debunked) — never mixed. */
+  /** Full pool of articles for the active mode (real, debunked, OR ai) — never mixed. */
   articles: MediaNewsArticle[];
   initialId: string;
-  mode: 'real' | 'debunked';
+  mode: 'real' | 'debunked' | 'ai';
   onClose: () => void;
   onLoadMore?: (type: MediaType) => void;
   loadingMore?: boolean;
@@ -588,7 +588,9 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
 
       <aside className="hidden lg:flex flex-col shrink-0 bg-white/[0.02]" style={{ width: '20%', minWidth: 280 }}>
         <div className="px-3 pt-4 pb-3 bg-background/80 backdrop-blur-xl z-10 space-y-3 shrink-0">
-          <p className="text-[13px] font-semibold px-1">Up Next · {debunked ? 'Debunked' : 'Real'}</p>
+          <p className="text-[13px] font-semibold px-1">
+            Up Next · {mode === 'debunked' ? 'Debunked' : mode === 'ai' ? 'AI' : 'Real'}
+          </p>
           {subsectionPills}
         </div>
         <div onScroll={handleSidebarScroll} className="flex-1 overflow-y-auto px-2 pb-8 space-y-2">

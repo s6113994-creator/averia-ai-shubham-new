@@ -1,17 +1,15 @@
 {
-  "redirects": [
+  "crons": [
     {
-      "source": "/",
-      "has": [
-        {
-          "type": "query",
-          "key": "code"
-        }
-      ],
-      "destination": "/averia-ai",
-      "permanent": false
+      "path": "/api/cron/daily-news-sync",
+      "schedule": "0 0 * * *"
     }
   ],
+  "functions": {
+    "api/cron/daily-news-sync.ts": {
+      "maxDuration": 300
+    }
+  },
   "rewrites": [
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]

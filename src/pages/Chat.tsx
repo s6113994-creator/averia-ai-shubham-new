@@ -105,7 +105,7 @@ function detectDate(text: string): Date | null {
 }
 
 export default function Chat() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const scope = useScope();
   const isJoint = scope.isJoint && !!scope.workspaceId;
@@ -161,7 +161,7 @@ export default function Chat() {
   const chunks = useRef<BlobPart[]>([]);
   const typingCh = useRef<any>(null);
 
-  useEffect(() => { if (!user) navigate('/auth'); }, [user, navigate]);
+  useEffect(() => { if (!authLoading && !user) navigate('/auth'); }, [user, authLoading, navigate]);
 
   /* ---------------- isolated load per environment ---------------- */
   const loadAll = useCallback(async () => {

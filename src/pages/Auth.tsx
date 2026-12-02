@@ -28,14 +28,24 @@ export default function Auth() {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; password?: string; fullName?: string }>({});
   
-  const { user, signIn, signUp } = useAuth();
+  const { user, loading, signIn, signUp } = useAuth();
   const navigate = useNavigate();
+  const hasOAuthCallback =
+    typeof window !== 'undefined' &&
+    (window.location.search.includes('code=') || window.location.hash.includes('access_token='));
 
   useEffect(() => {
-    if (user) {
+    const oauthError = searchParams.get('error_description') || searchParams.get('error');
+    if (oauthError) {
+      toast.error(decodeURIComponent(oauthError));
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!loading && user) {
       navigate('/averia-ai', { replace: true });
     }
-  }, [user, navigate]);
+  }, [user, loading, navigate]);
 
   const validateForm = () => {
     try {
@@ -76,7 +86,7 @@ export default function Auth() {
         const res = await supabase.auth.signInWithOAuth({
           provider: 'google',
           options: {
-            redirectTo: `${window.location.origin}/averia-ai`,
+            redirectTo: `${window.location.origin}/auth`,
           },
         });
         error = res.error;
@@ -133,6 +143,15 @@ export default function Auth() {
       setIsLoading(false);
     }
   };
+
+  if (loading && (hasOAuthCallback || user)) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-background text-foreground gap-3">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        <p className="text-sm text-muted-foreground">Completing sign-in...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center relative overflow-hidden bg-background">

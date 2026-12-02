@@ -13,55 +13,165 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// Deduplicate PKCE code exchanges across React StrictMode double-mounts
+const inflightCodeExchanges = new Map<string, Promise<Session | null>>();
+
+function stripOAuthParamsFromUrl() {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const key of ['code', 'state', 'error', 'error_description']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (url.hash && (url.hash.includes('access_token=') || url.hash.includes('refresh_token='))) {
+      url.hash = '';
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+    }
+  } catch {
+    // ignore URL rewrite errors
+  }
+}
+
+async function resolveOAuthCallbackSession(): Promise<Session | null> {
+  if (typeof window === 'undefined') return null;
+
+  const url = new URL(window.location.href);
+  const code = url.searchParams.get('code');
+  const hashParams = url.hash.startsWith('#') ? new URLSearchParams(url.hash.slice(1)) : null;
+  const hashAccessToken = hashParams?.get('access_token');
+  const hashRefreshToken = hashParams?.get('refresh_token');
+
+  // Check if Supabase auto-detection already hydrated the session
+  const { data: initialData } = await supabase.auth.getSession();
+  if (initialData?.session) {
+    if (code || hashAccessToken) stripOAuthParamsFromUrl();
+    return initialData.session;
+  }
+
+  // Handle PKCE ?code= callback explicitly before any route guard runs
+  if (code) {
+    let exchangePromise = inflightCodeExchanges.get(code);
+    if (!exchangePromise) {
+      exchangePromise = (async () => {
+        try {
+          const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error) {
+            console.warn('[Auth] PKCE code exchange warning:', error.message);
+            const { data: retryData } = await supabase.auth.getSession();
+            return retryData?.session ?? null;
+          }
+          return data?.session ?? null;
+        } finally {
+          stripOAuthParamsFromUrl();
+        }
+      })();
+      inflightCodeExchanges.set(code, exchangePromise);
+    }
+    return await exchangePromise;
+  }
+
+  // Handle implicit #access_token= hash callback explicitly before any route guard runs
+  if (hashAccessToken && hashRefreshToken) {
+    try {
+      const { data, error } = await supabase.auth.setSession({
+        access_token: hashAccessToken,
+        refresh_token: hashRefreshToken,
+      });
+      stripOAuthParamsFromUrl();
+      if (!error && data?.session) return data.session;
+    } catch (err) {
+      console.warn('[Auth] Hash token session warning:', err);
+      stripOAuthParamsFromUrl();
+    }
+  }
+
+  return null;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Set up auth state listener FIRST
+    let mounted = true;
+    let initialResolved = false;
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, session) => {
+      (event, nextSession) => {
+        if (!mounted) return;
         if (event === 'TOKEN_REFRESHED') {
           console.log('[Auth] Token refreshed successfully');
         }
         if (event === 'SIGNED_OUT') {
           console.log('[Auth] User signed out');
+          setSession(null);
+          setUser(null);
+          setLoading(false);
+          return;
         }
-        setSession(session);
-        setUser(session?.user ?? null);
-        setLoading(false);
+        if (nextSession) {
+          setSession(nextSession);
+          setUser(nextSession.user ?? null);
+          setLoading(false);
+        } else if (initialResolved) {
+          setSession(null);
+          setUser(null);
+          setLoading(false);
+        }
       }
     );
 
-    // THEN check for existing session and force refresh if expired
-    supabase.auth.getSession().then(async ({ data: { session: existingSession } }) => {
-      if (existingSession) {
-        // Check if token is about to expire (within 60 seconds)
-        const expiresAt = existingSession.expires_at;
-        const now = Math.floor(Date.now() / 1000);
-        if (expiresAt && expiresAt - now < 60) {
-          console.log('[Auth] Token expired or expiring, refreshing...');
-          const { data: refreshData } = await supabase.auth.refreshSession();
-          if (refreshData?.session) {
-            setSession(refreshData.session);
-            setUser(refreshData.session.user ?? null);
-            setLoading(false);
-            return;
+    (async () => {
+      try {
+        let resolvedSession = await resolveOAuthCallbackSession();
+
+        if (!resolvedSession) {
+          const { data: { session: existingSession } } = await supabase.auth.getSession();
+          resolvedSession = existingSession;
+        }
+
+        if (resolvedSession) {
+          const expiresAt = resolvedSession.expires_at;
+          const now = Math.floor(Date.now() / 1000);
+          if (expiresAt && expiresAt - now < 60) {
+            console.log('[Auth] Token expired or expiring, refreshing...');
+            const { data: refreshData } = await supabase.auth.refreshSession();
+            if (refreshData?.session) {
+              resolvedSession = refreshData.session;
+            }
           }
         }
-      }
-      setSession(existingSession);
-      setUser(existingSession?.user ?? null);
-      setLoading(false);
-    });
 
-    return () => subscription.unsubscribe();
+        if (!mounted) return;
+        initialResolved = true;
+        setSession(resolvedSession);
+        setUser(resolvedSession?.user ?? null);
+        setLoading(false);
+      } catch (err) {
+        console.warn('[Auth] Session initialization error:', err);
+        if (!mounted) return;
+        initialResolved = true;
+        setLoading(false);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   const signUp = async (email: string, password: string, fullName?: string) => {
     const redirectUrl = `${window.location.origin}/`;
-    
+
     const { error } = await supabase.auth.signUp({
       email,
       password,

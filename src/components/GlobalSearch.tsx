@@ -4,6 +4,7 @@ import { Search, X, Newspaper, Shield, Users, FileText, TrendingUp, Film, Smartp
 import { Input } from '@/components/ui/input';
 import { motion, AnimatePresence } from 'framer-motion';
 import { searchFullArchive } from '@/lib/youtube-client';
+import { searchNewsItemsSupabaseFirst } from '@/lib/newsFeedClient';
 import type { MediaNewsArticle } from '@/types/news-media';
 
 interface SearchResult {
@@ -75,14 +76,15 @@ export function GlobalSearch() {
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const articles = await searchFullArchive(query.trim(), 20);
+        const primaryMatches = await searchNewsItemsSupabaseFirst({ query: query.trim(), limit: 20 });
+        const articles = primaryMatches.length > 0 ? primaryMatches : await searchFullArchive(query.trim(), 20);
         setArchiveResults(articles.map(mapArticleToResult));
       } catch {
         setArchiveResults([]);
       } finally {
         setSearching(false);
       }
-    }, 400);
+    }, 350);
 
     return () => clearTimeout(timer);
   }, [query]);

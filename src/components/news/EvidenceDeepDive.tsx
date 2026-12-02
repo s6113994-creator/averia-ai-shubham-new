@@ -30,9 +30,64 @@ interface EvidenceDeepDiveProps {
   onClose: () => void;
 }
 
+function buildStoredEvidence(article: MediaNewsArticle): EvidenceResult | null {
+  if (!article.evidenceSummary && !article.verificationMetadata) return null;
+  const meta = article.verificationMetadata;
+  const corroboration = meta?.corroborationSources || [];
+  const subagentNotes = meta?.subagentNotes || [];
+
+  const crossVerification =
+    corroboration.length > 0
+      ? corroboration.map((src) => ({
+          source: src,
+          stance: article.isDebunked ? 'debunks' : 'confirms',
+          summary: article.isDebunked
+            ? `Independent reporting contradicts or flags claim from ${article.source.name}.`
+            : `Corroborated across ${src} during automated 10-subagent verification.`,
+        }))
+      : subagentNotes.slice(0, 3).map((n) => ({
+          source: n.ruleName,
+          stance: n.passed ? 'confirms' : 'debunks',
+          summary: n.summary,
+        }));
+
+  const classification = article.isDebunked
+    ? 'Fake'
+    : article.newsCategory === 'ai'
+      ? meta?.aiGeneratedMedia
+        ? 'AI-Generated'
+        : 'AI Verified'
+      : 'Real';
+
+  return {
+    sourceTrace: {
+      origin: `${article.source.name}${meta?.canonicalUrl ? ` (${meta.canonicalUrl})` : ''}`,
+      firstReported: article.publishedAt ? new Date(article.publishedAt).toUTCString() : 'Verified Archive',
+      propagationPath: meta?.engine
+        ? `Genesis ${meta.rulesEvaluated || 10}-Rule Forensic Pipeline (${meta.networkReachable ? 'URL Verified' : 'Metadata Verified'})`
+        : 'Averia Verified Ingestion Pipeline',
+    },
+    crossVerification:
+      crossVerification.length > 0
+        ? crossVerification
+        : [
+            {
+              source: 'Averia 10-Subagent Core',
+              stance: article.isDebunked ? 'debunks' : 'confirms',
+              summary: article.evidenceSummary || 'Verified across provenance, timeline, and network checks.',
+            },
+          ],
+    aiVerdict: {
+      classification,
+      confidence: typeof article.confidenceScore === 'number' ? article.confidenceScore : article.isDebunked ? 15 : 90,
+      reasoning: article.evidenceSummary || 'Verified by Genesis 10-Subagent Deep Verification Engine.',
+    },
+  };
+}
+
 export function EvidenceDeepDive({ article, onClose }: EvidenceDeepDiveProps) {
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<EvidenceResult | null>(null);
+  const [result, setResult] = useState<EvidenceResult | null>(() => buildStoredEvidence(article));
   const [progress, setProgress] = useState(0);
 
   const analyze = async () => {
@@ -184,6 +239,11 @@ export function EvidenceDeepDive({ article, onClose }: EvidenceDeepDiveProps) {
                   <p className="text-sm text-muted-foreground">{result.aiVerdict.reasoning}</p>
                 </div>
               </div>
+
+              <Button variant="outline" size="sm" onClick={analyze} disabled={loading} className="w-full gap-2">
+                <Search className="h-3.5 w-3.5" />
+                Run Fresh Live Evidence Dive
+              </Button>
             </motion.div>
           )}
         </AnimatePresence>

@@ -1,5 +1,32 @@
 export type MediaType = 'long_video' | 'short_video' | 'image' | 'text' | 'audio' | 'url';
 
+export type NewsFeedCategory = 'verified' | 'debunked' | 'ai';
+
+export interface SubagentAuditNote {
+  ruleId: number;
+  ruleName: string;
+  subagent: string;
+  passed: boolean;
+  score: number;
+  summary: string;
+}
+
+export interface NewsVerificationMetadata {
+  engine?: string;
+  rulesEvaluated?: number;
+  subagentsUsed?: number;
+  aiGeneratedMedia?: boolean;
+  aiFocusedContent?: boolean;
+  syntheticVoiceDetected?: boolean | null;
+  networkReachable?: boolean;
+  networkStatus?: number | null;
+  canonicalUrl?: string | null;
+  captionsAvailable?: boolean | null;
+  corroborationSources?: string[];
+  subagentNotes?: SubagentAuditNote[];
+  verifiedAt?: string;
+}
+
 export interface MediaNewsArticle {
   id: string;
   title: string;
@@ -14,6 +41,8 @@ export interface MediaNewsArticle {
   author: string | null;
   content: string | null;
   category?: string;
+  /** Canonical feed bucket: 'verified' | 'debunked' | 'ai' */
+  newsCategory?: NewsFeedCategory;
   tier?: 'top' | 'trending' | 'latest';
   mediaType: MediaType;
   videoId?: string;
@@ -21,7 +50,13 @@ export interface MediaNewsArticle {
   audioUrl?: string;
   isDebunked?: boolean;
   verdict?: 'real' | 'fake' | 'misleading' | 'debunked';
-  /** 'live' = freshly fetched from API, 'archived' = loaded from database */
+  /** 0-100 verification confidence score from the 10-subagent engine */
+  confidenceScore?: number;
+  /** Stored evidence summary for View Evidence */
+  evidenceSummary?: string | null;
+  /** Full 10-rule forensic metadata from Supabase news_items */
+  verificationMetadata?: NewsVerificationMetadata | null;
+  /** 'live' = freshly fetched/ingested (<24h), 'archived' = loaded from database */
   _source?: 'live' | 'archived';
   /** Date the article was fetched/cached - used for green/purple dot rotation */
   _fetchedAt?: string;

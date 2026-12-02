@@ -52,10 +52,11 @@ interface SupportMessage {
 const ADMIN_EMAIL = 's6113994@gmail.com';
 
 export default function AdminVault() {
-  const { user } = useAuth();
+  const { user, session, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [syncingNews, setSyncingNews] = useState(false);
   const [requests, setRequests] = useState<PaymentRequest[]>([]);
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
   const [selectedRequest, setSelectedRequest] = useState<PaymentRequest | null>(null);
@@ -68,6 +69,7 @@ export default function AdminVault() {
   const [unreadMessages, setUnreadMessages] = useState(0);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       navigate('/auth');
       return;
@@ -81,7 +83,7 @@ export default function AdminVault() {
     }
 
     checkAdminStatus();
-  }, [user, navigate]);
+  }, [user, authLoading, navigate]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -387,6 +389,39 @@ export default function AdminVault() {
             </div>
 
             <div className="flex items-center gap-4">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={syncingNews}
+                onClick={async () => {
+                  setSyncingNews(true);
+                  try {
+                    const token = session?.access_token;
+                    const res = await fetch('/api/cron/daily-news-sync', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                      },
+                      body: JSON.stringify({ targetTotal: 400 }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data?.ok) {
+                      toast.error(data?.error || 'Daily news sync failed');
+                    } else {
+                      toast.success(`Synced ${data.upsertedCount} verified items (Verified: ${data.verified?.byCategory?.verified || 0}, AI: ${data.verified?.byCategory?.ai || 0}, Debunked: ${data.verified?.byCategory?.debunked || 0})`);
+                    }
+                  } catch {
+                    toast.error('Failed to trigger news sync');
+                  } finally {
+                    setSyncingNews(false);
+                  }
+                }}
+                className="gap-2"
+              >
+                <RefreshCw className={`h-4 w-4 ${syncingNews ? 'animate-spin' : ''}`} />
+                {syncingNews ? 'Syncing News...' : 'Sync News Now'}
+              </Button>
               {pendingCount > 0 && (
                 <motion.div
                   initial={{ scale: 0 }}

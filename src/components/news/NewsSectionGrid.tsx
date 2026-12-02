@@ -13,6 +13,7 @@ import { NewsVideoPlayer } from './NewsVideoPlayer';
 import { NewsMediaCard } from './NewsMediaCard';
 import type { MediaNewsArticle, MediaType } from '@/types/news-media';
 import type { FeedTab } from './FeedSwitcherBar';
+import { FEED_PAGE_SIZE, isStrictAiArticle } from '@/lib/newsFeedClient';
 
 const iconMap: Record<string, React.ReactNode> = {
   LayoutGrid: <LayoutGrid className="h-4 w-4" />,
@@ -41,17 +42,26 @@ const SECTIONS: SectionConfig[] = [
 
 
 
+export type NewsTopTab = 'real' | 'debunked' | 'ai';
+
 interface NewsSectionGridProps {
   realNews: MediaNewsArticle[];
   debunkedNews: MediaNewsArticle[];
+  aiNews?: MediaNewsArticle[];
+  activeView?: NewsTopTab;
+  onActiveViewChange?: (view: NewsTopTab) => void;
+  activeMediaTab?: string;
+  onActiveMediaTabChange?: (tab: string) => void;
+  initialFeedLoaded?: boolean;
   onSave?: (article: MediaNewsArticle) => void;
   onVerify?: (article: MediaNewsArticle) => void;
   savedIds?: Set<string>;
   verifyingId?: string | null;
-  onLoadMoreVideos?: (type: 'long' | 'short') => void;
-  onLoadMoreNews?: () => void;
+  onLoadMoreVideos?: (type: 'long' | 'short', view?: NewsTopTab) => void;
+  onLoadMoreNews?: (view?: NewsTopTab, mediaType?: MediaType | 'all') => void;
   hasMoreVideos?: { long: boolean; short: boolean };
   hasMoreNews?: boolean;
+  hasMoreAi?: boolean;
   loadingMoreNews?: boolean;
   loadingMoreLong?: boolean;
   loadingMoreShort?: boolean;
@@ -190,7 +200,9 @@ function AllSectionContent({
             onOpen={onOpen}
           />
           <div ref={shortSentinelRef} className="flex justify-center py-3">
-            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            {(hasMoreVideos?.short || loadingMoreShort) && (
+              <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            )}
           </div>
         </div>
       )}
@@ -200,7 +212,7 @@ function AllSectionContent({
           <h3 className="font-heading font-semibold text-lg mb-3 flex items-center gap-2">
             <Film className="h-5 w-5 text-primary" /> Long Videos
             {longVideos.length > MAX_LONG_IN_ALL && (
-              <span className="text-xs text-muted-foreground ml-2">(Showing {MAX_LONG_IN_ALL} — tap Long Video tab for full feed)</span>
+              <span className="text-xs text-muted-foreground ml-2">(Showing {MAX_LONG_IN_ALL} — tap Video tab for full feed)</span>
             )}
           </h3>
           <NewsVideoPlayer
@@ -209,6 +221,7 @@ function AllSectionContent({
             onSwitchFeed={onSwitchFeed}
             onOpen={onOpen}
           />
+          <div ref={longSentinelRef} />
         </div>
       )}
 
@@ -231,7 +244,9 @@ function AllSectionContent({
             ))}
           </div>
           <div ref={newsSentinelRef} className="flex justify-center py-3">
-            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            {(hasMoreNews || loadingMoreNews) && (
+              <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            )}
           </div>
         </div>
       )}
@@ -296,12 +311,14 @@ function SectionContent({
   useEffect(() => {
     if (!sentinelRef.current || !onLoadMore) return;
     const observer = new IntersectionObserver(
-      (entries) => { if (entries[0].isIntersecting && !loadingMore) onLoadMore(); },
-      { threshold: 0.1 }
+      (entries) => {
+        if (entries[0].isIntersecting && !loadingMore && hasMore !== false) onLoadMore();
+      },
+      { threshold: 0.1, rootMargin: '250px 0px' }
     );
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
-  }, [onLoadMore, hasMore, loadingMore]);
+  }, [onLoadMore, hasMore, loadingMore, articles.length]);
 
   // Split into Container A (live <24h) and Container B (archive >24h)
   const liveArticles = articles.filter(isLiveContent);
@@ -323,7 +340,7 @@ function SectionContent({
           </div>
         )}
         <div ref={sentinelRef} className="flex justify-center py-4">
-          <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          {(hasMore || loadingMore) && <Loader2 className="h-5 w-5 animate-spin text-primary" />}
         </div>
       </div>
     );
@@ -345,7 +362,7 @@ function SectionContent({
           </div>
         )}
         <div ref={sentinelRef} className="flex justify-center py-4">
-          <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          {(hasMore || loadingMore) && <Loader2 className="h-5 w-5 animate-spin text-primary" />}
         </div>
       </div>
     );
@@ -391,7 +408,7 @@ function SectionContent({
         </div>
       )}
       <div ref={sentinelRef} className="flex justify-center py-6">
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        {(hasMore || loadingMore) && <Loader2 className="h-6 w-6 animate-spin text-primary" />}
       </div>
     </div>
   );
@@ -421,18 +438,67 @@ function ContentSkeletonLoader() {
 }
 
 export function NewsSectionGrid({
-  realNews, debunkedNews, onSave, onVerify, savedIds, verifyingId,
-  onLoadMoreVideos, onLoadMoreNews, hasMoreVideos, hasMoreNews,
-  loadingMoreNews, loadingMoreLong, loadingMoreShort,
-  categories, selectedCategory, onCategoryChange, searchQuery, onSearchChange,
+  realNews,
+  debunkedNews,
+  aiNews = [],
+  activeView: controlledView,
+  onActiveViewChange,
+  activeMediaTab: controlledTab,
+  onActiveMediaTabChange,
+  initialFeedLoaded = false,
+  onSave,
+  onVerify,
+  savedIds,
+  verifyingId,
+  onLoadMoreVideos,
+  onLoadMoreNews,
+  hasMoreVideos,
+  hasMoreNews,
+  hasMoreAi,
+  loadingMoreNews,
+  loadingMoreLong,
+  loadingMoreShort,
+  categories,
+  selectedCategory,
+  onCategoryChange,
+  searchQuery,
+  onSearchChange,
 }: NewsSectionGridProps) {
-  const [activeView, setActiveView] = useState<'real' | 'debunked'>('real');
-  const [activeTab, setActiveTab] = useState('long_video');
+  const [internalView, setInternalView] = useState<NewsTopTab>('real');
+  const [internalTab, setInternalTab] = useState('long_video');
+  const activeView = controlledView ?? internalView;
+  const activeTab = controlledTab ?? internalTab;
+
+  const setActiveView = useCallback(
+    (v: NewsTopTab) => {
+      if (onActiveViewChange) onActiveViewChange(v);
+      else setInternalView(v);
+    },
+    [onActiveViewChange]
+  );
+
+  const setActiveTab = useCallback(
+    (t: string) => {
+      if (onActiveMediaTabChange) onActiveMediaTabChange(t);
+      else setInternalTab(t);
+    },
+    [onActiveMediaTabChange]
+  );
+
+  // Incremental 30 -> 60 -> 90... visible window per (view, tab) to keep DOM fast
+  const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
+  const limitKey = `${activeView}:${activeTab}`;
+  const currentVisibleLimit = visibleLimits[limitKey] || FEED_PAGE_SIZE;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [chromeHidden, setChromeHidden] = useState(false);
   const tabsRef = useRef<HTMLDivElement>(null);
+
+  // Reset visible window back to 30 when search query changes
+  useEffect(() => {
+    setVisibleLimits({});
+  }, [searchQuery, selectedCategory]);
 
   // Scroll direction: down hides Rows 1 & 2 (Row 3 stays pinned), up restores them.
   useEffect(() => {
@@ -461,7 +527,14 @@ export function NewsSectionGrid({
   const getArticlesByType = (articles: MediaNewsArticle[], type: MediaType) =>
     articles.filter((a) => a.mediaType === type);
 
-  const currentArticles = activeView === 'real' ? realNews : debunkedNews;
+  // Strict AI-Only guardrail: ONLY verified AI-generated / AI-focused items may enter `AI` tab
+  const strictAiArticles = aiNews.filter(isStrictAiArticle);
+  const currentArticles =
+    activeView === 'real'
+      ? realNews
+      : activeView === 'debunked'
+        ? debunkedNews
+        : strictAiArticles;
 
   // Row 1 [+] button in the page header opens the create modal.
   useEffect(() => {
@@ -480,24 +553,60 @@ export function NewsSectionGrid({
     };
     setActiveTab(tabMap[tab] || 'long_video');
     tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, []);
+  }, [setActiveTab]);
 
+  const advanceWindowAndLoadMore = useCallback(
+    (mediaTarget: 'long' | 'short' | 'news' | 'all') => {
+      setVisibleLimits((prev) => ({
+        ...prev,
+        [limitKey]: (prev[limitKey] || FEED_PAGE_SIZE) + FEED_PAGE_SIZE,
+      }));
+      if (mediaTarget === 'long') {
+        onLoadMoreVideos?.('long', activeView);
+      } else if (mediaTarget === 'short') {
+        onLoadMoreVideos?.('short', activeView);
+      } else if (mediaTarget === 'news') {
+        const mt = activeTab === 'image' || activeTab === 'text' ? (activeTab as MediaType) : 'all';
+        onLoadMoreNews?.(activeView, mt);
+      } else {
+        onLoadMoreNews?.(activeView, 'all');
+      }
+    },
+    [limitKey, activeView, activeTab, onLoadMoreVideos, onLoadMoreNews]
+  );
+
+  const renderEmptyState = () => (
+    <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
+      {activeView === 'ai'
+        ? 'No AI-generated or AI-focused items matched in this view yet.'
+        : activeView === 'debunked'
+          ? 'No debunked items matched in this view yet.'
+          : 'No verified items matched in this view yet.'}
+    </div>
+  );
 
   const renderContent = () => {
     if (activeTab === 'all') {
-      return currentArticles.length === 0 ? (
-        <ContentSkeletonLoader />
-      ) : (
+      if (currentArticles.length === 0) {
+        return initialFeedLoaded ? renderEmptyState() : <ContentSkeletonLoader />;
+      }
+      const visibleAll = currentArticles.slice(0, currentVisibleLimit);
+      const hasBufferedMore = currentArticles.length > currentVisibleLimit;
+      const remoteHasMore = activeView === 'ai' ? Boolean(hasMoreAi) : Boolean(hasMoreNews || hasMoreVideos?.long || hasMoreVideos?.short);
+      return (
         <AllSectionContent
-          articles={currentArticles}
+          articles={visibleAll}
           onSave={onSave}
           onVerify={onVerify}
           savedIds={savedIds}
           verifyingId={verifyingId}
-          onLoadMoreVideos={onLoadMoreVideos}
-          onLoadMoreNews={onLoadMoreNews}
-          hasMoreVideos={hasMoreVideos}
-          hasMoreNews={hasMoreNews}
+          onLoadMoreVideos={(type) => advanceWindowAndLoadMore(type)}
+          onLoadMoreNews={() => advanceWindowAndLoadMore('all')}
+          hasMoreVideos={{
+            long: hasBufferedMore || Boolean(hasMoreVideos?.long),
+            short: hasBufferedMore || Boolean(hasMoreVideos?.short),
+          }}
+          hasMoreNews={hasBufferedMore || remoteHasMore}
           loadingMoreNews={loadingMoreNews}
           loadingMoreLong={loadingMoreLong}
           loadingMoreShort={loadingMoreShort}
@@ -512,12 +621,23 @@ export function NewsSectionGrid({
     const filtered = getArticlesByType(currentArticles, section.mediaType as MediaType);
 
     if (filtered.length === 0) {
-      return <ContentSkeletonLoader />;
+      return initialFeedLoaded ? renderEmptyState() : <ContentSkeletonLoader />;
     }
+
+    const visibleFiltered = filtered.slice(0, currentVisibleLimit);
+    const hasBufferedMore = filtered.length > currentVisibleLimit;
+    const remoteHasMore =
+      activeView === 'ai'
+        ? Boolean(hasMoreAi)
+        : section.mediaType === 'long_video'
+          ? Boolean(hasMoreVideos?.long)
+          : section.mediaType === 'short_video'
+            ? Boolean(hasMoreVideos?.short)
+            : Boolean(hasMoreNews);
 
     return (
       <SectionContent
-        articles={filtered}
+        articles={visibleFiltered}
         mediaType={section.mediaType as MediaType}
         onSave={onSave}
         onVerify={onVerify}
@@ -525,18 +645,12 @@ export function NewsSectionGrid({
         verifyingId={verifyingId}
         onLoadMore={
           section.mediaType === 'long_video'
-            ? () => onLoadMoreVideos?.('long')
+            ? () => advanceWindowAndLoadMore('long')
             : section.mediaType === 'short_video'
-            ? () => onLoadMoreVideos?.('short')
-            : onLoadMoreNews
+            ? () => advanceWindowAndLoadMore('short')
+            : () => advanceWindowAndLoadMore('news')
         }
-        hasMore={
-          section.mediaType === 'long_video'
-            ? hasMoreVideos?.long
-            : section.mediaType === 'short_video'
-            ? hasMoreVideos?.short
-            : hasMoreNews
-        }
+        hasMore={hasBufferedMore || remoteHasMore}
         loadingMore={
           section.mediaType === 'long_video'
             ? loadingMoreLong
@@ -557,7 +671,7 @@ export function NewsSectionGrid({
         className={`flex flex-row flex-nowrap items-center justify-between gap-1.5 overflow-hidden origin-top transition-transform duration-300 ${chromeHidden ? '-translate-y-full h-0 opacity-0 pointer-events-none' : 'translate-y-0 h-11 opacity-100'}`}
       >
         <div className="inline-flex p-0.5 rounded-full bg-white/[0.06] shrink-0">
-          {(['real', 'debunked'] as const).map((v) => (
+          {(['real', 'debunked', 'ai'] as const).map((v) => (
             <button
               key={v}
               onClick={() => setActiveView(v)}
@@ -565,7 +679,7 @@ export function NewsSectionGrid({
                 activeView === v ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              {v === 'real' ? 'Verified' : 'Debunked'}
+              {v === 'real' ? 'Verified' : v === 'debunked' ? 'Debunked' : 'AI'}
             </button>
           ))}
         </div>
@@ -625,9 +739,9 @@ export function NewsSectionGrid({
             mode={activeView}
             onClose={() => setOpenId(null)}
             onLoadMore={(type) => {
-              if (type === 'long_video') onLoadMoreVideos?.('long');
-              else if (type === 'short_video') onLoadMoreVideos?.('short');
-              else onLoadMoreNews?.();
+              if (type === 'long_video') advanceWindowAndLoadMore('long');
+              else if (type === 'short_video') advanceWindowAndLoadMore('short');
+              else advanceWindowAndLoadMore('news');
             }}
             loadingMore={loadingMoreNews || loadingMoreLong || loadingMoreShort}
           />

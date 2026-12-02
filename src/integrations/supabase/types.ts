@@ -409,6 +409,75 @@ export type Database = {
         }
         Relationships: []
       }
+      news_items: {
+        Row: {
+          author: string | null
+          category: string
+          confidence_score: number
+          content: string | null
+          created_at: string
+          description: string | null
+          evidence_summary: string | null
+          id: string
+          image_url: string | null
+          ingestion_base: string | null
+          media_type: string
+          published_at: string
+          source_name: string
+          source_url: string
+          title: string
+          topic: string | null
+          updated_at: string
+          verification_metadata: Json
+          video_id: string | null
+          video_url: string | null
+        }
+        Insert: {
+          author?: string | null
+          category: string
+          confidence_score?: number
+          content?: string | null
+          created_at?: string
+          description?: string | null
+          evidence_summary?: string | null
+          id?: string
+          image_url?: string | null
+          ingestion_base?: string | null
+          media_type: string
+          published_at?: string
+          source_name?: string
+          source_url: string
+          title: string
+          topic?: string | null
+          updated_at?: string
+          verification_metadata?: Json
+          video_id?: string | null
+          video_url?: string | null
+        }
+        Update: {
+          author?: string | null
+          category?: string
+          confidence_score?: number
+          content?: string | null
+          created_at?: string
+          description?: string | null
+          evidence_summary?: string | null
+          id?: string
+          image_url?: string | null
+          ingestion_base?: string | null
+          media_type?: string
+          published_at?: string
+          source_name?: string
+          source_url?: string
+          title?: string
+          topic?: string | null
+          updated_at?: string
+          verification_metadata?: Json
+          video_id?: string | null
+          video_url?: string | null
+        }
+        Relationships: []
+      }
       notifications: {
         Row: {
           body: string

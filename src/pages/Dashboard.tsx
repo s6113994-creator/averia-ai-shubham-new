@@ -24,7 +24,7 @@ interface ProfileData {
 }
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const scope = useScope();
 
@@ -32,7 +32,12 @@ export default function Dashboard() {
   const [peerProfile, setPeerProfile] = useState<ProfileData | null>(null);
   const [mirrorPeer, setMirrorPeer] = useState(false);
 
-  useEffect(() => { if (!user) { navigate('/auth'); return; } fetchProfile(); /* eslint-disable-next-line */ }, [user]);
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user) { navigate('/auth'); return; }
+    fetchProfile();
+    /* eslint-disable-next-line */
+  }, [user, authLoading]);
 
   useEffect(() => {
     if (!scope.isJoint || !scope.peerId) { setPeerProfile(null); return; }

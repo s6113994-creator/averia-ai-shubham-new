@@ -8,9 +8,17 @@ import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { NewsCategory } from '@/types';
-import { NewsSectionGrid } from '@/components/news/NewsSectionGrid';
-import { classifyMediaType, type MediaNewsArticle } from '@/types/news-media';
-import { dualSyncHeadlinesToYouTube, fetchTrendingVideos, deduplicateArticles, registerSeen, areAllKeysExhausted, getHistoricalFeed, getHistoricalNewsFeed } from '@/lib/youtube-client';
+import { NewsSectionGrid, type NewsTopTab } from '@/components/news/NewsSectionGrid';
+import { classifyMediaType, type MediaNewsArticle, type MediaType, type NewsFeedCategory } from '@/types/news-media';
+import { dualSyncHeadlinesToYouTube, fetchTrendingVideos, registerSeen, areAllKeysExhausted, getHistoricalFeed, getHistoricalNewsFeed } from '@/lib/youtube-client';
+import {
+  FEED_PAGE_SIZE,
+  createFeedSeed,
+  fetchNewsItemsPage,
+  isStrictAiArticle,
+  searchNewsItemsSupabaseFirst,
+  seededShuffle,
+} from '@/lib/newsFeedClient';
 
 const categories: { value: NewsCategory | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -69,18 +77,30 @@ export default function News() {
   const { user } = useAuth();
   const [realNews, setRealNews] = useState<MediaNewsArticle[]>(() => loadFromLocalStorage() || []);
   const [debunkedNews, setDebunkedNews] = useState<MediaNewsArticle[]>([]);
+  const [aiNews, setAiNews] = useState<MediaNewsArticle[]>([]);
+  const [activeView, setActiveView] = useState<NewsTopTab>('real');
+  const [activeMediaTab, setActiveMediaTab] = useState<string>('long_video');
+  const [feedSeed, setFeedSeed] = useState<number>(() => createFeedSeed());
+  const [initialFeedLoaded, setInitialFeedLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [liveSearching, setLiveSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [selectedCategory, setSelectedCategory] = useState<NewsCategory | 'all'>('all');
   const [savedNews, setSavedNews] = useState<Set<string>>(new Set());
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [loadingMoreNews, setLoadingMoreNews] = useState(false);
   const [loadingMoreLong, setLoadingMoreLong] = useState(false);
   const [loadingMoreShort, setLoadingMoreShort] = useState(false);
 
-  // Pagination state
+  // Supabase news_items offsets & hasMore per (category:mediaType)
+  const supabaseOffsetsRef = useRef<Record<string, number>>({});
+  const [supabaseHasMore, setSupabaseHasMore] = useState<Record<string, boolean>>({});
+  const [usingSupabaseNewsItems, setUsingSupabaseNewsItems] = useState(false);
+
+  // Legacy Pagination state (fallback if news_items is empty before initial cron sync)
   const [newsPage, setNewsPage] = useState(1);
   const [hasMoreNews, setHasMoreNews] = useState(true);
   const [ytPageTokens, setYtPageTokens] = useState<{ long: string | null; short: string | null }>({ long: null, short: null });
@@ -193,31 +213,212 @@ export default function News() {
     }
   }, [selectedCategory]);
 
-  const fetchNews = useCallback(async () => {
+  const mapViewToCategory = (view: NewsTopTab): NewsFeedCategory =>
+    view === 'debunked' ? 'debunked' : view === 'ai' ? 'ai' : 'verified';
+
+  const applySupabasePage = useCallback(
+    (category: NewsFeedCategory, articles: MediaNewsArticle[], replace: boolean) => {
+      if (category === 'verified') {
+        setRealNews((prev) => (replace ? articles : strictMergeDedup(prev, articles)));
+      } else if (category === 'debunked') {
+        setDebunkedNews((prev) => (replace ? articles : strictMergeDedup(prev, articles)));
+      } else {
+        const strictAi = articles.filter(isStrictAiArticle);
+        setAiNews((prev) => (replace ? strictAi : strictMergeDedup(prev, strictAi)));
+      }
+    },
+    []
+  );
+
+  const loadSupabaseSectionPage = useCallback(
+    async (view: NewsTopTab, mediaType: MediaType | 'all', resetOffset = false, activeSeed = feedSeed) => {
+      const category = mapViewToCategory(view);
+      const key = `${category}:${mediaType}`;
+      const offset = resetOffset ? 0 : (supabaseOffsetsRef.current[key] || 0);
+      const page = await fetchNewsItemsPage({
+        category,
+        mediaType,
+        offset,
+        limit: FEED_PAGE_SIZE,
+        topic: selectedCategory === 'all' ? undefined : selectedCategory,
+        seed: activeSeed,
+      });
+
+      if (page.articles.length > 0) {
+        supabaseOffsetsRef.current[key] = offset + page.totalFetched;
+        setSupabaseHasMore((prev) => ({ ...prev, [key]: page.hasMore }));
+        applySupabasePage(category, page.articles, resetOffset && offset === 0);
+        setUsingSupabaseNewsItems(true);
+      } else if (resetOffset) {
+        setSupabaseHasMore((prev) => ({ ...prev, [key]: false }));
+      }
+      return page;
+    },
+    [feedSeed, selectedCategory, applySupabasePage]
+  );
+
+  const runLiveSearch = useCallback(async (queryText: string) => {
+    const q = queryText.trim();
+    if (!q) return;
+    setLiveSearching(true);
+    try {
+      const [newsRes, ytLongRes, ytShortRes] = await Promise.allSettled([
+        supabase.functions.invoke('fetch-news', {
+          body: {
+            category: selectedCategory === 'all' ? 'general' : selectedCategory,
+            pageSize: 30,
+            page: 1,
+            query: q,
+            bypassCache: true,
+          },
+        }),
+        fetchTrendingVideos('long', 15, null, `${q} news technology`),
+        fetchTrendingVideos('short', 15, null, `${q} shorts`),
+      ]);
+
+      const liveItems: MediaNewsArticle[] = [];
+      const nowISO = new Date().toISOString();
+      const newsData = newsRes.status === 'fulfilled' ? newsRes.value.data : null;
+      if (newsData?.success && Array.isArray(newsData.articles)) {
+        for (const a of newsData.articles) {
+          liveItems.push({
+            ...a,
+            mediaType: a.mediaType || classifyMediaType(a),
+            isDebunked: false,
+            _source: 'live',
+            _fetchedAt: nowISO,
+          });
+        }
+      }
+      if (ytLongRes.status === 'fulfilled') liveItems.push(...ytLongRes.value.articles);
+      if (ytShortRes.status === 'fulfilled') liveItems.push(...ytShortRes.value.articles);
+
+      const liveAi = liveItems.filter(isStrictAiArticle);
+      const liveVerified = liveItems.filter((a) => !isStrictAiArticle(a));
+      if (liveVerified.length > 0) {
+        setRealNews((prev) => strictMergeDedup(liveVerified, prev));
+      }
+      if (liveAi.length > 0) {
+        setAiNews((prev) => strictMergeDedup(liveAi, prev));
+      }
+      toast.success(`Live search loaded ${liveItems.length} fresh items`);
+    } catch {
+      toast.error('Live search failed. Showing archived Supabase results.');
+    } finally {
+      setLiveSearching(false);
+    }
+  }, [selectedCategory]);
+
+  const fetchNews = useCallback(async (forceNewSeed = false) => {
+    const activeSeed = forceNewSeed ? createFeedSeed() : feedSeed;
+    if (forceNewSeed) setFeedSeed(activeSeed);
+
     setLoading(true);
     setNewsPage(1);
     setHasMoreNews(true);
     setYtPageTokens({ long: null, short: null });
     setHasMoreVideos({ long: true, short: true });
+    supabaseOffsetsRef.current = {};
 
     try {
-      const searchText = searchQuery.trim();
+      const searchText = debouncedSearchQuery.trim();
 
-      // Database-first search path
+      // Supabase-First Search across `news_items` (quota-free), with `api_cache` fallback
       if (searchText) {
-        const cachedSearch = await searchApiCacheFirst(searchText);
-        if (cachedSearch.length > 0) {
-          setRealNews(cachedSearch);
-          setHasMoreVideos({
-            long: cachedSearch.some(a => a.mediaType === 'long_video'),
-            short: cachedSearch.some(a => a.mediaType === 'short_video'),
-          });
-          setHasMoreNews(cachedSearch.some(a => !['long_video', 'short_video'].includes(a.mediaType)));
-          setLoading(false);
-          return;
-        }
+        const dbMatches = await searchNewsItemsSupabaseFirst({
+          query: searchText,
+          topic: selectedCategory === 'all' ? undefined : selectedCategory,
+          limit: 90,
+        });
+
+        const fallbackCacheMatches = dbMatches.length === 0 ? await searchApiCacheFirst(searchText) : [];
+        const combinedMatches = dbMatches.length > 0 ? dbMatches : fallbackCacheMatches;
+
+        const verifiedMatches = seededShuffle(
+          combinedMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'),
+          activeSeed
+        );
+        const debunkedMatches = seededShuffle(
+          combinedMatches.filter((a) => a.isDebunked || a.newsCategory === 'debunked'),
+          activeSeed
+        );
+        const aiMatches = seededShuffle(
+          combinedMatches.filter((a) => (a.newsCategory === 'ai' || !a.isDebunked) && isStrictAiArticle(a)),
+          activeSeed
+        );
+
+        setRealNews(verifiedMatches);
+        setDebunkedNews(debunkedMatches);
+        setAiNews(aiMatches);
+        setInitialFeedLoaded(true);
+        setLoading(false);
+        return;
       }
 
+      // 1. Instant Supabase `news_items` permanent storage load across all buckets (30 items/bucket)
+      const [
+        verifiedLong,
+        verifiedShort,
+        verifiedImage,
+        verifiedText,
+        debunkedAll,
+        aiAll,
+      ] = await Promise.all([
+        fetchNewsItemsPage({ category: 'verified', mediaType: 'long_video', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed }),
+        fetchNewsItemsPage({ category: 'verified', mediaType: 'short_video', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 7 }),
+        fetchNewsItemsPage({ category: 'verified', mediaType: 'image', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 13 }),
+        fetchNewsItemsPage({ category: 'verified', mediaType: 'text', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 19 }),
+        fetchNewsItemsPage({ category: 'debunked', mediaType: 'all', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 23 }),
+        fetchNewsItemsPage({ category: 'ai', mediaType: 'all', offset: 0, limit: FEED_PAGE_SIZE, seed: activeSeed + 29 }),
+      ]);
+
+      supabaseOffsetsRef.current = {
+        'verified:long_video': verifiedLong.totalFetched,
+        'verified:short_video': verifiedShort.totalFetched,
+        'verified:image': verifiedImage.totalFetched,
+        'verified:text': verifiedText.totalFetched,
+        'debunked:all': debunkedAll.totalFetched,
+        'ai:all': aiAll.totalFetched,
+      };
+      setSupabaseHasMore({
+        'verified:long_video': verifiedLong.hasMore,
+        'verified:short_video': verifiedShort.hasMore,
+        'verified:image': verifiedImage.hasMore,
+        'verified:text': verifiedText.hasMore,
+        'debunked:all': debunkedAll.hasMore,
+        'ai:all': aiAll.hasMore,
+      });
+
+      const supaVerified = seededShuffle(
+        [...verifiedLong.articles, ...verifiedShort.articles, ...verifiedImage.articles, ...verifiedText.articles],
+        activeSeed
+      );
+      supabaseOffsetsRef.current['verified:all'] = supaVerified.length;
+      setSupabaseHasMore((prev) => ({
+        ...prev,
+        'verified:all': verifiedLong.hasMore || verifiedShort.hasMore || verifiedImage.hasMore || verifiedText.hasMore,
+      }));
+      const supaAi = aiAll.articles.filter(isStrictAiArticle);
+
+      if (supaAi.length > 0) {
+        setAiNews(supaAi);
+      }
+      if (debunkedAll.articles.length > 0) {
+        setDebunkedNews(debunkedAll.articles);
+      }
+
+      if (supaVerified.length > 0) {
+        setUsingSupabaseNewsItems(true);
+        setRealNews(supaVerified);
+        saveToLocalStorage(supaVerified);
+        setHasMoreVideos({ long: verifiedLong.hasMore, short: verifiedShort.hasMore });
+        setHasMoreNews(verifiedImage.hasMore || verifiedText.hasMore);
+        setInitialFeedLoaded(true);
+        setLoading(false);
+        return;
+      }
+
+      // 2. Fallback when `news_items` has not yet been seeded by daily sync:
       // PARALLEL: Fetch from API AND Supabase archive simultaneously
       const [newsResult, archiveLongRes, archiveShortRes, archiveNewsRes] = await Promise.allSettled([
         supabase.functions.invoke('fetch-news', {
@@ -380,14 +581,31 @@ export default function News() {
         }
       } catch { /* silent */ }
     } finally {
+      setInitialFeedLoaded(true);
       setLoading(false);
     }
-  }, [selectedCategory, searchQuery, searchApiCacheFirst, archiveNewsToCache, buildNewsCacheKey]);
+  }, [feedSeed, selectedCategory, debouncedSearchQuery, searchApiCacheFirst, archiveNewsToCache, buildNewsCacheKey]);
 
-  // Load more news articles (infinite scroll for text/image/audio/url)
-  const handleLoadMoreNews = useCallback(async () => {
+  // Load more news articles (infinite scroll for text/image/all or AI/Debunked from Supabase news_items)
+  const handleLoadMoreNews = useCallback(async (viewOverride?: NewsTopTab, mediaTypeOverride?: MediaType | 'all') => {
     if (loadingMoreNews) return;
     setLoadingMoreNews(true);
+    const targetView = viewOverride ?? activeView;
+    const targetMedia = mediaTypeOverride ?? (activeMediaTab === 'all' ? 'all' : (activeMediaTab as MediaType));
+
+    if (usingSupabaseNewsItems || targetView === 'ai') {
+      try {
+        const cat = mapViewToCategory(targetView);
+        const key = `${cat}:${targetMedia}`;
+        if (supabaseHasMore[key] !== false) {
+          await loadSupabaseSectionPage(targetView, targetMedia, false);
+        }
+      } finally {
+        setLoadingMoreNews(false);
+      }
+      return;
+    }
+
     const nextPage = newsPage + 1;
 
     try {
@@ -463,7 +681,20 @@ export default function News() {
     } finally {
       setLoadingMoreNews(false);
     }
-  }, [loadingMoreNews, newsPage, selectedCategory, searchQuery, archiveNewsToCache, buildNewsCacheKey, archiveOffset.news]);
+  }, [
+    loadingMoreNews,
+    activeView,
+    activeMediaTab,
+    usingSupabaseNewsItems,
+    supabaseHasMore,
+    loadSupabaseSectionPage,
+    newsPage,
+    selectedCategory,
+    searchQuery,
+    archiveNewsToCache,
+    buildNewsCacheKey,
+    archiveOffset.news,
+  ]);
 
   // Varying queries for reel quality - prioritize high-action video content
   const longVideoQueries = [
@@ -493,11 +724,33 @@ export default function News() {
   const [longQueryIndex, setLongQueryIndex] = useState(0);
   const [shortQueryIndex, setShortQueryIndex] = useState(0);
 
-  // Load more YouTube videos (client-side) - independent per type
-  // PARALLEL: Always loads from both API and archive simultaneously
-  const handleLoadMoreVideos = useCallback(async (type: 'long' | 'short') => {
+  // Load more YouTube videos (Supabase news_items first, legacy fallback if unseeded)
+  const handleLoadMoreVideos = useCallback(async (type: 'long' | 'short', viewOverride?: NewsTopTab) => {
     const isLoading = type === 'long' ? loadingMoreLong : loadingMoreShort;
     if (isLoading) return;
+
+    const targetView = viewOverride ?? activeView;
+    const mediaType: MediaType = type === 'long' ? 'long_video' : 'short_video';
+
+    if (type === 'long') setLoadingMoreLong(true);
+    else setLoadingMoreShort(true);
+
+    if (usingSupabaseNewsItems || targetView === 'ai') {
+      try {
+        const cat = mapViewToCategory(targetView);
+        const key = `${cat}:${mediaType}`;
+        if (supabaseHasMore[key] !== false) {
+          const page = await loadSupabaseSectionPage(targetView, mediaType, false);
+          if (targetView === 'real') {
+            setHasMoreVideos((prev) => ({ ...prev, [type]: page.hasMore }));
+          }
+        }
+      } finally {
+        if (type === 'long') setLoadingMoreLong(false);
+        else setLoadingMoreShort(false);
+      }
+      return;
+    }
 
     const activeToken = type === 'long' ? ytPageTokens.long : ytPageTokens.short;
     const searchText = searchQuery.trim();
@@ -506,9 +759,6 @@ export default function News() {
         ? `${searchText} India latest news report`
         : `${searchText} India shorts breaking`
       : undefined;
-
-    if (type === 'long') setLoadingMoreLong(true);
-    else setLoadingMoreShort(true);
 
     try {
       // PARALLEL: Fetch from API and archive at the same time
@@ -587,6 +837,10 @@ export default function News() {
   }, [
     loadingMoreLong,
     loadingMoreShort,
+    activeView,
+    usingSupabaseNewsItems,
+    supabaseHasMore,
+    loadSupabaseSectionPage,
     ytPageTokens.long,
     ytPageTokens.short,
     longQueryIndex,
@@ -614,6 +868,7 @@ export default function News() {
         author: 'Averia AI',
         content: item.claim,
         category: item.category || undefined,
+        newsCategory: 'debunked',
         mediaType: classifyMediaType({
           title: item.title,
           description: item.ai_reasoning,
@@ -625,45 +880,36 @@ export default function News() {
         verdict: 'debunked' as const,
       }));
 
-      const { data: freshData } = await supabase.functions.invoke('fetch-news', {
-        body: { fetchDebunked: true },
-      });
-
-      let freshMapped: MediaNewsArticle[] = [];
-      if (freshData?.debunkedArticles?.length > 0) {
-        freshMapped = freshData.debunkedArticles.map((article: any) => ({
-          ...article,
-          mediaType: classifyMediaType(article),
-          isDebunked: true,
-          verdict: 'misleading' as const,
-        }));
+      if (dbMapped.length > 0) {
+        setDebunkedNews((prev) => strictMergeDedup(prev, dbMapped));
       }
-
-      const allDebunked = [...freshMapped, ...dbMapped];
-      const seen = new Set<string>();
-      const deduped = allDebunked.filter(a => {
-        if (seen.has(a.title)) return false;
-        seen.add(a.title);
-        return true;
-      });
-
-      setDebunkedNews(deduped);
-      console.log(`[Debunked] Loaded ${deduped.length} items`);
+      console.log(`[Debunked] Synced ${dbMapped.length} repository items`);
     } catch (error) {
       console.error('Error fetching debunked news:', error);
     }
   }, []);
 
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   useEffect(() => { fetchNews(); }, [fetchNews]);
   useEffect(() => { fetchDebunked(); }, [fetchDebunked]);
 
+  // Ensure every (verified | debunked | ai) x (all | long_video | short_video | image | text) combo loads 30 items from Supabase on switch
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (searchQuery !== '') fetchNews();
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [searchQuery, fetchNews]);
+    if (debouncedSearchQuery.trim()) return;
+    const cat = mapViewToCategory(activeView);
+    const media = activeMediaTab === 'all' ? 'all' : (activeMediaTab as MediaType);
+    const key = `${cat}:${media}`;
+    if (supabaseOffsetsRef.current[key] === undefined) {
+      loadSupabaseSectionPage(activeView, media, false).catch(() => {});
+    }
+  }, [activeView, activeMediaTab, debouncedSearchQuery, loadSupabaseSectionPage]);
 
   const handleVerifyArticle = async (article: MediaNewsArticle) => {
     setVerifyingId(article.id);
@@ -748,7 +994,7 @@ export default function News() {
             <Button variant="ghost" size="icon" onClick={() => setSearchOpen(true)} className="h-11 w-11 shrink-0" aria-label="Open Channi search">
               <Search className="h-5 w-5" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => fetchNews()} disabled={loading} className="h-11 w-11 shrink-0" aria-label="Refresh news">
+            <Button variant="ghost" size="icon" onClick={() => fetchNews(true)} disabled={loading} className="h-11 w-11 shrink-0" aria-label="Refresh news">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </Button>
           </div>
@@ -757,14 +1003,32 @@ export default function News() {
         <NewsSectionGrid
             realNews={realNews}
             debunkedNews={debunkedNews}
+            aiNews={aiNews}
+            activeView={activeView}
+            onActiveViewChange={setActiveView}
+            activeMediaTab={activeMediaTab}
+            onActiveMediaTabChange={setActiveMediaTab}
+            initialFeedLoaded={initialFeedLoaded}
             onSave={handleSaveNews}
             onVerify={handleVerifyArticle}
             savedIds={savedNews}
             verifyingId={verifyingId}
             onLoadMoreVideos={handleLoadMoreVideos}
             onLoadMoreNews={handleLoadMoreNews}
-            hasMoreVideos={hasMoreVideos}
-            hasMoreNews={hasMoreNews}
+            hasMoreVideos={
+              usingSupabaseNewsItems
+                ? {
+                    long: supabaseHasMore[`${mapViewToCategory(activeView)}:long_video`] ?? true,
+                    short: supabaseHasMore[`${mapViewToCategory(activeView)}:short_video`] ?? true,
+                  }
+                : hasMoreVideos
+            }
+            hasMoreNews={
+              usingSupabaseNewsItems
+                ? (supabaseHasMore[`${mapViewToCategory(activeView)}:${activeMediaTab === 'all' ? 'all' : activeMediaTab}`] ?? true)
+                : hasMoreNews
+            }
+            hasMoreAi={supabaseHasMore[`ai:${activeMediaTab === 'all' ? 'all' : activeMediaTab}`] ?? true}
             loadingMoreNews={loadingMoreNews}
             loadingMoreLong={loadingMoreLong}
             loadingMoreShort={loadingMoreShort}
@@ -786,7 +1050,7 @@ export default function News() {
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     onKeyDown={(event) => event.key === 'Enter' && setSearchOpen(false)}
-                    placeholder="Search news, topics, or sources"
+                    placeholder="Search Supabase archive first (news, AI, topics, sources)"
                     className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
                   />
                   {searchQuery && (
@@ -799,6 +1063,23 @@ export default function News() {
                   <X className="h-5 w-5" />
                 </Button>
               </div>
+              {searchQuery.trim().length > 0 && (
+                <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/60 px-4 py-2.5 text-xs text-muted-foreground">
+                  <span>Searching Supabase permanent archive first (quota-free).</span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={liveSearching}
+                    onClick={() => {
+                      runLiveSearch(searchQuery);
+                      setSearchOpen(false);
+                    }}
+                    className="rounded-full shrink-0"
+                  >
+                    {liveSearching ? 'Searching Live...' : 'Run Live Search'}
+                  </Button>
+                </div>
+              )}
               <div className="mt-6 flex flex-wrap gap-2">
                 {categories.map((category) => (
                   <Button

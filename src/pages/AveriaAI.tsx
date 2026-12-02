@@ -2705,7 +2705,7 @@ const GenesisTelemetryFeed = GenesisSwarmConsole as any;
 import { useScope } from '@/lib/scope';
 
 export default function AveriaAI() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const scope = useScope();
@@ -2974,9 +2974,10 @@ export default function AveriaAI() {
   }, [mirrorPeer, scope.workspaceId, scope.peerId]);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) { navigate('/auth'); return; }
     loadConversations();
-  }, [user]);
+  }, [user, authLoading]);
 
   useEffect(() => {
     if (!initialQueryHandled.current && user) {
