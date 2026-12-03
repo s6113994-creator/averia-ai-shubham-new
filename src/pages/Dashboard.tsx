@@ -83,11 +83,11 @@ export default function Dashboard() {
   return (
     <Layout>
       <NeuralIdentitySetup />
-      <div className="container mx-auto px-4 pt-0 pb-6 sm:pb-8">
-        <div className="max-w-5xl mx-auto">
+      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-6 sm:pb-8">
+        <div className="w-full">
           {/* ===== Unified command-row header ===== */}
           <div className="mb-6">
-            <div className="flex flex-row items-center justify-between gap-3 mb-3 h-14 pl-14 pr-14 md:pl-0">
+            <div className="flex flex-row items-center justify-between gap-3 mb-3 h-14 pl-12 md:pl-0">
               <h1 className="font-heading text-lg md:text-xl font-semibold leading-none whitespace-nowrap">
                 {title.split(' ').map((w, i, arr) =>
                   i === arr.length - 1 ? <span key={i} className="gradient-text">{w}</span> : <span key={i}>{w} </span>

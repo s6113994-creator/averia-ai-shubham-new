@@ -631,7 +631,7 @@ export default function Chat() {
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-background pt-0">
-      <div className="flex-1 min-h-0 flex">
+      <div className="container mx-auto px-3 sm:px-4 flex-1 min-h-0 flex">
         {/* ============ CHAT LIST ============ */}
         <aside className={`w-full md:w-[310px] xl:w-[340px] shrink-0 border-r border-white/[0.06] flex flex-col min-h-0 ${active ? 'hidden md:flex' : 'flex'}`}>
           <div className="w-full px-3 pt-0 pb-2.5 border-b border-white/[0.06] space-y-2.5 bg-background/95 backdrop-blur-xl">

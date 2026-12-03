@@ -65,9 +65,9 @@ export default function DashboardSettings() {
 
   return (
     <Layout>
-      <div className="container mx-auto px-4 pt-0 pb-5 sm:pb-8">
-        <div className="max-w-5xl mx-auto">
-          <div className="flex flex-row items-center gap-3 mb-5 h-14 pl-14 pr-14 md:pl-0">
+      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-5 sm:pb-8">
+        <div className="w-full">
+          <div className="flex flex-row items-center gap-3 mb-5 h-14 pl-12 md:pl-0">
             <Button variant="ghost" size="icon" onClick={() => navigate('/dashboard')} className="rounded-full">
               <ArrowLeft className="h-4 w-4" />
             </Button>

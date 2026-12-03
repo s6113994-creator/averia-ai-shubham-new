@@ -294,8 +294,8 @@ function ReelsFeed({
               />
             )}
 
-            {/* floating right action bar */}
-            <div className="absolute right-3 bottom-32 z-20 flex flex-col gap-3">
+            {/* floating right action bar — clear of mobile bottom Up Next + chat dock */}
+            <div className="absolute right-3 bottom-40 md:bottom-28 z-20 flex flex-col gap-3">
               <button
                 type="button"
                 data-compact-pill
@@ -342,8 +342,8 @@ function ReelsFeed({
               </button>
             </div>
 
-            {/* bottom gradient overlay */}
-            <div className="absolute inset-x-0 bottom-0 z-10 pt-16 pb-24 px-4 bg-gradient-to-t from-black/85 to-transparent pointer-events-none">
+            {/* bottom gradient overlay — sits cleanly above bottom Up Next & chat dock */}
+            <div className="absolute inset-x-0 bottom-0 z-10 pt-16 pb-36 md:pb-24 px-4 bg-gradient-to-t from-black/85 to-transparent pointer-events-none">
               <div className="flex items-center gap-2 mb-1.5">
                 <VerificationBadge score={displayTrustScore(reel)} debunked={debunked} />
                 <TrustScoreBadge score={displayTrustScore(reel)} />
@@ -383,10 +383,12 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
   /* --- immersive chrome lockdown & auto-collapse global sidebar --- */
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
+    window.dispatchEvent(new CustomEvent('averia:media-viewer-state', { detail: { open: true } }));
     document.body.classList.add('averia-immersive');
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
+      window.dispatchEvent(new CustomEvent('averia:media-viewer-state', { detail: { open: false } }));
       document.body.classList.remove('averia-immersive');
       document.body.style.overflow = prev;
     };
@@ -630,21 +632,23 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
           {stage ? (
             <div className="absolute inset-0">{stage}</div>
           ) : (
-            <div className="h-full overflow-y-auto" style={{ paddingBottom: drawerOpen ? '46vh' : '72px' }}>
+            <div
+              className="h-full overflow-y-auto"
+              style={{ paddingBottom: drawerOpen ? 'calc(48dvh + 104px)' : '152px' }}
+            >
               {body}
             </div>
           )}
 
-          {/* Bottom Up-Next drawer — starts collapsed in minimal peek bar on open */}
+          {/* Bottom Up-Next drawer — sits cleanly above bottom-center Averia AI dock without overlap */}
           <motion.div
-            initial={{ y: 'calc(100% - 48px)' }}
-            animate={{ y: drawerOpen ? 0 : 'calc(100% - 48px)' }}
+            initial={{ height: 48 }}
+            animate={{ height: drawerOpen ? '48dvh' : 48 }}
             transition={{ type: 'spring', stiffness: 320, damping: 34 }}
             drag="y"
             dragConstraints={{ top: 0, bottom: 0 }}
-            onDragEnd={(_, info) => { if (info.offset.y > 50) setDrawerOpen(false); if (info.offset.y < -50) setDrawerOpen(true); }}
-            className="absolute inset-x-0 bottom-0 z-[125] rounded-t-2xl border-t border-white/[0.08] bg-background/90 backdrop-blur-2xl shadow-2xl flex flex-col"
-            style={{ height: '58vh' }}
+            onDragEnd={(_, info) => { if (info.offset.y > 40) setDrawerOpen(false); if (info.offset.y < -40) setDrawerOpen(true); }}
+            className="absolute inset-x-2.5 bottom-[88px] z-[125] rounded-2xl border border-white/[0.1] bg-background/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
           >
             <button
               type="button"
@@ -658,23 +662,27 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
                 {drawerOpen ? 'Swipe down to minimize' : `Up Next (${upNext.length}) · Swipe up`}
               </span>
             </button>
-            <div className="px-4 pb-2 shrink-0">{subsectionPills}</div>
-            <div
-              ref={drawerScrollRef}
-              onScroll={handleDrawerScroll}
-              className="flex-1 min-h-0 px-4 pb-6 pt-2 flex gap-3 overflow-x-auto scrollbar-hide items-start"
-            >
-              {upNext.map(a => (
-                <div key={a.id} className="w-72 shrink-0">
-                  <NewsMediaCard article={a} onOpen={() => openArticle(a.id)} />
+            {drawerOpen && (
+              <>
+                <div className="px-4 pb-2 shrink-0">{subsectionPills}</div>
+                <div
+                  ref={drawerScrollRef}
+                  onScroll={handleDrawerScroll}
+                  className="flex-1 min-h-0 px-4 pb-4 pt-1 flex gap-3 overflow-x-auto scrollbar-hide items-start"
+                >
+                  {upNext.map(a => (
+                    <div key={a.id} className="w-72 shrink-0">
+                      <NewsMediaCard article={a} onOpen={() => openArticle(a.id)} />
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-center w-16 h-32 shrink-0">
+                    {(loadingMore || upNext.length > 0) && (
+                      <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                    )}
+                  </div>
                 </div>
-              ))}
-              <div className="flex items-center justify-center w-16 h-32 shrink-0">
-                {(loadingMore || upNext.length > 0) && (
-                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                )}
-              </div>
-            </div>
+              </>
+            )}
           </motion.div>
         </div>
 
@@ -698,7 +706,7 @@ export function NewsMediaContainer({ articles, initialId, mode, onClose, onLoadM
 
       <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 overflow-hidden">
-          {stage ? stage : <div className="h-full overflow-y-auto">{body}</div>}
+          {stage ? stage : <div className="h-full overflow-y-auto pb-28">{body}</div>}
         </div>
 
         <aside className="hidden lg:flex flex-col shrink-0 border-l border-white/[0.06] bg-white/[0.02] min-h-0 w-[330px] xl:w-[360px]">

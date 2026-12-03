@@ -413,7 +413,7 @@ export default function Trade() {
 
   return (
     <Layout>
-      <main className="mx-auto min-h-[calc(100dvh-64px)] w-full max-w-7xl px-3 sm:px-6 lg:px-10 pb-12 pt-0">
+      <main className="container mx-auto min-h-[calc(100dvh-64px)] px-3 sm:px-4 pb-12 pt-0">
         {/* Top Marketplace Workspace Header */}
         <header className="sticky top-0 z-30 mb-5 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] bg-background/95 py-2.5 pl-12 md:pl-0 backdrop-blur-xl">
           <div className="flex items-center gap-2">

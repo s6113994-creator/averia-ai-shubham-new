@@ -37,7 +37,7 @@ export default function Pricing() {
 
   return (
     <Layout>
-      <div className="container mx-auto px-3 sm:px-6 py-4 sm:py-10">
+      <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-8">
         {user && (
           <div className="flex items-center gap-3 mb-4 h-12 pl-12 md:pl-0">
             <Button variant="ghost" size="icon" data-compact-pill onClick={() => navigate(-1)} className="h-9 w-9 rounded-full">
@@ -67,7 +67,7 @@ export default function Pricing() {
         </div>
 
         {/* Pricing Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 max-w-7xl mx-auto">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 w-full">
           {SUBSCRIPTION_PLANS.map((plan, i) => {
             const isPopular = plan.id === 'pro';
             const ctaLabel =
@@ -144,7 +144,7 @@ export default function Pricing() {
           initial={{ opacity: 0, y: 16 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
-          className="mt-16 max-w-4xl mx-auto"
+          className="mt-16 w-full"
         >
           <h2 className="font-heading text-2xl font-bold text-center mb-8">
             Why <span className="gradient-text">Upgrade</span> to Pro?
@@ -184,7 +184,7 @@ export default function Pricing() {
           initial={{ opacity: 0, y: 16 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
-          className="mt-14 max-w-3xl mx-auto pb-8"
+          className="mt-14 w-full pb-8"
         >
           <h2 className="font-heading text-2xl font-bold text-center mb-6">
             Frequently Asked Questions

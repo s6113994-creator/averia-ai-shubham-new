@@ -99,10 +99,20 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   const [isStreaming, setIsStreaming] = useState(false);
   const [messages, setMessages] = useState<DockMessage[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
+  const [mediaViewerOpen, setMediaViewerOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onViewerState = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      setMediaViewerOpen(Boolean(detail?.open));
+    };
+    window.addEventListener('averia:media-viewer-state', onViewerState);
+    return () => window.removeEventListener('averia:media-viewer-state', onViewerState);
+  }, []);
 
   // Highlight drop zone smoothly whenever a user starts dragging any News card anywhere on /news
   useEffect(() => {
@@ -475,7 +485,11 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   const hasPayload = Boolean(input.trim() || effectiveContextNews || attachments.length > 0);
 
   return (
-    <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[135] w-[calc(100%-1.25rem)] max-w-2xl pointer-events-none">
+    <div
+      className={`fixed bottom-[max(0.625rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[135] w-[calc(100%-1.25rem)] max-w-2xl pointer-events-none transition-[left] duration-200 ${
+        mediaViewerOpen ? 'lg:left-[calc(50%-165px)] xl:left-[calc(50%-180px)]' : ''
+      }`}
+    >
       {/* Mid-Screen Centered Response Popup (Closed by default) */}
       <AnimatePresence>
         {popupOpen && (
@@ -626,17 +640,17 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
           </div>
         )}
 
-        {/* Composer Input Row */}
-        <div className="flex items-end gap-1.5 px-3 py-2">
+        {/* Composer Input Row — Comfortable Gemini-grade height */}
+        <div className="flex items-end gap-2 px-4 py-3 min-h-[68px]">
           <button
             type="button"
             data-compact-pill
             onClick={() => fileInputRef.current?.click()}
-            className="h-9 w-9 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
+            className="h-10 w-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
             title="Attach image, video, audio, or document"
             aria-label="Attach files"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-[18px] w-[18px]" />
           </button>
           <input
             ref={fileInputRef}
@@ -663,7 +677,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
             }}
             rows={1}
             placeholder="Ask Averia AI, drop a news card, or attach media..."
-            className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2 px-1 text-[14px] leading-snug max-h-28 overflow-y-auto thin-scroll placeholder:text-muted-foreground"
+            className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2.5 px-1.5 text-[15px] leading-relaxed min-h-[44px] max-h-32 overflow-y-auto thin-scroll placeholder:text-muted-foreground"
           />
 
           {/* Intelligence Model Selector Pill */}
@@ -672,7 +686,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
               type="button"
               data-compact-pill
               onClick={() => setShowModelMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-[11.5px] font-medium text-foreground transition"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-foreground transition"
               aria-label="Select Averia model"
             >
               <span className={`h-2 w-2 rounded-full ${activeModelMeta.dot}`} />
@@ -688,7 +702,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
                     initial={{ opacity: 0, y: 6, scale: 0.96 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                    className="absolute bottom-11 right-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] p-1.5 shadow-2xl"
+                    className="absolute bottom-12 right-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] p-1.5 shadow-2xl"
                   >
                     {MODEL_OPTIONS.map((opt) => (
                       <button
@@ -722,7 +736,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
               type="button"
               data-compact-pill
               onClick={() => setPopupOpen(true)}
-              className="h-8 px-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-foreground shrink-0 transition"
+              className="h-9 px-3 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-xs font-medium text-foreground shrink-0 transition"
               title="Show last response"
             >
               Reply
@@ -735,7 +749,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
             data-active={hasPayload && !isStreaming ? 'true' : undefined}
             disabled={!hasPayload || isStreaming}
             onClick={handleSend}
-            className={`h-9 w-9 rounded-full flex items-center justify-center shrink-0 transition active:scale-95 ${
+            className={`h-10 w-10 rounded-full flex items-center justify-center shrink-0 transition active:scale-95 ${
               hasPayload && !isStreaming
                 ? '!bg-white !text-black shadow-sm hover:opacity-95'
                 : 'bg-white/[0.06] text-muted-foreground opacity-60'

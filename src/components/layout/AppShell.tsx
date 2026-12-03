@@ -5,7 +5,7 @@ import type { User } from '@supabase/supabase-js';
 import {
   Plus, Search, Image as ImageIcon, TrendingUp, MessageSquare, Globe,
   MoreVertical, Copy, Sparkles, LogOut, Crown, PanelLeftClose, PanelLeft, FolderOpen,
-  ShieldCheck, LayoutDashboard, Settings,
+  Settings,
 } from 'lucide-react';
 import { AveriaLogo } from '@/components/AveriaLogo';
 import { UserAvatar } from '@/components/UserAvatar';
@@ -168,254 +168,399 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   const isPricingActive = location.pathname === '/pricing';
   const isSettingsActive = location.pathname === '/dashboard/settings';
   const isImagesActive = location.pathname === '/averia-ai' && location.search.includes('Generate');
-  const isDashboardActive = location.pathname === '/dashboard';
   const isNewsActive = location.pathname === '/news' || location.pathname === '/debunked';
   const isTradeActive = location.pathname.startsWith('/trade');
   const isChatActive = location.pathname === '/chat';
-  const isVerifyActive = location.pathname === '/scanner';
   const isProjectsActive = location.pathname === '/projects';
 
   const navClass = (active: boolean) =>
     active
       ? '!bg-white !text-black font-semibold shadow-sm'
-      : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white';
+      : 'bg-white/[0.04] text-zinc-400 hover:bg-white/[0.1] hover:text-white';
 
-  const sidebarWidth = open ? (isMobile ? '80vw' : 260) : 0;
+  const sidebarWidth = open ? (isMobile ? '82vw' : 264) : (isMobile ? 0 : 64);
+  const showCollapsedRail = !isMobile && !open;
+
+  const AccountDropdown = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          data-compact-pill
+          className={`flex items-center hover:bg-white/[0.07] rounded-full transition ${
+            showCollapsedRail ? 'h-9 w-9 justify-center p-0' : 'gap-2.5 flex-1 min-w-0 px-2 py-1.5'
+          }`}
+          title={displayName}
+        >
+          <UserAvatar url={avatarUrl} name={displayName} size="sm" />
+          {!showCollapsedRail && (
+            <div className="flex-1 min-w-0 text-left">
+              <div className="text-[13px] font-medium truncate">{displayName}</div>
+            </div>
+          )}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top" className="w-52 z-[120]" sideOffset={8} collisionPadding={12}>
+        <DropdownMenuItem onClick={() => goto('/dashboard')}>Dashboard</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => goto('/dashboard/settings')}>Settings</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => goto('/pricing')}>
+          <Crown className="h-4 w-4 mr-2" /> Upgrade
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="text-destructive" onClick={async () => { await signOut(); navigate('/'); }}>
+          <LogOut className="h-4 w-4 mr-2" /> Sign Out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   const Sidebar = (
     <motion.aside
       data-app-sidebar
       initial={false}
       animate={{ width: sidebarWidth }}
-      transition={{ duration: 0.22, ease: [0.4, 0, 0.2, 1] }}
-      className={`shrink-0 bg-sidebar flex flex-col overflow-x-hidden overflow-y-hidden [&_*]:box-border ${
-        isMobile ? 'fixed top-0 bottom-0 left-0 z-[60] shadow-2xl' : 'relative z-30'
+      transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
+      className={`h-[100dvh] shrink-0 bg-sidebar border-r border-white/[0.06] flex flex-col overflow-hidden [&_*]:box-border ${
+        isMobile ? 'fixed top-0 bottom-0 left-0 z-[60] max-w-[300px] shadow-2xl' : 'relative z-30'
       }`}
-      style={{ width: sidebarWidth as any, maxWidth: sidebarWidth as any }}
+      style={{ width: sidebarWidth as any, maxWidth: isMobile ? 300 : (sidebarWidth as any) }}
     >
-      {/* ================= ZONE A — Fixed Top ================= */}
-      <div className="shrink-0 sticky top-0 z-20 bg-sidebar">
-        {/* Brand row */}
-        <div className="h-14 px-4 flex items-center justify-between gap-2">
-          <Link to="/averia-ai" className="flex items-center gap-2 min-w-0" onClick={() => isMobile && setOpen(false)}>
-            <div className="w-7 h-7 flex items-center justify-center shrink-0"><AveriaLogo size="sm" /></div>
-            <span className="font-heading font-semibold text-[15px] tracking-wide truncate" style={{ color: '#FFFFFF' }}>
-              Averia AI
-            </span>
-          </Link>
-          <button
-            onClick={() => goto('/pricing')}
-            data-preserve-global-button
-            data-active={isPricingActive ? 'true' : undefined}
-            aria-current={isPricingActive ? 'page' : undefined}
-            className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-md transition-all ${
-              isPricingActive
-                ? '!bg-white !text-black border-white'
-                : 'border-border bg-background text-foreground hover:bg-secondary'
-            }`}
-          >
-            Upgrade
-          </button>
-          <button
-            onClick={() => setOpen(false)}
-            className="bg-transparent border-0 shadow-none p-1.5 text-[#EDEDED] hover:text-white cursor-pointer h-7 w-7 rounded-md flex items-center justify-center transition-colors shrink-0"
-            aria-label="Collapse sidebar"
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
-        </div>
+      {showCollapsedRail ? (
+        /* ================= COLLAPSED DESKTOP / LAPTOP ICON RAIL ================= */
+        <div className="h-full w-full flex flex-col items-center justify-between py-2.5 px-1.5">
+          <div className="flex flex-col items-center gap-1.5 w-full">
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => setOpen(true)}
+              className="h-10 w-10 rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-foreground transition"
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+            >
+              <PanelLeft className="h-[18px] w-[18px]" />
+            </button>
 
-        <div className="p-2.5 space-y-1.5">
-          <button
-            onClick={newChat}
-            className="w-full flex items-center gap-3 px-4 py-3 rounded-full bg-white/[0.07] text-[15px] font-medium hover:bg-white/[0.12] transition truncate"
-          >
-            <Plus className="h-[18px] w-[18px] shrink-0" /> <span className="truncate">New chat</span>
-          </button>
+            <button
+              type="button"
+              data-compact-pill
+              onClick={newChat}
+              className="h-10 w-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] flex items-center justify-center text-foreground transition"
+              aria-label="New chat"
+              title="New chat"
+            >
+              <Plus className="h-[18px] w-[18px]" />
+            </button>
 
-          <div className="relative">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-[17px] w-[17px] text-muted-foreground pointer-events-none" />
-            <input
-              value={chatSearch}
-              onChange={(e) => setChatSearch(e.target.value)}
-              placeholder="Search chats"
-              className="w-full h-12 pl-11 pr-3 rounded-full bg-white/[0.04] border-0 text-[15px] outline-none focus:bg-white/[0.08] placeholder:text-muted-foreground/80"
-            />
+            <button
+              type="button"
+              data-compact-pill
+              onClick={startImage}
+              data-active={isImagesActive ? 'true' : undefined}
+              aria-current={isImagesActive ? 'page' : undefined}
+              className={`h-10 w-10 rounded-full flex items-center justify-center transition ${navClass(isImagesActive)}`}
+              aria-label="Images"
+              title="Images"
+            >
+              <ImageIcon className="h-[18px] w-[18px]" />
+            </button>
+
+            <div className="w-7 h-px bg-white/[0.08] my-0.5" />
+
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/news')}
+              data-active={isNewsActive ? 'true' : undefined}
+              aria-current={isNewsActive ? 'page' : undefined}
+              className={`h-10 w-10 rounded-full flex items-center justify-center transition ${navClass(isNewsActive)}`}
+              aria-label="News"
+              title="News"
+            >
+              <Globe className="h-[18px] w-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/trade')}
+              data-active={isTradeActive ? 'true' : undefined}
+              aria-current={isTradeActive ? 'page' : undefined}
+              className={`h-10 w-10 rounded-full flex items-center justify-center transition ${navClass(isTradeActive)}`}
+              aria-label="Trade"
+              title="Trade"
+            >
+              <TrendingUp className="h-[18px] w-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/chat')}
+              data-active={isChatActive ? 'true' : undefined}
+              aria-current={isChatActive ? 'page' : undefined}
+              className={`h-10 w-10 rounded-full flex items-center justify-center transition ${navClass(isChatActive)}`}
+              aria-label="User Chat"
+              title="User Chat"
+            >
+              <MessageSquare className="h-[18px] w-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/projects')}
+              data-active={isProjectsActive ? 'true' : undefined}
+              aria-current={isProjectsActive ? 'page' : undefined}
+              className={`h-10 w-10 rounded-full flex items-center justify-center transition ${navClass(isProjectsActive)}`}
+              aria-label="All Projects"
+              title="All Projects"
+            >
+              <FolderOpen className="h-[18px] w-[18px]" />
+            </button>
           </div>
 
-          <button
-            onClick={startImage}
-            data-active={isImagesActive ? 'true' : undefined}
-            aria-current={isImagesActive ? 'page' : undefined}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-[15px] transition truncate ${navClass(isImagesActive)}`}
-          >
-            <ImageIcon className="h-[18px] w-[18px] shrink-0" /> <span className="truncate">Images</span>
-          </button>
-          <button
-            onClick={() => goto('/dashboard')}
-            data-active={isDashboardActive ? 'true' : undefined}
-            aria-current={isDashboardActive ? 'page' : undefined}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-[15px] transition truncate ${navClass(isDashboardActive)}`}
-          >
-            <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> <span className="truncate">Dashboard</span>
-          </button>
+          <div className="flex flex-col items-center gap-1.5 pt-2 border-t border-white/[0.06] w-full shrink-0">
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/pricing')}
+              data-active={isPricingActive ? 'true' : undefined}
+              aria-current={isPricingActive ? 'page' : undefined}
+              className={`h-9 w-9 rounded-full flex items-center justify-center transition ${navClass(isPricingActive)}`}
+              aria-label="Upgrade"
+              title="Upgrade"
+            >
+              <Crown className="h-4 w-4" />
+            </button>
+            <NotificationCenter />
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/dashboard/settings')}
+              data-active={isSettingsActive ? 'true' : undefined}
+              aria-current={isSettingsActive ? 'page' : undefined}
+              className={`h-9 w-9 rounded-full flex items-center justify-center transition ${navClass(isSettingsActive)}`}
+              aria-label="Settings"
+              title="Settings"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            {AccountDropdown}
+          </div>
         </div>
-      </div>
-
-      {/* ================= Unified lower navigation and history scroll ================= */}
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2.5 py-2">
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            onClick={() => goto('/news')}
-            data-active={isNewsActive ? 'true' : undefined}
-            aria-current={isNewsActive ? 'page' : undefined}
-            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isNewsActive)}`}
-          >
-            <Globe className="h-[18px] w-[18px] shrink-0" /><span className="truncate">News</span>
-          </button>
-          <button
-            onClick={() => goto('/trade')}
-            data-active={isTradeActive ? 'true' : undefined}
-            aria-current={isTradeActive ? 'page' : undefined}
-            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isTradeActive)}`}
-          >
-            <TrendingUp className="h-[18px] w-[18px] shrink-0" /><span className="truncate">Trade</span>
-          </button>
-          <button
-            onClick={() => goto('/chat')}
-            data-active={isChatActive ? 'true' : undefined}
-            aria-current={isChatActive ? 'page' : undefined}
-            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isChatActive)}`}
-          >
-            <MessageSquare className="h-[18px] w-[18px] shrink-0" /><span className="truncate">User chats</span>
-          </button>
-          <button
-            onClick={() => goto('/scanner')}
-            data-active={isVerifyActive ? 'true' : undefined}
-            aria-current={isVerifyActive ? 'page' : undefined}
-            className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-3 text-sm transition ${navClass(isVerifyActive)}`}
-          >
-            <ShieldCheck className="h-[18px] w-[18px] shrink-0" /><span className="truncate">Verify</span>
-          </button>
-        </div>
-        <button
-          onClick={() => goto('/projects')}
-          data-active={isProjectsActive ? 'true' : undefined}
-          aria-current={isProjectsActive ? 'page' : undefined}
-          className={`mt-1.5 flex w-full items-center gap-3 rounded-full px-4 py-3 text-[15px] transition ${navClass(isProjectsActive)}`}
-        >
-          <FolderOpen className="h-[18px] w-[18px] shrink-0" /><span>All Projects</span>
-        </button>
-
-        <section className="mt-2 border-b border-white/5 pb-2">
-          <div className="sticky top-0 z-10 bg-sidebar/95 px-3 pt-3 pb-1.5 text-xs tracking-wide text-muted-foreground backdrop-blur">Recent Projects</div>
-          <div className="space-y-1">
-          {projects.length === 0 && <div className="px-4 py-2.5 text-[14px] text-muted-foreground/80">No projects yet</div>}
-          {projects.map(p => {
-            const published = !!(p.metadata && (p.metadata as any).published);
-            return (
+      ) : (
+        /* ================= EXPANDED SIDEBAR ================= */
+        <>
+          {/* ZONE A — Fixed Top */}
+          <div className="shrink-0 bg-sidebar border-b border-white/[0.05]">
+            <div className="h-13 px-3.5 py-2 flex items-center justify-between gap-2">
+              <Link to="/averia-ai" className="flex items-center gap-2 min-w-0" onClick={() => isMobile && setOpen(false)}>
+                <div className="w-7 h-7 flex items-center justify-center shrink-0"><AveriaLogo size="sm" /></div>
+                <span className="font-heading font-semibold text-[14.5px] tracking-wide truncate" style={{ color: '#FFFFFF' }}>
+                  Averia AI
+                </span>
+              </Link>
               <button
-                key={p.id}
-                onClick={() => { navigate(`/averia-ai?project=${p.id}&resume=1`); if (isMobile) setOpen(false); }}
-                className="w-full flex items-center gap-2 px-4 py-3 rounded-full text-[15px] text-foreground/90 hover:bg-white/[0.07] transition min-w-0"
-              >
-                <span className="truncate flex-1 text-left min-w-0">{p.title || 'Untitled Project'}</span>
-                {published && <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
-              </button>
-            );
-          })}
-          </div>
-        </section>
-
-        <div className="sticky top-0 z-10 bg-sidebar/95 px-5 pt-4 pb-1.5 text-[12px] tracking-wide text-muted-foreground backdrop-blur">Recent Chats</div>
-        <div className="px-2.5 pb-4 space-y-1">
-          {filteredConvs.length === 0 && <div className="px-4 py-2.5 text-[14px] text-muted-foreground/80">No conversations yet</div>}
-          {filteredConvs.map(c => {
-            const isActive = activeConvId === c.id;
-            return (
-              <div
-                key={c.id}
-                className={`group relative flex items-center rounded-full transition min-w-0 ${
-                  isActive ? 'bg-white/10' : 'hover:bg-white/[0.07]'
+                onClick={() => goto('/pricing')}
+                data-preserve-global-button
+                data-compact-pill
+                data-active={isPricingActive ? 'true' : undefined}
+                aria-current={isPricingActive ? 'page' : undefined}
+                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition-all ${
+                  isPricingActive
+                    ? '!bg-white !text-black border-white'
+                    : 'border-white/15 bg-white/[0.06] text-foreground hover:bg-white/[0.14]'
                 }`}
               >
-                <button
-                  onClick={() => selectConv(c.id)}
-                  className={`flex-1 min-w-0 px-4 py-3 text-left text-[15px] truncate ${
-                    isActive ? 'text-foreground font-medium' : 'text-foreground/90'
-                  }`}
-                  title={c.title}
-                >
-                  {c.title || 'New chat'}
-                </button>
-
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition shrink-0"
-                      aria-label="Chat options"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <MoreVertical className="h-3.5 w-3.5" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-40">
-                    <DropdownMenuItem onClick={() => copyThread(c)}>
-                      <Copy className="h-4 w-4 mr-2" /> Copy
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => highlight(c)}>
-                      <Sparkles className="h-4 w-4 mr-2" /> Highlight
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Account controls stay in the same scroll region as navigation and history. */}
-        <div className="mt-auto px-2.5 pb-3 pt-4 flex items-center gap-1.5 border-t border-white/5">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button className="flex items-center gap-3 flex-1 min-w-0 hover:bg-white/[0.07] rounded-full px-2.5 py-2 transition">
-                <UserAvatar url={avatarUrl} name={displayName} size="sm" />
-                <div className="flex-1 min-w-0 text-left">
-                  <div className="text-[14px] font-medium truncate">{displayName}</div>
-                </div>
+                Upgrade
               </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" side="top" className="w-52 z-[120]" sideOffset={8} collisionPadding={12}>
-              <DropdownMenuItem onClick={() => navigate('/dashboard')}>Dashboard</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate('/dashboard/settings')}>Settings</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate('/pricing')}>
-                <Crown className="h-4 w-4 mr-2" /> Upgrade
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem className="text-destructive" onClick={async () => { await signOut(); navigate('/'); }}>
-                <LogOut className="h-4 w-4 mr-2" /> Sign Out
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <button
-            onClick={() => navigate('/dashboard/settings')}
-            data-active={isSettingsActive ? 'true' : undefined}
-            aria-current={isSettingsActive ? 'page' : undefined}
-            className={`h-10 w-10 shrink-0 rounded-full flex items-center justify-center transition ${
-              isSettingsActive
-                ? '!bg-white !text-black shadow-sm'
-                : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07]'
-            }`}
-            aria-label="Settings"
-          >
-            <Settings className="h-[18px] w-[18px]" />
-          </button>
-          <div className="flex items-center gap-0.5 shrink-0">
-            <AccountSwitcher />
-            <NotificationCenter />
-          </div>
-        </div>
-      </div>
+              <button
+                onClick={() => setOpen(false)}
+                data-compact-pill
+                className="bg-transparent border-0 shadow-none p-1.5 text-[#EDEDED] hover:text-white cursor-pointer h-7 w-7 rounded-md flex items-center justify-center transition-colors shrink-0"
+                aria-label="Collapse sidebar"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </div>
 
+            <div className="px-2.5 pb-2.5 space-y-1">
+              <button
+                type="button"
+                data-compact-pill
+                onClick={newChat}
+                className="w-full h-9 flex items-center gap-2.5 px-3.5 rounded-full bg-white/[0.07] text-[13.5px] font-medium hover:bg-white/[0.13] transition truncate"
+              >
+                <Plus className="h-4 w-4 shrink-0" /> <span className="truncate">New chat</span>
+              </button>
+
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                <input
+                  value={chatSearch}
+                  onChange={(e) => setChatSearch(e.target.value)}
+                  placeholder="Search chats"
+                  className="w-full h-9 pl-9 pr-3 rounded-full bg-white/[0.04] border-0 text-[13px] outline-none focus:bg-white/[0.08] placeholder:text-muted-foreground/80"
+                />
+              </div>
+
+              <button
+                type="button"
+                data-compact-pill
+                onClick={startImage}
+                data-active={isImagesActive ? 'true' : undefined}
+                aria-current={isImagesActive ? 'page' : undefined}
+                className={`w-full h-9 flex items-center gap-2.5 px-3.5 rounded-full text-[13.5px] transition truncate ${navClass(isImagesActive)}`}
+              >
+                <ImageIcon className="h-4 w-4 shrink-0" /> <span className="truncate">Images</span>
+              </button>
+            </div>
+          </div>
+
+          {/* ZONE B — Scrollable Navigation, Projects & Recent Chats */}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2.5 py-2 thin-scroll">
+            <div className="flex flex-col gap-1">
+              <button
+                type="button"
+                data-compact-pill
+                onClick={() => goto('/news')}
+                data-active={isNewsActive ? 'true' : undefined}
+                aria-current={isNewsActive ? 'page' : undefined}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isNewsActive)}`}
+              >
+                <Globe className="h-4 w-4 shrink-0" /><span className="truncate">News</span>
+              </button>
+              <button
+                type="button"
+                data-compact-pill
+                onClick={() => goto('/trade')}
+                data-active={isTradeActive ? 'true' : undefined}
+                aria-current={isTradeActive ? 'page' : undefined}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isTradeActive)}`}
+              >
+                <TrendingUp className="h-4 w-4 shrink-0" /><span className="truncate">Trade</span>
+              </button>
+              <button
+                type="button"
+                data-compact-pill
+                onClick={() => goto('/chat')}
+                data-active={isChatActive ? 'true' : undefined}
+                aria-current={isChatActive ? 'page' : undefined}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isChatActive)}`}
+              >
+                <MessageSquare className="h-4 w-4 shrink-0" /><span className="truncate">User Chat</span>
+              </button>
+              <button
+                type="button"
+                data-compact-pill
+                onClick={() => goto('/projects')}
+                data-active={isProjectsActive ? 'true' : undefined}
+                aria-current={isProjectsActive ? 'page' : undefined}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isProjectsActive)}`}
+              >
+                <FolderOpen className="h-4 w-4 shrink-0" /><span className="truncate">All Projects</span>
+              </button>
+            </div>
+
+            <section className="mt-2.5 border-t border-white/[0.05] pt-2 pb-1.5">
+              <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Recent Projects</div>
+              <div className="space-y-0.5">
+                {projects.length === 0 && <div className="px-3.5 py-1.5 text-[12.5px] text-muted-foreground/80">No projects yet</div>}
+                {projects.map(p => {
+                  const published = !!(p.metadata && (p.metadata as any).published);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      data-compact-pill
+                      onClick={() => { navigate(`/averia-ai?project=${p.id}&resume=1`); if (isMobile) setOpen(false); }}
+                      className="w-full h-8 flex items-center gap-2 px-3.5 rounded-full text-[13px] text-foreground/90 hover:bg-white/[0.07] transition min-w-0"
+                    >
+                      <span className="truncate flex-1 text-left min-w-0">{p.title || 'Untitled Project'}</span>
+                      {published && <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="mt-1.5 border-t border-white/[0.05] pt-2 pb-2">
+              <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Recent Chats</div>
+              <div className="space-y-0.5">
+                {filteredConvs.length === 0 && <div className="px-3.5 py-1.5 text-[12.5px] text-muted-foreground/80">No conversations yet</div>}
+                {filteredConvs.map(c => {
+                  const isActive = activeConvId === c.id;
+                  return (
+                    <div
+                      key={c.id}
+                      className={`group relative flex items-center rounded-full transition min-w-0 ${
+                        isActive ? 'bg-white/10' : 'hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={() => selectConv(c.id)}
+                        className={`flex-1 min-w-0 h-8 px-3.5 text-left text-[13px] truncate ${
+                          isActive ? 'text-foreground font-medium' : 'text-foreground/90'
+                        }`}
+                        title={c.title}
+                      >
+                        {c.title || 'New chat'}
+                      </button>
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            data-compact-pill
+                            className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition shrink-0"
+                            aria-label="Chat options"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <MoreVertical className="h-3.5 w-3.5" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40">
+                          <DropdownMenuItem onClick={() => copyThread(c)}>
+                            <Copy className="h-4 w-4 mr-2" /> Copy
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => highlight(c)}>
+                            <Sparkles className="h-4 w-4 mr-2" /> Highlight
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+
+          {/* ZONE C — Pinned Bottom Footer (never scrolls out of view) */}
+          <div className="shrink-0 bg-sidebar border-t border-white/[0.06] px-2.5 py-2 flex items-center gap-1">
+            {AccountDropdown}
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => goto('/dashboard/settings')}
+              data-active={isSettingsActive ? 'true' : undefined}
+              aria-current={isSettingsActive ? 'page' : undefined}
+              className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition ${
+                isSettingsActive
+                  ? '!bg-white !text-black shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07]'
+              }`}
+              aria-label="Settings"
+            >
+              <Settings className="h-[17px] w-[17px]" />
+            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <AccountSwitcher />
+              <NotificationCenter />
+            </div>
+          </div>
+        </>
+      )}
     </motion.aside>
   );
 
@@ -429,7 +574,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
       )}
       {Sidebar}
 
-      {!open && (
+      {isMobile && !open && (
         <button
           onClick={() => setOpen(true)}
           data-app-chrome
