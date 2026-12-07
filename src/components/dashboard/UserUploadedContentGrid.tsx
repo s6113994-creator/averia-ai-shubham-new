@@ -66,7 +66,8 @@ export function UserUploadedContentGrid({
 
   useEffect(() => {
     const onCreated = (e: Event) => {
-      const created = (e as CustomEvent<MediaNewsArticle>).detail;
+      const detail = (e as CustomEvent<MediaNewsArticle | { article?: MediaNewsArticle }>).detail;
+      const created = detail && 'article' in detail ? detail.article : (detail as MediaNewsArticle | undefined);
       if (created && created.id) {
         setItems((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
       } else {

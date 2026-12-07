@@ -4,6 +4,8 @@ import { assessAiContentSignals } from './aiClassifier.js';
 import { verifyCandidatesWithGenesis10 } from './verificationEngine.js';
 import type { RawNewsCandidate } from './types.js';
 
+const USER_NEWS_STORAGE_BUCKET = 'user_data';
+
 export type UserUploadMediaType = 'long_video' | 'short_video' | 'image' | 'text';
 
 export interface VerifyUserUploadInput {
@@ -16,6 +18,11 @@ export interface VerifyUserUploadInput {
   sourceUrl?: string | null;
   sourceName?: string | null;
   aiHint?: boolean;
+  fileData?: {
+    base64: string;
+    fileName: string;
+    contentType?: string;
+  } | null;
 }
 
 function clampSummaryWords(text: string, title: string, evidenceSummary: string, category: 'non_ai' | 'ai', sourceName: string): string {
@@ -74,9 +81,61 @@ export async function verifyAndPersistUserUpload(input: VerifyUserUploadInput) {
     ? input.mediaType
     : 'text';
   const sourceName = (input.sourceName || 'Averia Creator').trim();
+
+  let resolvedMediaUrl: string | null = (input.mediaUrl || '').trim() || null;
+
+  if (!resolvedMediaUrl && input.fileData?.base64) {
+    if (!authClient) {
+      return { ok: false, status: 500, error: 'Supabase storage client unavailable for server upload' };
+    }
+    const cleanName = (input.fileData.fileName || 'upload.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storagePath = `${input.userId}/user_news/${Date.now()}-${cleanName}`;
+    const bytes = Buffer.from(input.fileData.base64, 'base64');
+    if (bytes.length === 0) {
+      return { ok: false, status: 400, error: 'Uploaded file payload was empty' };
+    }
+
+    let { error: uploadErr } = await authClient.storage
+      .from(USER_NEWS_STORAGE_BUCKET)
+      .upload(storagePath, bytes, {
+        upsert: false,
+        contentType: input.fileData.contentType || 'application/octet-stream',
+        cacheControl: '3600',
+      });
+
+    if (uploadErr && /bucket\s+not\s+found/i.test(uploadErr.message || '') && adminClient) {
+      await adminClient.storage.createBucket(USER_NEWS_STORAGE_BUCKET, { public: true }).catch(() => null);
+      const retry = await adminClient.storage
+        .from(USER_NEWS_STORAGE_BUCKET)
+        .upload(storagePath, bytes, {
+          upsert: false,
+          contentType: input.fileData.contentType || 'application/octet-stream',
+          cacheControl: '3600',
+        });
+      uploadErr = retry.error;
+    }
+
+    if (uploadErr) {
+      return {
+        ok: false,
+        status: 500,
+        error: `Storage upload failed (bucket "${USER_NEWS_STORAGE_BUCKET}"): ${uploadErr.message}`,
+      };
+    }
+
+    const { data: pub } = authClient.storage.from(USER_NEWS_STORAGE_BUCKET).getPublicUrl(storagePath);
+    resolvedMediaUrl = pub?.publicUrl || null;
+    if (!resolvedMediaUrl) {
+      const { data: signed } = await authClient.storage
+        .from(USER_NEWS_STORAGE_BUCKET)
+        .createSignedUrl(storagePath, 60 * 60 * 24 * 365);
+      resolvedMediaUrl = signed?.signedUrl || null;
+    }
+  }
+
   const resolvedSourceUrl =
     (input.sourceUrl || '').trim() ||
-    (input.mediaUrl || '').trim() ||
+    resolvedMediaUrl ||
     `https://averia-ai.vercel.app/news/user/${input.userId}/${Date.now()}`;
 
   const rawBody = (input.bodyText || '').trim();
@@ -85,9 +144,9 @@ export async function verifyAndPersistUserUpload(input: VerifyUserUploadInput) {
     title,
     description: rawBody.slice(0, 500) || title,
     content: rawBody || title,
-    imageUrl: safeMediaType === 'image' ? (input.mediaUrl || null) : null,
+    imageUrl: safeMediaType === 'image' ? resolvedMediaUrl : null,
     videoId: null,
-    videoUrl: safeMediaType === 'long_video' || safeMediaType === 'short_video' ? (input.mediaUrl || null) : null,
+    videoUrl: safeMediaType === 'long_video' || safeMediaType === 'short_video' ? resolvedMediaUrl : null,
     sourceName,
     author: sourceName,
     topic: input.aiHint ? 'ai' : 'general',
@@ -131,7 +190,7 @@ export async function verifyAndPersistUserUpload(input: VerifyUserUploadInput) {
     media_type: safeMediaType,
     title,
     summary,
-    media_url: input.mediaUrl || null,
+    media_url: resolvedMediaUrl,
     source_url: (input.sourceUrl || '').trim() || null,
     source_name: sourceName,
     category: resolvedCategory,

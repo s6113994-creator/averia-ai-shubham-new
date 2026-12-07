@@ -15,6 +15,22 @@ import { mapNewsItemRow } from '@/lib/newsFeedClient';
 import { toast } from 'sonner';
 import type { MediaNewsArticle } from '@/types/news-media';
 
+const USER_NEWS_STORAGE_BUCKET = 'user_data';
+const MAX_SERVER_FALLBACK_BYTES = 3 * 1024 * 1024;
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+}
+
 type UploadKind = 'long_video' | 'short_video' | 'image' | 'text';
 
 const KINDS: Array<{ id: UploadKind; label: string; icon: typeof Film; accept?: string }> = [
@@ -85,6 +101,7 @@ export function CreateNewsModal({ open, onOpenChange, onCreated }: CreateNewsMod
     setStage('uploading');
     try {
       let uploadedMediaUrl: string | null = null;
+      let fallbackFileData: { base64: string; fileName: string; contentType: string } | null = null;
 
       if (file) {
         const maxBytes = kind === 'image' ? 25 * 1024 * 1024 : 250 * 1024 * 1024;
@@ -96,19 +113,50 @@ export function CreateNewsModal({ open, onOpenChange, onCreated }: CreateNewsMod
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
         const path = `${user.id}/user_news/${Date.now()}-${safeName}`;
         const { error: upErr } = await supabase.storage
-          .from('vault-media')
-          .upload(path, file, { upsert: false });
+          .from(USER_NEWS_STORAGE_BUCKET)
+          .upload(path, file, {
+            upsert: false,
+            contentType: file.type || undefined,
+            cacheControl: '3600',
+          });
 
         if (upErr) {
-          toast.error(`Storage upload failed: ${upErr.message}`);
-          setStage('idle');
-          return;
-        }
+          if (file.size <= MAX_SERVER_FALLBACK_BYTES) {
+            const base64 = await fileToBase64(file);
+            fallbackFileData = {
+              base64,
+              fileName: safeName,
+              contentType: file.type || 'application/octet-stream',
+            };
+          } else {
+            toast.error(`Storage upload failed (bucket "${USER_NEWS_STORAGE_BUCKET}"): ${upErr.message}`);
+            setStage('idle');
+            return;
+          }
+        } else {
+          const { data: publicData } = supabase.storage
+            .from(USER_NEWS_STORAGE_BUCKET)
+            .getPublicUrl(path);
+          uploadedMediaUrl = publicData?.publicUrl || null;
 
-        const { data: signed } = await supabase.storage
-          .from('vault-media')
-          .createSignedUrl(path, 60 * 60 * 24 * 365);
-        uploadedMediaUrl = signed?.signedUrl || null;
+          if (!uploadedMediaUrl) {
+            const { data: signed, error: signErr } = await supabase.storage
+              .from(USER_NEWS_STORAGE_BUCKET)
+              .createSignedUrl(path, 60 * 60 * 24 * 365);
+            if (signErr) {
+              toast.error(`Could not resolve media URL in "${USER_NEWS_STORAGE_BUCKET}": ${signErr.message}`);
+              setStage('idle');
+              return;
+            }
+            uploadedMediaUrl = signed?.signedUrl || null;
+          }
+
+          if (!uploadedMediaUrl) {
+            toast.error(`Could not resolve uploaded file URL from "${USER_NEWS_STORAGE_BUCKET}" bucket.`);
+            setStage('idle');
+            return;
+          }
+        }
       }
 
       const { data: { session } } = await supabase.auth.getSession();
@@ -134,6 +182,7 @@ export function CreateNewsModal({ open, onOpenChange, onCreated }: CreateNewsMod
           sourceUrl: sourceUrl.trim() || null,
           sourceName: authorName,
           aiHint: aiGenerated,
+          fileData: fallbackFileData,
         }),
       });
 

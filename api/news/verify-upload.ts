@@ -34,6 +34,14 @@ export default async function handler(req: any, res: any) {
       sourceUrl: body.sourceUrl || null,
       sourceName: body.sourceName || null,
       aiHint: Boolean(body.aiHint),
+      fileData:
+        body.fileData && typeof body.fileData === 'object' && body.fileData.base64
+          ? {
+              base64: String(body.fileData.base64),
+              fileName: String(body.fileData.fileName || 'upload.bin'),
+              contentType: body.fileData.contentType ? String(body.fileData.contentType) : undefined,
+            }
+          : null,
     });
 
     if (!result.ok) {
