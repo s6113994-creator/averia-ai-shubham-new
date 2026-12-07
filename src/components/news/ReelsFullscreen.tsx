@@ -108,7 +108,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
           setCurrentIndex(nextIndex);
         }
 
-        if (nextIndex >= articles.length - 3 && onLoadMore && hasMore) {
+        if (nextIndex >= articles.length - 4 && onLoadMore && hasMore !== false) {
           onLoadMore();
         }
       }, SCROLL_SETTLE_MS);
@@ -234,7 +234,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                   <div className="absolute bottom-6 left-4 right-20 z-30 pointer-events-none">
                     <div className="pointer-events-auto mb-2 flex items-center gap-2">
                       <span className="text-xs font-bold text-white drop-shadow-lg">{article.source.name}</span>
-                      <VerifiedBadge />
+                      <VerifiedBadge isAi={article.newsCategory === 'ai'} />
                       <TrustScoreBadge score={displayTrustScore(article)} />
                     </div>
                     <h3 className="line-clamp-3 text-sm font-bold leading-snug text-white drop-shadow-lg">{article.title}</h3>

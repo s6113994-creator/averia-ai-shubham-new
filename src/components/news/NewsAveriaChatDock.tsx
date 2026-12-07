@@ -124,12 +124,17 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
     return () => window.removeEventListener('averia:news-drag-state', onDragState);
   }, []);
 
-  // Reset dismissed flag when the user interacts with a new active news item
+  const prevActiveIdRef = useRef<string | null>(null);
+
+  // Immediately clear any previously dropped card & reset dismissal whenever user opens/switches to a different news item
   useEffect(() => {
-    if (activeArticleContext?.id && activeArticleContext.id !== dismissedActiveId) {
+    const nextId = activeArticleContext?.id ?? null;
+    if (nextId !== prevActiveIdRef.current) {
+      prevActiveIdRef.current = nextId;
+      setDroppedNews(null);
       setDismissedActiveId(null);
     }
-  }, [activeArticleContext?.id, dismissedActiveId]);
+  }, [activeArticleContext?.id]);
 
   useEffect(() => {
     if (popupOpen) {
@@ -598,8 +603,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
                   type="button"
                   data-compact-pill
                   onClick={() => {
-                    if (droppedNews) setDroppedNews(null);
-                    else if (activeArticleContext) setDismissedActiveId(activeArticleContext.id);
+                    setDroppedNews(null);
+                    if (activeArticleContext) setDismissedActiveId(activeArticleContext.id);
                   }}
                   className="h-4 w-4 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
                   aria-label="Remove news context"

@@ -6,14 +6,16 @@ interface TrustScoreBadgeProps {
 }
 
 export function TrustScoreBadge({ score, className = '' }: TrustScoreBadgeProps) {
-  const tone = score >= 40
-    ? 'bg-white/[0.08] text-foreground/90'
-    : 'bg-destructive/15 text-destructive';
+  const normalized = Math.max(50, Math.min(99, Math.round(score || 75)));
+  const tone =
+    normalized >= 80
+      ? 'bg-emerald-500/15 text-emerald-300'
+      : 'bg-white/[0.08] text-foreground/90';
 
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-full ${tone} ${className}`}>
-      <Shield className="h-3.5 w-3.5" />
-      {score}%
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full ${tone} ${className}`}>
+      <Shield className="h-3 w-3" />
+      {normalized}%
     </span>
   );
 }

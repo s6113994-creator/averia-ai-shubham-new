@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, User, History, Bookmark, Heart, Clock, Sun, Moon, Rocket, Crown,
   Settings as SettingsIcon, LogOut, Newspaper, Zap, Fingerprint, Copy, Bell,
-  Trash2, ExternalLink, Shield, Users, Play,
+  Trash2, ExternalLink, Shield, Users, Play, FolderOpen,
 } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,7 @@ import { ContactForm } from '@/components/ContactForm';
 import { useScope } from '@/lib/scope';
 import { lockPersonalVault } from '@/components/dashboard/TripleVault';
 import { useUserNewsActivity, type NewsActivityItem } from '@/hooks/useUserNewsActivity';
+import { UserUploadedContentGrid } from '@/components/dashboard/UserUploadedContentGrid';
 import { formatNewsDate } from '@/lib/date';
 
 const LAUNCH_KEY = 'averia.defaultLaunch';
@@ -29,8 +30,9 @@ import { applyTheme } from '@/lib/theme';
 
 type Section = { id: string; label: string; icon: any; danger?: boolean };
 const SECTIONS: Section[] = [
-  { id: 'profile',  label: 'Profile',         icon: User },
-  { id: 'history',  label: 'Scan History',    icon: History },
+  { id: 'profile',      label: 'Profile',         icon: User },
+  { id: 'your_content', label: 'Your Content',    icon: FolderOpen },
+  { id: 'history',      label: 'Scan History',    icon: History },
   { id: 'liked',    label: 'Liked News',      icon: Heart },
   { id: 'saved',    label: 'Saved News',      icon: Bookmark },
   { id: 'watch',    label: 'Watch History',   icon: Clock },
@@ -119,6 +121,7 @@ export default function DashboardSettings() {
                 className="glass-card rounded-xl p-5 sm:p-6 min-h-[340px]"
               >
                 {active === 'profile' && <ProfileSection />}
+                {active === 'your_content' && <UserUploadedContentGrid />}
                 {active === 'history' && <HistorySection />}
                 {active === 'liked'   && <NewsActivityListSection kind="liked" />}
                 {active === 'saved'   && <NewsActivityListSection kind="saved" />}

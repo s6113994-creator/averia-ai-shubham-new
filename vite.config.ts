@@ -5,6 +5,7 @@ import { componentTagger } from "lovable-tagger";
 import { verifyGenesisProjectFiles } from "./server/genesisVerify";
 import dailyNewsSyncHandler from "./api/cron/daily-news-sync";
 import searchSyncHandler from "./api/news/search-sync";
+import verifyUploadHandler from "./api/news/verify-upload";
 
 function genesisVerifyPlugin(): Plugin {
   const attachMiddleware = (middlewares: { use: (path: string, handler: (req: any, res: any, next: () => void) => void) => void }) => {
@@ -116,6 +117,46 @@ function genesisVerifyPlugin(): Plugin {
         },
       };
       await searchSyncHandler(adaptedReq, adaptedRes);
+    });
+
+    middlewares.use("/api/news/verify-upload", async (req, res, next) => {
+      if (req.method === "OPTIONS") {
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      if (req.method !== "POST") {
+        next();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const urlObj = new URL(req.url || "/", "http://localhost");
+      const query = Object.fromEntries(urlObj.searchParams.entries());
+      const adaptedReq = {
+        method: req.method,
+        headers: req.headers,
+        query,
+        body: raw || "{}",
+      };
+      const adaptedRes = {
+        statusCode: 200,
+        setHeader(k: string, v: string) { res.setHeader(k, v); },
+        status(code: number) { this.statusCode = code; return this; },
+        json(data: unknown) {
+          res.statusCode = this.statusCode;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify(data));
+        },
+        end(body?: string) {
+          res.statusCode = this.statusCode;
+          res.end(body);
+        },
+      };
+      await verifyUploadHandler(adaptedReq, adaptedRes);
     });
   };
 

@@ -1,37 +1,39 @@
-import { ShieldCheck, XCircle } from 'lucide-react';
+import { ShieldCheck, Sparkles } from 'lucide-react';
 
 interface VerificationBadgeProps {
   score: number;
+  isAi?: boolean;
   debunked?: boolean;
   className?: string;
 }
 
 /**
- * Single source of truth for verification chips.
- * - Debunked mode → ONLY the red Debunked badge.
- * - Score < 50 → no badge at all.
- * - Otherwise → monochrome Verified chip.
+ * Consistent monochrome/category chip for news cards & viewer headers:
+ * - AI category -> "AI"
+ * - Non-AI category -> "Non-AI"
  */
-export function VerificationBadge({ score, debunked, className = '' }: VerificationBadgeProps) {
-  if (debunked) {
+export function VerificationBadge({ score, isAi, className = '' }: VerificationBadgeProps) {
+  if (score < 40 && !isAi) return null;
+
+  if (isAi) {
     return (
       <span
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-full bg-destructive/15 text-destructive ${className}`}
-        title="Debunked by Averia AI"
+        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-sky-500/15 text-sky-300 ${className}`}
+        title="Verified AI Content"
       >
-        <XCircle className="h-3.5 w-3.5" />
-        Debunked
+        <Sparkles className="h-3 w-3" />
+        AI
       </span>
     );
   }
-  if (score < 50) return null;
+
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-full bg-white/[0.08] text-foreground ${className}`}
-      title="Verified by Averia AI"
+      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-white/[0.08] text-foreground ${className}`}
+      title="Verified Non-AI Reporting"
     >
-      <ShieldCheck className="h-3.5 w-3.5" />
-      Verified
+      <ShieldCheck className="h-3 w-3" />
+      Non-AI
     </span>
   );
 }

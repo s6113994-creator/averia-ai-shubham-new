@@ -1,13 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Users, Fingerprint, Copy } from 'lucide-react';
-import { TrustScoreCard } from '@/components/dashboard/TrustScoreCard';
-import { TripleVault } from '@/components/dashboard/TripleVault';
+import { UserUploadedContentGrid } from '@/components/dashboard/UserUploadedContentGrid';
 import { DashboardMenu } from '@/components/dashboard/DashboardMenu';
 import { IdentityIconCluster } from '@/components/dashboard/IdentityIconCluster';
 import { JointAccessCluster } from '@/components/dashboard/JointAccessCluster';
 import { AccessMirrorBanner } from '@/components/dashboard/AccessMirrorBanner';
-import { SharingSummaryCard } from '@/components/dashboard/SharingSummaryCard';
 import { UserAvatar } from '@/components/UserAvatar';
 import { ReadOnlyScopeProvider } from '@/contexts/ReadOnlyScopeContext';
 import { Layout } from '@/components/layout/Layout';
@@ -15,7 +13,6 @@ import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
-import { ProBadge } from '@/components/ProBadge';
 import { NeuralIdentitySetup } from '@/components/NeuralIdentitySetup';
 import { useScope } from '@/lib/scope';
 
@@ -76,9 +73,6 @@ export default function Dashboard() {
     : profile.averia_id;
 
   const mirrorUserId = mirrorPeer ? scope.peerId ?? undefined : undefined;
-  const mirrorWs = mirrorPeer ? scope.workspaceId ?? undefined : undefined;
-  const trustUserId = mirrorPeer ? scope.peerId ?? undefined : user.id;
-  const trustName = mirrorPeer ? peerName : undefined;
 
   return (
     <Layout>
@@ -134,8 +128,6 @@ export default function Dashboard() {
                 onToggleMirror={() => setMirrorPeer(v => !v)}
               />
             )}
-
-            {profile.is_pro && <div className="mt-2"><ProBadge variant="small" /></div>}
           </div>
 
           {scope.isJoint && (
@@ -151,11 +143,14 @@ export default function Dashboard() {
             <motion.div
               key={mirrorPeer ? 'mirror' : 'self'}
               initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-              className="space-y-4"
+              className="glass-card rounded-xl p-4 sm:p-5 space-y-4"
             >
-              <TrustScoreCard userId={trustUserId} name={trustName} />
-              <TripleVault userId={mirrorUserId} peerWorkspaceId={mirrorWs} />
-              {!scope.isJoint && !mirrorPeer && <SharingSummaryCard />}
+              <UserUploadedContentGrid
+                userId={mirrorUserId || user.id}
+                readOnly={mirrorPeer}
+                heading={mirrorPeer ? `${peerName}'s Content` : 'Your Content'}
+                subtitle={mirrorPeer ? `Read-only view of ${peerName}'s uploaded content.` : 'Manage your uploaded Long Videos, Reels, Images, and Text stories.'}
+              />
             </motion.div>
           </ReadOnlyScopeProvider>
         </div>

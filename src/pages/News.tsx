@@ -22,6 +22,8 @@ import {
   FEED_PAGE_SIZE,
   createFeedSeed,
   fetchNewsItemsPage,
+  fetchUserUploadedNews,
+  isCleanHighSignalArticle,
   isStrictAiArticle,
   searchNewsItemsSupabaseFirst,
   seededShuffle,
@@ -83,14 +85,13 @@ function strictMergeDedup(existing: MediaNewsArticle[], incoming: MediaNewsArtic
 export default function News() {
   const { user } = useAuth();
   const location = useLocation();
-  const [realNews, setRealNews] = useState<MediaNewsArticle[]>(() => loadFromLocalStorage() || []);
-  const [debunkedNews, setDebunkedNews] = useState<MediaNewsArticle[]>([]);
+  const [realNews, setRealNews] = useState<MediaNewsArticle[]>(() => (loadFromLocalStorage() || []).filter(isCleanHighSignalArticle));
   const [aiNews, setAiNews] = useState<MediaNewsArticle[]>([]);
   const [activeArticleContext, setActiveArticleContext] = useState<MediaNewsArticle | null>(null);
   const [externalOpenArticle, setExternalOpenArticle] = useState<MediaNewsArticle | null>(
     () => ((location.state as any)?.openArticle as MediaNewsArticle | undefined) || null,
   );
-  const [activeView, setActiveView] = useState<NewsTopTab>('real');
+  const [activeView, setActiveView] = useState<NewsTopTab>('non_ai');
   const [activeMediaTab, setActiveMediaTab] = useState<string>('long_video');
   const [feedSeed, setFeedSeed] = useState<number>(() => createFeedSeed());
   const [initialFeedLoaded, setInitialFeedLoaded] = useState(false);
@@ -112,6 +113,17 @@ export default function News() {
   const supabaseOffsetsRef = useRef<Record<string, number>>({});
   const [supabaseHasMore, setSupabaseHasMore] = useState<Record<string, boolean>>({});
   const [usingSupabaseNewsItems, setUsingSupabaseNewsItems] = useState(false);
+
+  const handleUserNewsCreated = useCallback((article: MediaNewsArticle) => {
+    if (article.newsCategory === 'ai') {
+      setAiNews((prev) => strictMergeDedup([article], prev));
+      setActiveView('ai');
+    } else {
+      setRealNews((prev) => strictMergeDedup([article], prev));
+      setActiveView('non_ai');
+    }
+    setActiveMediaTab(article.mediaType);
+  }, []);
 
   // Legacy Pagination state (fallback if news_items is empty before initial cron sync)
   const [newsPage, setNewsPage] = useState(1);
@@ -234,17 +246,17 @@ export default function News() {
   }, [selectedCategory]);
 
   const mapViewToCategory = (view: NewsTopTab): NewsFeedCategory =>
-    view === 'debunked' ? 'debunked' : view === 'ai' ? 'ai' : 'verified';
+    view === 'ai' ? 'ai' : 'non_ai';
 
   const applySupabasePage = useCallback(
     (category: NewsFeedCategory, articles: MediaNewsArticle[], replace: boolean) => {
-      if (category === 'verified') {
-        setRealNews((prev) => (replace ? articles : strictMergeDedup(prev, articles)));
-      } else if (category === 'debunked') {
-        setDebunkedNews((prev) => (replace ? articles : strictMergeDedup(prev, articles)));
-      } else {
-        const strictAi = articles.filter(isStrictAiArticle);
+      const cleanArticles = articles.filter(isCleanHighSignalArticle);
+      if (category === 'ai') {
+        const strictAi = cleanArticles.filter(isStrictAiArticle);
         setAiNews((prev) => (replace ? strictAi : strictMergeDedup(prev, strictAi)));
+      } else {
+        const nonAi = cleanArticles.filter((a) => !a.isDebunked && a.newsCategory !== 'ai');
+        setRealNews((prev) => (replace ? nonAi : strictMergeDedup(prev, nonAi)));
       }
     },
     []
@@ -345,10 +357,10 @@ export default function News() {
         finalMatches = fallbackItems;
       }
 
-      setUnifiedSearchItems(finalMatches);
-      setRealNews(finalMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
-      setDebunkedNews(finalMatches.filter((a) => a.isDebunked || a.newsCategory === 'debunked'));
-      setAiNews(finalMatches.filter((a) => (a.newsCategory === 'ai' || !a.isDebunked) && isStrictAiArticle(a)));
+      const cleanMatches = finalMatches.filter(isCleanHighSignalArticle);
+      setUnifiedSearchItems(cleanMatches);
+      setRealNews(cleanMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
+      setAiNews(cleanMatches.filter(isStrictAiArticle));
     } catch {
       toast.error('Search failed. Showing available Supabase results.');
     } finally {
@@ -380,62 +392,63 @@ export default function News() {
 
       setUnifiedSearchItems([]);
 
-      // 1. Instant Supabase `news_items` permanent storage load across all buckets (30 items/bucket)
+      // 1. Instant Supabase `news_items` + `user_data` permanent storage load across buckets (30 items/bucket)
       const [
         verifiedLong,
         verifiedShort,
         verifiedImage,
         verifiedText,
-        debunkedAll,
         aiAll,
+        userUploaded,
       ] = await Promise.all([
-        fetchNewsItemsPage({ category: 'verified', mediaType: 'long_video', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed }),
-        fetchNewsItemsPage({ category: 'verified', mediaType: 'short_video', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 7 }),
-        fetchNewsItemsPage({ category: 'verified', mediaType: 'image', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 13 }),
-        fetchNewsItemsPage({ category: 'verified', mediaType: 'text', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 19 }),
-        fetchNewsItemsPage({ category: 'debunked', mediaType: 'all', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 23 }),
+        fetchNewsItemsPage({ category: 'non_ai', mediaType: 'long_video', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed }),
+        fetchNewsItemsPage({ category: 'non_ai', mediaType: 'short_video', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 7 }),
+        fetchNewsItemsPage({ category: 'non_ai', mediaType: 'image', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 13 }),
+        fetchNewsItemsPage({ category: 'non_ai', mediaType: 'text', offset: 0, limit: FEED_PAGE_SIZE, topic: selectedCategory === 'all' ? undefined : selectedCategory, seed: activeSeed + 19 }),
         fetchNewsItemsPage({ category: 'ai', mediaType: 'all', offset: 0, limit: FEED_PAGE_SIZE, seed: activeSeed + 29 }),
+        fetchUserUploadedNews({ limit: 40 }),
       ]);
 
       supabaseOffsetsRef.current = {
-        'verified:long_video': verifiedLong.totalFetched,
-        'verified:short_video': verifiedShort.totalFetched,
-        'verified:image': verifiedImage.totalFetched,
-        'verified:text': verifiedText.totalFetched,
-        'debunked:all': debunkedAll.totalFetched,
+        'non_ai:long_video': verifiedLong.totalFetched,
+        'non_ai:short_video': verifiedShort.totalFetched,
+        'non_ai:image': verifiedImage.totalFetched,
+        'non_ai:text': verifiedText.totalFetched,
         'ai:all': aiAll.totalFetched,
       };
       setSupabaseHasMore({
-        'verified:long_video': verifiedLong.hasMore,
-        'verified:short_video': verifiedShort.hasMore,
-        'verified:image': verifiedImage.hasMore,
-        'verified:text': verifiedText.hasMore,
-        'debunked:all': debunkedAll.hasMore,
+        'non_ai:long_video': verifiedLong.hasMore,
+        'non_ai:short_video': verifiedShort.hasMore,
+        'non_ai:image': verifiedImage.hasMore,
+        'non_ai:text': verifiedText.hasMore,
         'ai:all': aiAll.hasMore,
       });
 
-      const supaVerified = seededShuffle(
-        [...verifiedLong.articles, ...verifiedShort.articles, ...verifiedImage.articles, ...verifiedText.articles],
-        activeSeed
-      );
-      supabaseOffsetsRef.current['verified:all'] = supaVerified.length;
+      const userNonAi = userUploaded.filter((u) => u.newsCategory !== 'ai');
+      const userAi = userUploaded.filter((u) => u.newsCategory === 'ai' && isStrictAiArticle(u));
+
+      const supaNonAi = [
+        ...userNonAi,
+        ...seededShuffle(
+          [...verifiedLong.articles, ...verifiedShort.articles, ...verifiedImage.articles, ...verifiedText.articles],
+          activeSeed
+        ),
+      ];
+      supabaseOffsetsRef.current['non_ai:all'] = supaNonAi.length;
       setSupabaseHasMore((prev) => ({
         ...prev,
-        'verified:all': verifiedLong.hasMore || verifiedShort.hasMore || verifiedImage.hasMore || verifiedText.hasMore,
+        'non_ai:all': verifiedLong.hasMore || verifiedShort.hasMore || verifiedImage.hasMore || verifiedText.hasMore,
       }));
-      const supaAi = aiAll.articles.filter(isStrictAiArticle);
+      const supaAi = [...userAi, ...aiAll.articles.filter(isStrictAiArticle)];
 
       if (supaAi.length > 0) {
         setAiNews(supaAi);
       }
-      if (debunkedAll.articles.length > 0) {
-        setDebunkedNews(debunkedAll.articles);
-      }
 
-      if (supaVerified.length > 0) {
+      if (supaNonAi.length > 0) {
         setUsingSupabaseNewsItems(true);
-        setRealNews(supaVerified);
-        saveToLocalStorage(supaVerified);
+        setRealNews(supaNonAi);
+        saveToLocalStorage(supaNonAi);
         setHasMoreVideos({ long: verifiedLong.hasMore, short: verifiedShort.hasMore });
         setHasMoreNews(verifiedImage.hasMore || verifiedText.hasMore);
         setInitialFeedLoaded(true);
@@ -476,22 +489,6 @@ export default function News() {
         setHasMoreNews(newsData.articles.length >= 30);
       }
 
-      // Merge debunked from news result
-      if (newsData?.debunkedArticles?.length > 0) {
-        const debunkedFromAI: MediaNewsArticle[] = newsData.debunkedArticles.map((article: any) => ({
-          ...article,
-          mediaType: article.mediaType || classifyMediaType(article),
-          isDebunked: true,
-          verdict: article.verdict || 'misleading',
-        }));
-        setDebunkedNews(prev => {
-          const seen = new Set(prev.map(a => a.title));
-          const newOnes = debunkedFromAI.filter(a => !seen.has(a.title));
-          return [...newOnes, ...prev];
-        });
-      }
-
-      // Collect archive results (purple dots)
       const archiveLong = archiveLongRes.status === 'fulfilled' ? archiveLongRes.value.articles : [];
       const archiveShort = archiveShortRes.status === 'fulfilled' ? archiveShortRes.value.articles : [];
       const archiveNews = archiveNewsRes.status === 'fulfilled' ? archiveNewsRes.value.articles : [];
@@ -659,19 +656,6 @@ export default function News() {
         }));
         setNewsPage(nextPage);
         archiveNewsToCache(buildNewsCacheKey(nextPage, 20), apiArticles).catch(() => {});
-
-        if (apiData.debunkedArticles?.length > 0) {
-          const debunkedFromAI: MediaNewsArticle[] = apiData.debunkedArticles.map((a: any) => ({
-            ...a,
-            mediaType: a.mediaType || classifyMediaType(a),
-            isDebunked: true,
-            verdict: a.verdict || 'misleading',
-          }));
-          setDebunkedNews(prev => {
-            const seen = new Set(prev.map(x => x.title));
-            return [...prev, ...debunkedFromAI.filter(x => !seen.has(x.title))];
-          });
-        }
       }
 
       const archiveArticles = archiveResult.status === 'fulfilled' ? archiveResult.value.articles : [];
@@ -766,7 +750,7 @@ export default function News() {
         const key = `${cat}:${mediaType}`;
         if (supabaseHasMore[key] !== false) {
           const page = await loadSupabaseSectionPage(targetView, mediaType, false);
-          if (targetView === 'real') {
+          if (targetView === 'non_ai') {
             setHasMoreVideos((prev) => ({ ...prev, [type]: page.hasMore }));
           }
         }
@@ -874,47 +858,6 @@ export default function News() {
     archiveOffset,
   ]);
 
-  const fetchDebunked = useCallback(async () => {
-    try {
-      const { data: dbData } = await supabase
-        .from('debunked_news')
-        .select('*')
-        .order('debunked_at', { ascending: false })
-        .limit(30);
-
-      const dbMapped: MediaNewsArticle[] = (dbData || []).map((item) => ({
-        id: item.id,
-        title: item.title,
-        description: item.ai_reasoning,
-        url: item.evidence_links?.[0] || '#',
-        urlToImage: item.image_url,
-        publishedAt: item.debunked_at,
-        source: { id: null, name: item.original_source || 'Unknown' },
-        author: 'Averia AI',
-        content: item.claim,
-        category: item.category || undefined,
-        newsCategory: 'debunked',
-        mediaType: classifyMediaType({
-          title: item.title,
-          description: item.ai_reasoning,
-          url: item.evidence_links?.[0] || '',
-          urlToImage: item.image_url,
-          content: item.claim,
-        }),
-        isDebunked: true,
-        verdict: 'debunked' as const,
-      }));
-
-      if (dbMapped.length > 0) {
-        setDebunkedNews((prev) => strictMergeDedup(prev, dbMapped));
-      }
-      console.log(`[Debunked] Synced ${dbMapped.length} repository items`);
-    } catch (error) {
-      console.error('Error fetching debunked news:', error);
-    }
-  }, []);
-
-
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearchQuery(searchQuery);
@@ -923,9 +866,8 @@ export default function News() {
   }, [searchQuery]);
 
   useEffect(() => { fetchNews(); }, [fetchNews]);
-  useEffect(() => { fetchDebunked(); }, [fetchDebunked]);
 
-  // Ensure every (verified | debunked | ai) x (all | long_video | short_video | image | text) combo loads 30 items from Supabase on switch
+  // Ensure every (non_ai | ai) x (all | long_video | short_video | image | text) combo loads 30 items from Supabase on switch
   useEffect(() => {
     if (debouncedSearchQuery.trim()) return;
     const cat = mapViewToCategory(activeView);
@@ -944,14 +886,8 @@ export default function News() {
       });
       if (error) throw error;
       if (data?.success) {
-        const verdictEmoji = data.verdict === 'Real' ? '✅' : data.verdict === 'Fake' ? '❌' : '⚠️';
+        const verdictEmoji = data.verdict === 'Real' ? '✅' : 'ℹ️';
         toast.success(`${verdictEmoji} ${data.verdict} (${data.trustScore}% trust)\n${data.reasoning}`, { duration: 6000 });
-        if (data.verdict === 'Fake' || data.verdict === 'Misleading') {
-          const debunkedArticle: MediaNewsArticle = { ...article, isDebunked: true, verdict: data.verdict === 'Fake' ? 'fake' : 'misleading' };
-          setDebunkedNews((prev) => [debunkedArticle, ...prev]);
-          setRealNews((prev) => prev.filter((a) => a.id !== article.id));
-          toast.info('Article moved to Debunked section', { duration: 3000 });
-        }
       } else {
         toast.error('Verification failed. Please try again.');
       }
@@ -1032,21 +968,16 @@ export default function News() {
                 >
                   <span
                     className={`h-2 w-2 rounded-full shrink-0 ${
-                      activeView === 'real'
-                        ? 'bg-emerald-500'
-                        : activeView === 'debunked'
-                          ? 'bg-rose-500'
-                          : 'bg-sky-500'
+                      activeView === 'non_ai' ? 'bg-emerald-500' : 'bg-sky-500'
                     }`}
                   />
-                  <span>{activeView === 'real' ? 'Verified' : activeView === 'debunked' ? 'Debunked' : 'AI'}</span>
+                  <span>{activeView === 'non_ai' ? 'Non-AI' : 'AI'}</span>
                   <ChevronDown className="h-3.5 w-3.5 opacity-75" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40 z-[120]">
                 {([
-                  { id: 'real', label: 'Verified', dot: 'bg-emerald-500' },
-                  { id: 'debunked', label: 'Debunked', dot: 'bg-rose-500' },
+                  { id: 'non_ai', label: 'Non-AI', dot: 'bg-emerald-500' },
                   { id: 'ai', label: 'AI', dot: 'bg-sky-500' },
                 ] as const).map((opt) => (
                   <DropdownMenuItem
@@ -1068,7 +999,6 @@ export default function News() {
 
         <NewsSectionGrid
             realNews={realNews}
-            debunkedNews={debunkedNews}
             aiNews={aiNews}
             activeView={activeView}
             onActiveViewChange={setActiveView}
@@ -1113,6 +1043,7 @@ export default function News() {
             onActiveArticleChange={setActiveArticleContext}
             externalOpenArticle={externalOpenArticle}
             onExternalArticleHandled={() => setExternalOpenArticle(null)}
+            onUserNewsCreated={handleUserNewsCreated}
           />
 
         {searchOpen && (

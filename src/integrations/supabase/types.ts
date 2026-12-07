@@ -1453,6 +1453,54 @@ export type Database = {
         }
         Relationships: []
       }
+      user_data: {
+        Row: {
+          category: string
+          confidence_score: number
+          created_at: string
+          evidence_summary: string | null
+          id: string
+          media_type: string
+          media_url: string | null
+          source_name: string | null
+          source_url: string | null
+          summary: string
+          title: string
+          user_id: string
+          verification_metadata: Json
+        }
+        Insert: {
+          category?: string
+          confidence_score?: number
+          created_at?: string
+          evidence_summary?: string | null
+          id?: string
+          media_type: string
+          media_url?: string | null
+          source_name?: string | null
+          source_url?: string | null
+          summary: string
+          title: string
+          user_id: string
+          verification_metadata?: Json
+        }
+        Update: {
+          category?: string
+          confidence_score?: number
+          created_at?: string
+          evidence_summary?: string | null
+          id?: string
+          media_type?: string
+          media_url?: string | null
+          source_name?: string | null
+          source_url?: string | null
+          summary?: string
+          title?: string
+          user_id?: string
+          verification_metadata?: Json
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

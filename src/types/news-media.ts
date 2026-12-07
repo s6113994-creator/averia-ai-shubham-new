@@ -1,6 +1,6 @@
 export type MediaType = 'long_video' | 'short_video' | 'image' | 'text' | 'audio' | 'url';
 
-export type NewsFeedCategory = 'verified' | 'debunked' | 'ai';
+export type NewsFeedCategory = 'non_ai' | 'verified' | 'ai';
 
 export interface SubagentAuditNote {
   ruleId: number;
@@ -41,7 +41,7 @@ export interface MediaNewsArticle {
   author: string | null;
   content: string | null;
   category?: string;
-  /** Canonical feed bucket: 'verified' | 'debunked' | 'ai' */
+  /** Canonical feed bucket: 'non_ai' | 'verified' | 'ai' */
   newsCategory?: NewsFeedCategory;
   tier?: 'top' | 'trending' | 'latest';
   mediaType: MediaType;
@@ -56,6 +56,8 @@ export interface MediaNewsArticle {
   evidenceSummary?: string | null;
   /** Full 10-rule forensic metadata from Supabase news_items */
   verificationMetadata?: NewsVerificationMetadata | null;
+  /** Optional mark for user-uploaded rows stored in user_data */
+  _isUserContent?: boolean;
   /** 'live' = freshly fetched/ingested (<24h), 'archived' = loaded from database */
   _source?: 'live' | 'archived';
   /** Date the article was fetched/cached - used for green/purple dot rotation */

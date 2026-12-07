@@ -13,7 +13,7 @@ import { NewsVideoPlayer } from './NewsVideoPlayer';
 import { NewsMediaCard } from './NewsMediaCard';
 import type { MediaNewsArticle, MediaType } from '@/types/news-media';
 import type { FeedTab } from './FeedSwitcherBar';
-import { FEED_PAGE_SIZE, isStrictAiArticle } from '@/lib/newsFeedClient';
+import { FEED_PAGE_SIZE, isCleanHighSignalArticle, isStrictAiArticle } from '@/lib/newsFeedClient';
 
 const iconMap: Record<string, React.ReactNode> = {
   LayoutGrid: <LayoutGrid className="h-4 w-4" />,
@@ -42,11 +42,10 @@ const SECTIONS: SectionConfig[] = [
 
 
 
-export type NewsTopTab = 'real' | 'debunked' | 'ai';
+export type NewsTopTab = 'non_ai' | 'ai';
 
 interface NewsSectionGridProps {
   realNews: MediaNewsArticle[];
-  debunkedNews: MediaNewsArticle[];
   aiNews?: MediaNewsArticle[];
   activeView?: NewsTopTab;
   onActiveViewChange?: (view: NewsTopTab) => void;
@@ -337,13 +336,13 @@ function SectionContent({
         {liveArticles.length > 0 && (
           <div>
             <DualContainerHeader isLive />
-            <NewsReelPlayer key={`live-reels-${liveArticles.length}`} articles={liveArticles} onLoadMore={onLoadMore} hasMore={hasMore} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
+            <NewsReelPlayer key="live-reels" articles={liveArticles} onLoadMore={onLoadMore} hasMore={hasMore} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
           </div>
         )}
         {archivedArticles.length > 0 && (
           <div>
             <DualContainerHeader isLive={false} />
-            <NewsReelPlayer key={`archive-reels-${archivedArticles.length}`} articles={archivedArticles} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
+            <NewsReelPlayer key="archive-reels" articles={archivedArticles} onLoadMore={onLoadMore} hasMore={hasMore} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
           </div>
         )}
         <div ref={sentinelRef} className="flex justify-center py-4">
@@ -446,7 +445,6 @@ function ContentSkeletonLoader() {
 
 export function NewsSectionGrid({
   realNews,
-  debunkedNews,
   aiNews = [],
   activeView: controlledView,
   onActiveViewChange,
@@ -477,8 +475,9 @@ export function NewsSectionGrid({
   onActiveArticleChange,
   externalOpenArticle,
   onExternalArticleHandled,
-}: NewsSectionGridProps) {
-  const [internalView, setInternalView] = useState<NewsTopTab>('real');
+  onUserNewsCreated,
+}: NewsSectionGridProps & { onUserNewsCreated?: (article: MediaNewsArticle) => void }) {
+  const [internalView, setInternalView] = useState<NewsTopTab>('non_ai');
   const [internalTab, setInternalTab] = useState('long_video');
   const activeView = controlledView ?? internalView;
   const activeTab = controlledTab ?? internalTab;
@@ -555,18 +554,20 @@ export function NewsSectionGrid({
     articles.filter((a) => a.mediaType === type);
 
   // Strict AI-Only guardrail: ONLY verified AI-generated / AI-focused items may enter `AI` tab
-  const strictAiArticles = aiNews.filter(isStrictAiArticle);
+  const strictAiArticles = aiNews.filter(isCleanHighSignalArticle).filter(isStrictAiArticle);
+  const nonAiArticles = realNews.filter(isCleanHighSignalArticle).filter((a) => !a.isDebunked && a.newsCategory !== 'ai');
   const categoryArticles =
-    activeView === 'real'
-      ? realNews
-      : activeView === 'debunked'
-        ? debunkedNews
-        : strictAiArticles;
+    activeView === 'non_ai'
+      ? nonAiArticles
+      : strictAiArticles;
 
-  // During active search, never drop valid Supabase search matches due to category mismatch
+  // During active search, preserve high-signal search matches (still strict AI-only inside AI view)
   const isSearchMode = activeSearchQuery.trim().length > 0;
+  const searchPool = (unifiedSearchItems || []).filter(isCleanHighSignalArticle);
   const currentArticles = isSearchMode
-    ? (categoryArticles.length > 0 ? categoryArticles : (unifiedSearchItems || []))
+    ? activeView === 'ai'
+      ? strictAiArticles
+      : (categoryArticles.length > 0 ? categoryArticles : searchPool)
     : categoryArticles;
 
   // Row 1 [+] button in the page header opens the create modal.
@@ -612,9 +613,7 @@ export function NewsSectionGrid({
     <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
       {activeView === 'ai'
         ? 'No AI-generated or AI-focused items matched in this view yet.'
-        : activeView === 'debunked'
-          ? 'No debunked items matched in this view yet.'
-          : 'No verified items matched in this view yet.'}
+        : 'No Non-AI items matched in this view yet.'}
     </div>
   );
 
@@ -657,8 +656,14 @@ export function NewsSectionGrid({
       return initialFeedLoaded ? renderEmptyState() : <ContentSkeletonLoader />;
     }
 
-    const visibleFiltered = filtered.slice(0, currentVisibleLimit);
-    const hasBufferedMore = filtered.length > currentVisibleLimit;
+    const visibleFiltered =
+      section.mediaType === 'short_video'
+        ? filtered
+        : filtered.slice(0, currentVisibleLimit);
+    const hasBufferedMore =
+      section.mediaType === 'short_video'
+        ? false
+        : filtered.length > currentVisibleLimit;
     const remoteHasMore =
       activeView === 'ai'
         ? Boolean(hasMoreAi)
@@ -768,7 +773,11 @@ export function NewsSectionGrid({
         {renderContent()}
       </motion.div>
 
-      <CreateNewsModal open={createOpen} onOpenChange={setCreateOpen} />
+      <CreateNewsModal
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={(createdArticle) => onUserNewsCreated?.(createdArticle)}
+      />
 
       <AnimatePresence>
         {openId && (
@@ -780,8 +789,9 @@ export function NewsSectionGrid({
             }
             initialId={openId}
             mode={activeView}
-            onClose={() => { setOpenId(null); setExternalArticle(null); }}
+            onClose={() => { setOpenId(null); setExternalArticle(null); onActiveArticleChange?.(null); }}
             onActiveArticleChange={(a) => onActiveArticleChange?.(a)}
+            hasMoreReels={activeView === 'ai' ? Boolean(hasMoreAi) : Boolean(hasMoreVideos?.short)}
             onLoadMore={(type) => {
               if (type === 'long_video') advanceWindowAndLoadMore('long');
               else if (type === 'short_video') advanceWindowAndLoadMore('short');

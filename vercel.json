@@ -11,6 +11,9 @@
     },
     "api/news/search-sync.ts": {
       "maxDuration": 60
+    },
+    "api/news/verify-upload.ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

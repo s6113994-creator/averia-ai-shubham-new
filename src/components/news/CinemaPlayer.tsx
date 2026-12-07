@@ -182,7 +182,7 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
     <div className="p-3 sm:p-4 border-t border-border/30 shrink-0">
       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
         <span className="text-sm font-medium text-primary">{current.source.name}</span>
-        <VerifiedBadge />
+        <VerifiedBadge isAi={current.newsCategory === 'ai'} />
         <TrustScoreBadge score={displayTrustScore(current)} />
         <span className="text-xs text-muted-foreground">
           {formatNewsDate(current.publishedAt)}
@@ -312,8 +312,8 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
 
       <div className="flex-1 flex flex-row overflow-hidden" style={{ minHeight: 0, paddingBottom: '52px' }}>
         {/* LEFT 70% */}
-        <div className="flex flex-col" style={{ width: '70%', minHeight: 0 }}>
-          <div className="relative w-full bg-card" style={{ flex: '1 1 0%', minHeight: '300px' }}>
+        <div className="flex flex-col overflow-y-auto" style={{ width: '70%', minHeight: 0 }}>
+          <div className="relative w-full aspect-video max-h-[42dvh] bg-black shrink-0 overflow-hidden">
             {videoEmbed}
           </div>
           {infoBar}

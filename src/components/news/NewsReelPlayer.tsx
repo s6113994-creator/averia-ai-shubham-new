@@ -51,7 +51,7 @@ function ReelThumbnail({ article, onClick }: { article: MediaNewsArticle; onClic
       </div>
 
       <div className="absolute top-2.5 left-2.5 z-10">
-        <VerifiedBadge />
+        <VerifiedBadge isAi={article.newsCategory === 'ai'} />
       </div>
 
       <div className="absolute bottom-0 left-0 right-0 px-2.5 pb-2.5 pt-6">
@@ -66,12 +66,12 @@ export function NewsReelPlayer({ articles, onLoadMore, hasMore, maxRows, onSwitc
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!onLoadMore || !hasMore || maxRows) return;
+    if (!onLoadMore || hasMore === false || maxRows) return;
     const el = scrollRef.current;
     if (!el) return;
     const observer = new IntersectionObserver(
       (entries) => { if (entries[0]?.isIntersecting) onLoadMore(); },
-      { threshold: 0.1 }
+      { threshold: 0.05, rootMargin: '400px 0px' }
     );
     const lastChild = el.lastElementChild;
     if (lastChild) observer.observe(lastChild);

@@ -76,7 +76,7 @@ function VideoCard({ article, onClick }: { article: MediaNewsArticle; onClick: (
             <span className="font-medium text-primary truncate max-w-[110px]">{article.source.name}</span>
             <span>•</span>
             <span>{formatNewsDate(article.publishedAt)}</span>
-            <VerifiedBadge />
+            <VerifiedBadge isAi={article.newsCategory === 'ai'} />
             <TrustScoreBadge score={displayTrustScore(article)} />
           </div>
           <h3 className="font-heading font-semibold text-sm leading-snug line-clamp-2 mb-1 group-hover:text-primary transition-colors">

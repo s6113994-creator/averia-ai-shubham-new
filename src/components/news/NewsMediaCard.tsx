@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bookmark, Heart, Share2,
   Image as ImageIcon, FileText, Headphones, Link as LinkIcon,
-  XCircle, Play, Search,
+  Play, Search,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -134,7 +134,7 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
           <p className="text-[13px] leading-snug line-clamp-2 font-medium">{stripHtml(article.title)}</p>
           <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
             <span className="text-[11px] text-muted-foreground truncate max-w-[90px]">{article.source.name}</span>
-            <VerificationBadge score={displayTrustScore(article)} debunked={article.isDebunked} />
+            <VerificationBadge score={displayTrustScore(article)} isAi={article.newsCategory === 'ai'} />
             <TrustScoreBadge score={displayTrustScore(article)} />
           </div>
         </div>
@@ -163,14 +163,6 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
         }`}
         title={isWithin24Hours(article._fetchedAt || article.publishedAt) ? '🟢 Live (< 24h)' : '🟣 Archived'}
       />
-      {article.isDebunked && (
-        <div className="absolute top-2 right-6 z-10">
-          <span className="debunked-badge flex items-center gap-1 text-[10px] px-2 py-0.5">
-            <XCircle className="h-3 w-3" />
-            DEBUNKED
-          </span>
-        </div>
-      )}
 
       {article.mediaType === 'image' && article.urlToImage && (
         <div className="relative aspect-video max-h-40 overflow-hidden bg-secondary/40">
@@ -184,9 +176,6 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
             }}
           />
           <div className="absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
-          {article.isDebunked && (
-            <div className="absolute inset-0 bg-destructive/10" />
-          )}
         </div>
       )}
 
@@ -235,11 +224,11 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
           <span className="truncate max-w-[110px] font-medium text-foreground/80">{article.source.name}</span>
           <span>•</span>
           <span>{formatNewsDate(article.publishedAt)}</span>
-          <VerificationBadge score={displayTrustScore(article)} debunked={article.isDebunked} />
+          <VerificationBadge score={displayTrustScore(article)} isAi={article.newsCategory === 'ai'} />
           <TrustScoreBadge score={displayTrustScore(article)} />
         </div>
 
-        <h3 className={`font-heading font-semibold text-[15px] leading-snug mb-1.5 line-clamp-2 group-hover:text-primary transition-colors ${article.isDebunked ? 'text-destructive/80' : ''}`}>
+        <h3 className="font-heading font-semibold text-[15px] leading-snug mb-1.5 line-clamp-2 group-hover:text-primary transition-colors">
           {stripHtml(article.title)}
         </h3>
 

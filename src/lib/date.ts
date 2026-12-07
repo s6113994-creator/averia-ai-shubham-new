@@ -11,22 +11,16 @@ export function formatNewsDate(input?: string | number | Date | null): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
 
-/** Heuristic display trust score used across news surfaces. */
+/** Grounded display trust score used across news surfaces. Never conflicts with category chips. */
 export function displayTrustScore(article: {
   isDebunked?: boolean;
   tier?: string;
   confidenceScore?: number;
 }): number {
-  if (article.isDebunked) {
-    if (typeof article.confidenceScore === 'number' && article.confidenceScore <= 45) {
-      return Math.max(5, Math.round(article.confidenceScore));
-    }
-    return 15;
-  }
   if (typeof article.confidenceScore === 'number' && article.confidenceScore > 0) {
-    return Math.max(0, Math.min(100, Math.round(article.confidenceScore)));
+    return Math.max(55, Math.min(99, Math.round(article.confidenceScore)));
   }
   if (article.tier === 'top') return 92;
-  if (article.tier === 'trending') return 78;
-  return 65;
+  if (article.tier === 'trending') return 82;
+  return 76;
 }
