@@ -48,32 +48,172 @@ function stripCdataAndTags(raw: string): string {
     .trim();
 }
 
-function scoreCandidateRelevance(candidate: RawNewsCandidate, query: string): number {
+const SEARCH_STOPWORDS = new Set([
+  'the', 'a', 'an', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'with', 'and', 'or', 'is', 'are',
+  'was', 'were', 'be', 'as', 'from', 'about', 'that', 'this', 'ji', 'news', 'latest', 'update',
+  'updates', 'today', 'live', 'video', 'videos', 'reel', 'reels', 'short', 'shorts', 'ka', 'ki',
+  'ke', 'ko', 'me', 'mein', 'se', 'par', 'aur', 'kya', 'hai', 'hain', 'ho', 'tha', 'thi', 'the',
+  'part', 'episode', 'chapter', 'season', 'vol', 'volume',
+]);
+
+const GENERIC_COMMON_WORDS = new Set([
+  'full', 'course', 'shot', 'one', 'two', 'three', 'watch', 'online', 'free', 'download', 'hd',
+  'movie', 'film', 'song', 'video', 'class', 'tutorial', 'overview', 'summary', 'best', 'top',
+  'new', 'part', 'episode', 'review',
+]);
+
+function extractSearchTerms(query: string): { phrase: string; tokens: string[] } {
   const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
-  const tokens = phrase
+  const rawTokens = phrase
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
-    .filter((t) => t.length >= 2 && !['the', 'and', 'for', 'news', 'ji', 'video', 'shorts'].includes(t));
-  const activeTokens = tokens.length > 0 ? tokens : phrase.split(/\s+/).filter(Boolean);
+    .filter((t) => t.length >= 2);
+  const significant = rawTokens.filter((t) => !SEARCH_STOPWORDS.has(t));
+  return {
+    phrase,
+    tokens: significant.length > 0 ? Array.from(new Set(significant)) : Array.from(new Set(rawTokens)),
+  };
+}
+
+function scoreCandidateRelevance(candidate: RawNewsCandidate, query: string): number {
+  const { phrase, tokens } = extractSearchTerms(query);
+  if (!phrase || tokens.length === 0) return 0;
+
   const title = (candidate.title || '').toLowerCase();
   const desc = (candidate.description || '').toLowerCase();
   const body = (candidate.content || '').toLowerCase();
+  const meta = `${candidate.sourceName || ''} ${candidate.topic || ''}`.toLowerCase();
 
   let score = 0;
-  if (title.includes(phrase)) score += 100;
-  else if (desc.includes(phrase) || body.includes(phrase)) score += 50;
+  let exactPhraseInTitle = false;
+  let exactPhraseInBody = false;
 
-  let hits = 0;
-  for (const tok of activeTokens) {
-    if (title.includes(tok)) {
-      score += 35;
-      hits += 1;
-    } else if (desc.includes(tok) || body.includes(tok)) {
-      score += 14;
-      hits += 1;
+  if (phrase.length >= 3) {
+    if (title.includes(phrase)) {
+      score += 250;
+      exactPhraseInTitle = true;
+    } else if (desc.includes(phrase) || meta.includes(phrase)) {
+      score += 110;
+      exactPhraseInBody = true;
+    } else if (body.includes(phrase)) {
+      score += 70;
+      exactPhraseInBody = true;
     }
   }
-  return hits === 0 && score === 0 ? 0 : score;
+
+  // Identify distinctive primary tokens (excluding common words like course, full, movie)
+  const distinctiveTokens = tokens.filter((t) => !GENERIC_COMMON_WORDS.has(t));
+  const primaryEntityToken = distinctiveTokens[0] || tokens[0];
+
+  let titleTokenMatches = 0;
+  let bodyTokenMatches = 0;
+  let matchedTokenCount = 0;
+  let primaryEntityMatched = false;
+
+  for (const tok of tokens) {
+    const isAscii = /^[a-z0-9]+$/i.test(tok);
+    const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordRe = isAscii
+      ? new RegExp(`\\b${escaped}\\b`, 'i')
+      : new RegExp(`(?:^|[\\s,.;:!?()'"\\-])${escaped}(?:$|[\\s,.;:!?()'"\\-])`, 'i');
+
+    let matchedThis = false;
+
+    if (wordRe.test(title)) {
+      score += 60;
+      titleTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    } else if (title.includes(tok)) {
+      score += 35;
+      titleTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    }
+
+    if (wordRe.test(desc) || wordRe.test(meta)) {
+      score += 20;
+      bodyTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    } else if (desc.includes(tok) || meta.includes(tok)) {
+      score += 12;
+      bodyTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    } else if (wordRe.test(body) || body.includes(tok)) {
+      score += 8;
+      bodyTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    }
+
+    if (matchedThis) {
+      matchedTokenCount += 1;
+    }
+  }
+
+  if (matchedTokenCount === 0 && !exactPhraseInTitle && !exactPhraseInBody) {
+    return 0;
+  }
+
+  // Require the primary distinctive entity token to match when distinct tokens exist
+  if (distinctiveTokens.length > 0 && !primaryEntityMatched && !exactPhraseInTitle && !exactPhraseInBody) {
+    return 0;
+  }
+
+  const coverageRatio = matchedTokenCount / tokens.length;
+
+  if (tokens.length === 1) {
+    const single = tokens[0];
+    const isAscii = /^[a-z0-9]+$/i.test(single);
+    const escaped = single.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordRe = isAscii
+      ? new RegExp(`\\b${escaped}\\b`, 'i')
+      : new RegExp(`(?:^|[\\s,.;:!?()'"\\-])${escaped}(?:$|[\\s,.;:!?()'"\\-])`, 'i');
+
+    if (!wordRe.test(title) && !wordRe.test(desc) && !title.includes(single)) {
+      return 0;
+    }
+    return score;
+  }
+
+  if (exactPhraseInTitle) {
+    return score + Math.round(coverageRatio * 50);
+  }
+
+  if (exactPhraseInBody) {
+    if (titleTokenMatches > 0 || coverageRatio >= 0.5) {
+      return score + Math.round(coverageRatio * 30);
+    }
+    return 0;
+  }
+
+  if (tokens.length === 2) {
+    if (titleTokenMatches >= 1 && matchedTokenCount >= 1) {
+      return score;
+    }
+    if (matchedTokenCount === 2) {
+      return score;
+    }
+    return 0;
+  }
+
+  if (tokens.length === 3) {
+    if (matchedTokenCount >= 2 && titleTokenMatches >= 1) {
+      return score;
+    }
+    return 0;
+  }
+
+  if (tokens.length >= 4) {
+    if (coverageRatio >= 0.5 && (titleTokenMatches >= 1 || coverageRatio >= 0.75)) {
+      return score;
+    }
+    return 0;
+  }
+
+  return 0;
 }
 
 async function fetchNewsApiQueryWithKeys(

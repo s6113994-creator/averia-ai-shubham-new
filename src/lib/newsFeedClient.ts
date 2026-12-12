@@ -14,10 +14,18 @@ export const SEARCH_FETCH_TARGET = 100;
 const SEARCH_STOPWORDS = new Set([
   'the', 'a', 'an', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'with', 'and', 'or', 'is', 'are',
   'was', 'were', 'be', 'as', 'from', 'about', 'that', 'this', 'ji', 'news', 'latest', 'update',
-  'today', 'live', 'video', 'videos', 'reel', 'reels', 'short', 'shorts',
+  'updates', 'today', 'live', 'video', 'videos', 'reel', 'reels', 'short', 'shorts', 'ka', 'ki',
+  'ke', 'ko', 'me', 'mein', 'se', 'par', 'aur', 'kya', 'hai', 'hain', 'ho', 'tha', 'thi', 'the',
+  'part', 'episode', 'chapter', 'season', 'vol', 'volume',
 ]);
 
-function extractSearchTerms(query: string): { phrase: string; tokens: string[] } {
+const GENERIC_COMMON_WORDS = new Set([
+  'full', 'course', 'shot', 'one', 'two', 'three', 'watch', 'online', 'free', 'download', 'hd',
+  'movie', 'film', 'song', 'video', 'class', 'tutorial', 'overview', 'summary', 'best', 'top',
+  'new', 'part', 'episode', 'review',
+]);
+
+export function extractSearchTerms(query: string): { phrase: string; tokens: string[] } {
   const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
   const rawTokens = phrase
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -32,7 +40,10 @@ function extractSearchTerms(query: string): { phrase: string; tokens: string[] }
 
 /**
  * Computes strict relevance score across title, description, tags/topic, and content.
- * Returns 0 when an item is unrelated so loose/noisy matches are filtered out.
+ * Requires strong matching of meaningful query terms and phrases (supporting English, Hindi/Devanagari,
+ * and transliterated queries).
+ * Returns 0 when an item does not genuinely match the query so unrelated items (e.g. unrelated movies,
+ * world history, or generic topics) are excluded.
  */
 export function computeQueryRelevanceScore(
   item: {
@@ -55,20 +66,30 @@ export function computeQueryRelevanceScore(
   const tags = `${item.topic || ''} ${item.category || ''} ${item.source?.name || item.source_name || ''}`.toLowerCase();
 
   let score = 0;
-  let exactPhraseMatched = false;
+  let exactPhraseInTitle = false;
+  let exactPhraseInBody = false;
 
   if (phrase.length >= 3) {
     if (title.includes(phrase)) {
-      score += 120;
-      exactPhraseMatched = true;
-    } else if (desc.includes(phrase) || tags.includes(phrase) || content.includes(phrase)) {
-      score += 65;
-      exactPhraseMatched = true;
+      score += 250;
+      exactPhraseInTitle = true;
+    } else if (desc.includes(phrase) || tags.includes(phrase)) {
+      score += 110;
+      exactPhraseInBody = true;
+    } else if (content.includes(phrase)) {
+      score += 70;
+      exactPhraseInBody = true;
     }
   }
 
-  let matchedTokenCount = 0;
+  // Identify distinctive primary tokens (excluding common words like course, full, movie)
+  const distinctiveTokens = tokens.filter((t) => !GENERIC_COMMON_WORDS.has(t));
+  const primaryEntityToken = distinctiveTokens[0] || tokens[0];
+
   let titleTokenMatches = 0;
+  let bodyTokenMatches = 0;
+  let matchedTokenCount = 0;
+  let primaryEntityMatched = false;
 
   for (const tok of tokens) {
     const isAscii = /^[a-z0-9]+$/i.test(tok);
@@ -76,48 +97,116 @@ export function computeQueryRelevanceScore(
     const wordRe = isAscii
       ? new RegExp(`\\b${escaped}\\b`, 'i')
       : new RegExp(`(?:^|[\\s,.;:!?()'"\\-])${escaped}(?:$|[\\s,.;:!?()'"\\-])`, 'i');
-    let matchedThisToken = false;
+
+    let matchedThis = false;
 
     if (wordRe.test(title)) {
-      score += 40;
-      matchedThisToken = true;
+      score += 60;
       titleTokenMatches += 1;
-    } else if ((tok.length >= 4 || !isAscii) && title.includes(tok)) {
-      score += 24;
-      matchedThisToken = true;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    } else if (title.includes(tok)) {
+      // Substring match in title
+      score += 35;
       titleTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
     }
 
     if (wordRe.test(desc) || wordRe.test(tags)) {
-      score += 18;
-      matchedThisToken = true;
-    } else if ((tok.length >= 4 || !isAscii) && (desc.includes(tok) || tags.includes(tok))) {
+      score += 20;
+      bodyTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    } else if (desc.includes(tok) || tags.includes(tok)) {
       score += 12;
-      matchedThisToken = true;
+      bodyTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
+    } else if (wordRe.test(content) || content.includes(tok)) {
+      score += 8;
+      bodyTokenMatches += 1;
+      matchedThis = true;
+      if (tok === primaryEntityToken) primaryEntityMatched = true;
     }
 
-    if (wordRe.test(content) || (!isAscii && content.includes(tok))) {
-      score += 10;
-      matchedThisToken = true;
-    }
-
-    if (matchedThisToken) matchedTokenCount += 1;
-  }
-
-  if (matchedTokenCount === 0) return 0;
-
-  if (!exactPhraseMatched && tokens.length >= 2) {
-    const minRequired = Math.ceil(tokens.length * 0.6);
-    if (matchedTokenCount < minRequired && titleTokenMatches === 0) {
-      return 0;
-    }
-    // Require at least 1 strong entity/subject match in title or multi-token overlap
-    if (titleTokenMatches === 0 && matchedTokenCount < tokens.length) {
-      return 0;
+    if (matchedThis) {
+      matchedTokenCount += 1;
     }
   }
 
-  return score;
+  // If no tokens matched at all, exclude immediately
+  if (matchedTokenCount === 0 && !exactPhraseInTitle && !exactPhraseInBody) {
+    return 0;
+  }
+
+  // Require the primary distinctive entity token to match when distinct tokens exist
+  if (distinctiveTokens.length > 0 && !primaryEntityMatched && !exactPhraseInTitle && !exactPhraseInBody) {
+    return 0;
+  }
+
+  // Token coverage ratio
+  const coverageRatio = matchedTokenCount / tokens.length;
+
+  // Single-word query requirements
+  if (tokens.length === 1) {
+    const single = tokens[0];
+    const isAscii = /^[a-z0-9]+$/i.test(single);
+    const escaped = single.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordRe = isAscii
+      ? new RegExp(`\\b${escaped}\\b`, 'i')
+      : new RegExp(`(?:^|[\\s,.;:!?()'"\\-])${escaped}(?:$|[\\s,.;:!?()'"\\-])`, 'i');
+
+    // Must match whole word in title or description, or be a clear substring in title
+    if (!wordRe.test(title) && !wordRe.test(desc) && !title.includes(single)) {
+      return 0;
+    }
+    return score;
+  }
+
+  // Multi-word query requirements:
+  // Must match exact phrase OR satisfy strict token overlap
+  if (exactPhraseInTitle) {
+    return score + Math.round(coverageRatio * 50);
+  }
+
+  if (exactPhraseInBody) {
+    // If exact phrase is in body, require at least 1 token also in title or high coverage
+    if (titleTokenMatches > 0 || coverageRatio >= 0.5) {
+      return score + Math.round(coverageRatio * 30);
+    }
+    return 0;
+  }
+
+  // When exact phrase is not found:
+  // For queries with 2 tokens: both tokens must match somewhere, or at least 1 must match in title
+  if (tokens.length === 2) {
+    if (titleTokenMatches >= 1 && matchedTokenCount >= 1) {
+      return score;
+    }
+    if (matchedTokenCount === 2) {
+      return score;
+    }
+    return 0;
+  }
+
+  // For queries with 3 tokens: require at least 2 tokens matched and at least 1 token in title
+  if (tokens.length === 3) {
+    if (matchedTokenCount >= 2 && titleTokenMatches >= 1) {
+      return score;
+    }
+    return 0;
+  }
+
+  // For queries with 4+ tokens: require >= 50% coverage and at least 1 key token in title
+  if (tokens.length >= 4) {
+    if (coverageRatio >= 0.5 && (titleTokenMatches >= 1 || coverageRatio >= 0.75)) {
+      return score;
+    }
+    return 0;
+  }
+
+  return 0;
 }
 
 const AI_GENERATION_REGEX =

@@ -23,6 +23,7 @@ import {
   FEED_PAGE_SIZE,
   SEARCH_BATCH_SIZE,
   SEARCH_FETCH_TARGET,
+  computeQueryRelevanceScore,
   createFeedSeed,
   fetchNewsItemsPage,
   fetchUserUploadedNews,
@@ -354,11 +355,31 @@ export default function News() {
       }
 
       if (reqId !== searchRequestIdRef.current) return;
-      const cleanMatches = finalMatches
+      const scoredMatches = finalMatches
         .map(normalizeDisplayArticle)
         .filter(isCleanHighSignalArticle)
         .filter(isArticlePlayable)
-        .slice(0, SEARCH_FETCH_TARGET);
+        .map((article) => ({
+          article,
+          relevance: computeQueryRelevanceScore(article, q),
+        }))
+        .filter((entry) => entry.relevance > 0);
+
+      scoredMatches.sort((a, b) => {
+        if (b.relevance !== a.relevance) return b.relevance - a.relevance;
+        return Date.parse(b.article.publishedAt || '') - Date.parse(a.article.publishedAt || '');
+      });
+
+      const seen = new Set<string>();
+      const cleanMatches: MediaNewsArticle[] = [];
+      for (const entry of scoredMatches) {
+        const key = entry.article.videoId || entry.article.url || entry.article.id;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cleanMatches.push(entry.article);
+        if (cleanMatches.length >= SEARCH_FETCH_TARGET) break;
+      }
+
       setSearchPageResults(cleanMatches);
     } catch (err: any) {
       if (err?.name !== 'AbortError' && reqId === searchRequestIdRef.current) {

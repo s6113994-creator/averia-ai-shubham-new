@@ -3,7 +3,7 @@ import { assessAiContentSignals } from '../../server/newsPipeline/aiClassifier';
 import { getAllCuratedChannels, CURATED_YOUTUBE_CHANNELS } from '../../server/newsPipeline/curatedChannels';
 import { parseYouTubeRssXml, balanceAndDeduplicateCandidates } from '../../server/newsPipeline/ingestBases';
 import { TEN_VERIFICATION_SUBAGENTS } from '../../server/newsPipeline/verificationEngine';
-import { createFeedSeed, seededShuffle, isStrictAiArticle, FEED_PAGE_SIZE } from '@/lib/newsFeedClient';
+import { createFeedSeed, seededShuffle, isStrictAiArticle, FEED_PAGE_SIZE, computeQueryRelevanceScore } from '@/lib/newsFeedClient';
 import type { RawNewsCandidate } from '../../server/newsPipeline/types';
 
 describe('Averia News Pipeline & AI-Only Guardrails', () => {
@@ -144,5 +144,55 @@ describe('Averia News Pipeline & AI-Only Guardrails', () => {
         source: { id: null, name: 'TechCrunch' },
       })
     ).toBe(true);
+  });
+
+  it('strictly scores search relevance, prioritizes exact matches, and excludes unrelated items', () => {
+    // Exact or near-exact match
+    const pushpaExact = computeQueryRelevanceScore(
+      {
+        title: 'Pushpa Part 1 Full Movie Hindi Dubbed Allu Arjun',
+        description: 'Watch the full action drama Pushpa Part 1.',
+      },
+      'pushpa part 1',
+    );
+    expect(pushpaExact).toBeGreaterThan(150);
+
+    // Unrelated movie or topic sharing only one generic token or zero tokens must score 0
+    const duneUnrelated = computeQueryRelevanceScore(
+      {
+        title: 'Dune: Part Three Confirmed by Denis Villeneuve',
+        description: 'The sci-fi epic will return with Part Three.',
+      },
+      'pushpa part 1',
+    );
+    expect(duneUnrelated).toBe(0);
+
+    const deepseekUnrelated = computeQueryRelevanceScore(
+      {
+        title: 'DeepSeek Launches Open-Source Reasoning Model',
+        description: 'New AI benchmark scores top marks.',
+      },
+      'pushpa part 1',
+    );
+    expect(deepseekUnrelated).toBe(0);
+
+    // Complex multi-token queries
+    const networkingCourse = computeQueryRelevanceScore(
+      {
+        title: 'Computer Networking Full Course in One Shot (6 Hours)',
+        description: 'Learn TCP/IP, OSI model, routing and protocols.',
+      },
+      'computer networking full course one shot',
+    );
+    expect(networkingCourse).toBeGreaterThan(200);
+
+    const worldHistoryUnrelated = computeQueryRelevanceScore(
+      {
+        title: 'World History One Shot Crash Course for Exams',
+        description: 'Ancient and modern civilizations overview.',
+      },
+      'computer networking full course one shot',
+    );
+    expect(worldHistoryUnrelated).toBe(0);
   });
 });
