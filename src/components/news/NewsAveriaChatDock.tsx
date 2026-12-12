@@ -105,6 +105,30 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const composerBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const publishHeight = () => {
+      const el = composerBoxRef.current;
+      if (!dockVisible || !el) {
+        window.dispatchEvent(new CustomEvent('averia:chat-dock-height', { detail: { bottomOffset: 0 } }));
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const bottomOffset = Math.max(0, Math.round(window.innerHeight - rect.top));
+      window.dispatchEvent(new CustomEvent('averia:chat-dock-height', { detail: { bottomOffset } }));
+    };
+
+    publishHeight();
+    const el = composerBoxRef.current;
+    const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(publishHeight) : null;
+    if (ro && el) ro.observe(el);
+    window.addEventListener('resize', publishHeight);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', publishHeight);
+    };
+  }, [dockVisible, input, attachments.length, isDraggingCardOrFile, globalCardDragging, activeArticleContext?.id, droppedNews?.id, dismissedActiveId]);
 
   useEffect(() => {
     const onViewerState = (e: Event) => {
@@ -578,6 +602,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
 
       {/* Gemini-Style Bottom-Center Floating Composer */}
       <div
+        ref={composerBoxRef}
+        data-news-chat-composer
         onDragOver={(e) => {
           e.preventDefault();
           e.stopPropagation();

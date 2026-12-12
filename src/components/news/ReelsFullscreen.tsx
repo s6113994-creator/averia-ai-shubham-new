@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Heart, Bookmark, Share2, Search, Loader2, Play, Home, Volume2, VolumeX } from 'lucide-react';
+import { X, Heart, Bookmark, Share2, Search, Loader2, Play, Home } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -61,7 +61,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
   const current = articles[currentIndex];
   const ytId = current?.videoId || extractYouTubeId(current?.videoUrl) || extractYouTubeId(current?.url);
   const [readyIds, setReadyIds] = useState<Record<string, boolean>>({});
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(false);
   const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
@@ -209,35 +209,13 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
       exit={{ opacity: 0 }}
       className="fixed inset-0 z-50 bg-black"
     >
-      {/* Top-left: Home + Close + Sound toggle */}
+      {/* Top-left: Home + Close */}
       <div className="absolute top-4 left-4 z-[60] flex items-center gap-2">
         <Button variant="ghost" size="icon" onClick={handleHomeClick} className="text-white bg-black/40 backdrop-blur-sm hover:bg-black/60" title="Home">
           <Home className="h-5 w-5" />
         </Button>
         <Button variant="ghost" size="icon" onClick={onClose} className="text-white bg-black/40 backdrop-blur-sm hover:bg-black/60">
           <X className="h-5 w-5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => {
-            setMuted((prev) => {
-              const next = !prev;
-              try {
-                activeIframeRef.current?.contentWindow?.postMessage(
-                  JSON.stringify({ event: 'command', func: next ? 'mute' : 'unMute', args: [] }),
-                  '*',
-                );
-              } catch {
-                // ignore
-              }
-              return next;
-            });
-          }}
-          className="text-white bg-black/40 backdrop-blur-sm hover:bg-black/60"
-          title={muted ? 'Unmute' : 'Mute'}
-        >
-          {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
         </Button>
       </div>
 
@@ -296,7 +274,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                   ) : id && isActive ? (
                     <iframe
                       ref={isActive ? activeIframeRef : undefined}
-                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=1&enablejsapi=1&loop=1&playlist=${id}&controls=1&modestbranding=1&rel=0&playsinline=1&vq=hd1080`}
+                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=0&enablejsapi=1&loop=1&playlist=${id}&controls=1&modestbranding=1&rel=0&playsinline=1&vq=hd1080`}
                       className="absolute inset-0 h-full w-full bg-black border-0 block scale-[1.02]"
                       allow="autoplay; encrypted-media; accelerometer; clipboard-write; gyroscope; picture-in-picture; web-share"
                       allowFullScreen
@@ -306,6 +284,14 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                         try {
                           activeIframeRef.current?.contentWindow?.postMessage(
                             JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+                            '*',
+                          );
+                          activeIframeRef.current?.contentWindow?.postMessage(
+                            JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
+                            '*',
+                          );
+                          activeIframeRef.current?.contentWindow?.postMessage(
+                            JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }),
                             '*',
                           );
                         } catch {

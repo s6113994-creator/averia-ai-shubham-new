@@ -508,8 +508,7 @@ function ReelsFeed({
   const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [activeId, setActiveId] = useState(startId);
   const [ready, setReady] = useState<Record<string, boolean>>({});
-  // Start muted by default for YouTube iframes/HTML5 swipe autoplay so Chrome/Safari NEVER stall at 0:00, with 1-tap Sound toggle
-  const [reelsMuted, setReelsMuted] = useState(true);
+  const [reelsMuted, setReelsMuted] = useState(false);
   const [summaryReel, setSummaryReel] = useState<MediaNewsArticle | null>(null);
   const initialScrolledRef = useRef(false);
 
@@ -527,20 +526,6 @@ function ReelsFeed({
       // ignore cross-origin postMessage failure
     }
   }, []);
-
-  const toggleSound = useCallback(() => {
-    setReelsMuted((prev) => {
-      const next = !prev;
-      if (next) {
-        sendYtCommand('mute');
-      } else {
-        sendYtCommand('unMute');
-        sendYtCommand('setVolume', [100]);
-        sendYtCommand('playVideo');
-      }
-      return next;
-    });
-  }, [sendYtCommand]);
 
   // Warm YouTube & media origins once so iframe handshake & HD streams start immediately
   useEffect(() => {
@@ -701,7 +686,7 @@ function ReelsFeed({
 
   return (
     <div className="relative h-full w-full bg-black">
-      {/* Desktop/Laptop top-left Back + Reels badge + Sound toggle */}
+      {/* Desktop/Laptop top-left Back + Reels badge */}
       {!isMobile && (
         <div className="absolute top-3 left-3 z-30 flex items-center gap-2 pointer-events-none">
           <button
@@ -717,19 +702,6 @@ function ReelsFeed({
           <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.08] backdrop-blur-md text-white/90">
             {mode === 'ai' ? 'AI Reels' : 'Reels'}
           </span>
-          <button
-            type="button"
-            data-compact-pill
-            data-preserve-global-button
-            onClick={toggleSound}
-            className={`pointer-events-auto h-8 px-2.5 rounded-full backdrop-blur-md inline-flex items-center gap-1.5 text-[11px] font-medium transition active:scale-95 ${
-              !reelsMuted ? '!bg-white !text-black font-semibold' : 'bg-white/[0.1] text-white hover:bg-white/[0.2]'
-            }`}
-            aria-label={reelsMuted ? 'Unmute reels' : 'Mute reels'}
-          >
-            {reelsMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-            <span>{reelsMuted ? 'Tap for sound' : 'Sound on'}</span>
-          </button>
         </div>
       )}
 
@@ -782,7 +754,7 @@ function ReelsFeed({
                 <iframe
                   ref={isActive ? activeIframeRef : undefined}
                   key={vid}
-                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=1&enablejsapi=1&playsinline=1&loop=1&playlist=${vid}&controls=1&rel=0&modestbranding=1&vq=hd1080`}
+                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=0&enablejsapi=1&playsinline=1&loop=1&playlist=${vid}&controls=1&rel=0&modestbranding=1&vq=hd1080`}
                   className="absolute inset-0 w-full h-full border-0 bg-black block scale-[1.02]"
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
@@ -790,10 +762,8 @@ function ReelsFeed({
                   onLoad={() => {
                     markReady(reel.id);
                     sendYtCommand('playVideo');
-                    if (!reelsMuted) {
-                      sendYtCommand('unMute');
-                      sendYtCommand('setVolume', [100]);
-                    }
+                    sendYtCommand('unMute');
+                    sendYtCommand('setVolume', [100]);
                   }}
                 />
               ) : null}
@@ -810,7 +780,7 @@ function ReelsFeed({
                   chatDockOpen ? 'pb-[94px]' : 'pb-[env(safe-area-inset-bottom)]'
                 }`}
               >
-                {/* Clean minimal top bar (no duplicate headline) + 1-tap Sound pill */}
+                {/* Clean minimal top bar (no duplicate headline or sound pill) */}
                 <div className="h-11 shrink-0 px-3 flex items-center justify-between gap-2 bg-black z-20">
                   <button
                     type="button"
@@ -822,24 +792,9 @@ function ReelsFeed({
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </button>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-compact-pill
-                      data-preserve-global-button
-                      onClick={toggleSound}
-                      className={`h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium transition active:scale-95 ${
-                        !reelsMuted ? '!bg-white !text-black font-semibold' : 'bg-white/[0.1] text-white'
-                      }`}
-                      aria-label={reelsMuted ? 'Unmute reel' : 'Mute reel'}
-                    >
-                      {reelsMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                      <span>{reelsMuted ? 'Sound' : 'On'}</span>
-                    </button>
-                    <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.1] text-white/90">
-                      {mode === 'ai' ? 'AI Reels' : 'Reels'}
-                    </span>
-                  </div>
+                  <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.1] text-white/90">
+                    {mode === 'ai' ? 'AI Reels' : 'Reels'}
+                  </span>
                 </div>
 
                 {/* Single clean full-bleed video viewport (no nested card, no overlapping title/badges) */}
@@ -962,6 +917,7 @@ export function NewsMediaContainer({
   const [backVisible, setBackVisible] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reelChatOpen, setReelChatOpen] = useState(false);
+  const [chatDockBottomOffset, setChatDockBottomOffset] = useState<number>(92);
   const [supaRecommendations, setSupaRecommendations] = useState<MediaNewsArticle[]>([]);
   const idleTimer = useRef<number | null>(null);
   const watchStartRef = useRef<{ key: string; at: number } | null>(null);
@@ -1024,6 +980,35 @@ export function NewsMediaContainer({
       }),
     );
   }, [isReel, reelChatOpen]);
+
+  // Track exact live bottom chat dock top edge on mobile so compact "Up Next" pill always hugs cleanly above it
+  useEffect(() => {
+    if (!isMobile || isReel) return;
+    const syncDockOffset = () => {
+      const el = document.querySelector<HTMLElement>('[data-news-chat-composer]');
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const offset = Math.max(0, Math.round(window.innerHeight - rect.top));
+      if (offset > 0) setChatDockBottomOffset(offset);
+    };
+
+    const onDockEvent = (e: Event) => {
+      const next = (e as CustomEvent<{ bottomOffset?: number }>).detail?.bottomOffset;
+      if (typeof next === 'number' && next > 0) setChatDockBottomOffset(next);
+    };
+
+    syncDockOffset();
+    const dockEl = document.querySelector<HTMLElement>('[data-news-chat-composer]');
+    const ro = typeof ResizeObserver !== 'undefined' && dockEl ? new ResizeObserver(syncDockOffset) : null;
+    if (ro && dockEl) ro.observe(dockEl);
+    window.addEventListener('averia:chat-dock-height', onDockEvent);
+    window.addEventListener('resize', syncDockOffset);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('averia:chat-dock-height', onDockEvent);
+      window.removeEventListener('resize', syncDockOffset);
+    };
+  }, [isMobile, isReel, current?.id]);
 
   // Supplement Up Next directly from Supabase `news_items` so personalized recommendations always have rich candidates
   useEffect(() => {
@@ -1359,84 +1344,93 @@ export function NewsMediaContainer({
 
         <div
           className="flex-1 min-w-0 min-h-0 overflow-y-auto"
-          style={{ paddingBottom: drawerOpen ? 'calc(44dvh + 170px)' : '170px' }}
+          style={{ paddingBottom: `${chatDockBottomOffset + (drawerOpen ? 280 : 68)}px` }}
         >
           {current.mediaType !== 'long_video' && renderStage()}
           {watchDetails}
         </div>
 
-        {/* Restored Bottom Swipe-Up "Up Next" Button/Drawer for Long Video, Image & Text (NOT Reels), cleanly above bottom chat dock */}
-        <motion.div
-          initial={{ height: 46 }}
-          animate={{ height: drawerOpen ? '44dvh' : 46 }}
-          transition={{ type: 'spring', stiffness: 320, damping: 34 }}
-          drag="y"
-          dragConstraints={{ top: 0, bottom: 0 }}
-          dragElastic={0.2}
-          onDragEnd={(_, info) => {
-            if (info.offset.y > 40) setDrawerOpen(false);
-            if (info.offset.y < -40) setDrawerOpen(true);
-          }}
-          onTouchStart={(e) => {
-            drawerTouchStartY.current = e.touches[0]?.clientY ?? null;
-          }}
-          onTouchEnd={(e) => {
-            if (drawerTouchStartY.current === null) return;
-            const endY = e.changedTouches[0]?.clientY;
-            if (typeof endY === 'number') {
-              const delta = drawerTouchStartY.current - endY;
-              if (delta > 28) setDrawerOpen(true);
-              else if (delta < -28) setDrawerOpen(false);
-            }
-            drawerTouchStartY.current = null;
-          }}
-          className="fixed inset-x-2.5 bottom-[calc(max(0.625rem,env(safe-area-inset-bottom))+96px)] z-[136] rounded-2xl border border-white/[0.18] bg-[#14141d]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
-        >
-          <button
-            type="button"
-            data-compact-pill
-            data-active={drawerOpen ? 'true' : undefined}
-            aria-expanded={drawerOpen}
-            onClick={() => setDrawerOpen((o) => !o)}
-            className={`w-full h-[46px] shrink-0 px-4 flex items-center justify-between gap-2 transition ${
-              drawerOpen
-                ? 'bg-white text-black font-semibold !bg-white !text-black'
-                : 'bg-[#1c1c28]/95 text-white hover:bg-[#242434]'
-            }`}
-            aria-label="Toggle up next"
+        {/* Compact centered white "Up Next" pill + expandable drawer dynamically anchored right above the bottom chat dock */}
+        {!drawerOpen ? (
+          <div
+            className="fixed left-1/2 -translate-x-1/2 z-[136] pointer-events-auto"
+            style={{ bottom: `${chatDockBottomOffset + 10}px` }}
+            onTouchStart={(e) => {
+              drawerTouchStartY.current = e.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (drawerTouchStartY.current === null) return;
+              const endY = e.changedTouches[0]?.clientY;
+              if (typeof endY === 'number' && drawerTouchStartY.current - endY > 20) {
+                setDrawerOpen(true);
+              }
+              drawerTouchStartY.current = null;
+            }}
           >
-            <span className="text-[12px] font-semibold">
-              {drawerOpen ? 'Up Next · Tap or swipe down' : `Up Next (${upNext.length}) · Swipe up`}
-            </span>
-            <span
-              className={`h-1.5 w-8 rounded-full shrink-0 ${
-                drawerOpen ? 'bg-black/35' : 'bg-white/45'
-              }`}
-            />
-          </button>
-
-          {drawerOpen && (
-            <>
-              <div className="px-3.5 py-2 shrink-0 border-b border-white/[0.06]">{subsectionPills}</div>
-              <div
-                ref={drawerScrollRef}
-                onScroll={handleDrawerScroll}
-                className="flex-1 min-h-0 px-3.5 pb-4 pt-2 flex gap-3 overflow-x-auto scrollbar-hide items-start"
+            <button
+              type="button"
+              data-compact-pill
+              data-active="true"
+              aria-expanded={false}
+              onClick={() => setDrawerOpen(true)}
+              className="bg-white text-black font-semibold rounded-full px-3.5 py-1 text-xs shadow-md !bg-white !text-black hover:opacity-95 active:scale-95 transition"
+              aria-label="Open Up Next"
+            >
+              Up Next
+            </button>
+          </div>
+        ) : (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            transition={{ type: 'spring', stiffness: 340, damping: 34 }}
+            style={{ bottom: `${chatDockBottomOffset + 10}px` }}
+            onTouchStart={(e) => {
+              drawerTouchStartY.current = e.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (drawerTouchStartY.current === null) return;
+              const endY = e.changedTouches[0]?.clientY;
+              if (typeof endY === 'number' && endY - drawerTouchStartY.current > 28) {
+                setDrawerOpen(false);
+              }
+              drawerTouchStartY.current = null;
+            }}
+            className="fixed inset-x-2.5 z-[136] max-h-[44dvh] rounded-2xl border border-white/[0.16] bg-[#14141d]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="shrink-0 px-3.5 py-2 flex items-center justify-center border-b border-white/[0.06]">
+              <button
+                type="button"
+                data-compact-pill
+                data-active="true"
+                aria-expanded
+                onClick={() => setDrawerOpen(false)}
+                className="bg-white text-black font-semibold rounded-full px-3.5 py-1 text-xs shadow-md !bg-white !text-black hover:opacity-95 active:scale-95 transition"
+                aria-label="Close Up Next"
               >
-                {upNext.map((a) => (
-                  <div key={a.id} className="w-72 shrink-0">
-                    <NewsMediaCard article={a} onOpen={() => openArticle(a.id)} />
-                  </div>
-                ))}
-                <div className="flex items-center justify-center w-16 h-32 shrink-0">
-                  {(loadingMore || upNext.length > 0) && (
-                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                  )}
+                Up Next
+              </button>
+            </div>
+            <div className="px-3.5 py-2 shrink-0 border-b border-white/[0.06]">{subsectionPills}</div>
+            <div
+              ref={drawerScrollRef}
+              onScroll={handleDrawerScroll}
+              className="flex-1 min-h-0 px-3.5 pb-4 pt-2 flex gap-3 overflow-x-auto scrollbar-hide items-start"
+            >
+              {upNext.map((a) => (
+                <div key={a.id} className="w-72 shrink-0">
+                  <NewsMediaCard article={a} onOpen={() => openArticle(a.id)} />
                 </div>
+              ))}
+              <div className="flex items-center justify-center w-16 h-32 shrink-0">
+                {(loadingMore || upNext.length > 0) && (
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                )}
               </div>
-            </>
-          )}
-        </motion.div>
+            </div>
+          </motion.div>
+        )}
 
         <AnimatePresence>
           {showEvidence && <EvidenceDeepDive article={current} onClose={() => setShowEvidence(false)} />}
