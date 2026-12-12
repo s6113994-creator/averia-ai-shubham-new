@@ -376,6 +376,8 @@ function ReelHtml5Video({
   src,
   poster,
   active,
+  muted,
+  onAutoMuted,
   title,
   fullBleed,
   onReady,
@@ -383,6 +385,8 @@ function ReelHtml5Video({
   src: string;
   poster: string;
   active: boolean;
+  muted: boolean;
+  onAutoMuted?: () => void;
   title: string;
   fullBleed?: boolean;
   onReady?: () => void;
@@ -392,13 +396,38 @@ function ReelHtml5Video({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (active) {
-      el.play().catch(() => {});
-    } else {
+    el.muted = muted;
+    if (!active) {
       el.pause();
       if (el.currentTime > 0) el.currentTime = 0;
+      return;
     }
-  }, [active]);
+
+    let cancelled = false;
+    const startPlayback = async () => {
+      try {
+        await el.play();
+        if (!cancelled) onReady?.();
+      } catch {
+        // Browsers block unmuted programmatic play after swipe — seamlessly fall back to muted autoplay so it never stalls at 0:00
+        if (!el.muted) {
+          el.muted = true;
+          onAutoMuted?.();
+          try {
+            await el.play();
+            if (!cancelled) onReady?.();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
+    void startPlayback();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, muted, onAutoMuted, onReady]);
 
   return (
     <video
@@ -407,6 +436,7 @@ function ReelHtml5Video({
       poster={poster}
       preload="auto"
       autoPlay={active}
+      muted={muted}
       loop
       playsInline
       disablePictureInPicture
@@ -459,8 +489,11 @@ function ReelsFeed({
   loadingMoreReels?: boolean;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [activeId, setActiveId] = useState(startId);
   const [ready, setReady] = useState<Record<string, boolean>>({});
+  // Start muted by default for YouTube iframes/HTML5 swipe autoplay so Chrome/Safari NEVER stall at 0:00, with 1-tap Sound toggle
+  const [reelsMuted, setReelsMuted] = useState(true);
   const [summaryReel, setSummaryReel] = useState<MediaNewsArticle | null>(null);
   const initialScrolledRef = useRef(false);
 
@@ -468,6 +501,30 @@ function ReelsFeed({
     const found = reels.findIndex((r) => r.id === activeId);
     return found >= 0 ? found : 0;
   }, [reels, activeId]);
+
+  const sendYtCommand = useCallback((func: string, args: unknown[] = []) => {
+    const win = activeIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+    } catch {
+      // ignore cross-origin postMessage failure
+    }
+  }, []);
+
+  const toggleSound = useCallback(() => {
+    setReelsMuted((prev) => {
+      const next = !prev;
+      if (next) {
+        sendYtCommand('mute');
+      } else {
+        sendYtCommand('unMute');
+        sendYtCommand('setVolume', [100]);
+        sendYtCommand('playVideo');
+      }
+      return next;
+    });
+  }, [sendYtCommand]);
 
   // Warm YouTube & media origins once so iframe handshake & HD streams start immediately
   useEffect(() => {
@@ -487,6 +544,15 @@ function ReelsFeed({
       links.forEach((l) => l.remove());
     };
   }, []);
+
+  // Safety fallback: never allow poster overlay to linger and hide the playing reel if onLoad/onCanPlay delays
+  useEffect(() => {
+    if (!activeId || ready[activeId]) return;
+    const timer = window.setTimeout(() => {
+      setReady((prev) => (prev[activeId] ? prev : { ...prev, [activeId]: true }));
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [activeId, ready]);
 
   // Prefetch HD poster frames for previous & next reels so swipes display crisp visuals immediately
   useEffect(() => {
@@ -619,7 +685,7 @@ function ReelsFeed({
 
   return (
     <div className="relative h-full w-full bg-black">
-      {/* Desktop/Laptop top-left Back + Reels badge (mobile places this in its own non-overlapping top strip) */}
+      {/* Desktop/Laptop top-left Back + Reels badge + Sound toggle */}
       {!isMobile && (
         <div className="absolute top-3 left-3 z-30 flex items-center gap-2 pointer-events-none">
           <button
@@ -635,6 +701,19 @@ function ReelsFeed({
           <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.08] backdrop-blur-md text-white/90">
             {mode === 'ai' ? 'AI Reels' : 'Reels'}
           </span>
+          <button
+            type="button"
+            data-compact-pill
+            data-preserve-global-button
+            onClick={toggleSound}
+            className={`pointer-events-auto h-8 px-2.5 rounded-full backdrop-blur-md inline-flex items-center gap-1.5 text-[11px] font-medium transition active:scale-95 ${
+              !reelsMuted ? '!bg-white !text-black font-semibold' : 'bg-white/[0.1] text-white hover:bg-white/[0.2]'
+            }`}
+            aria-label={reelsMuted ? 'Unmute reels' : 'Mute reels'}
+          >
+            {reelsMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            <span>{reelsMuted ? 'Tap for sound' : 'Sound on'}</span>
+          </button>
         </div>
       )}
 
@@ -679,22 +758,29 @@ function ReelsFeed({
                   src={directVideo}
                   poster={posterUrl}
                   active={isActive}
+                  muted={reelsMuted}
+                  onAutoMuted={() => setReelsMuted(true)}
                   title={reel.title}
                   fullBleed={isMobile}
                   onReady={() => markReady(reel.id)}
                 />
               ) : isActive && vid ? (
                 <iframe
+                  ref={isActive ? activeIframeRef : undefined}
                   key={vid}
-                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=0&playsinline=1&rel=0&modestbranding=1&loop=1&playlist=${vid}&vq=hd1080`}
-                  className={`absolute inset-0 w-full h-full border-0 transition-opacity duration-150 ${
-                    mediaReady ? 'opacity-100' : 'opacity-0'
-                  }`}
-                  sandbox="allow-scripts allow-same-origin allow-presentation"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&loop=1&playlist=${vid}&vq=hd1080`}
+                  className="absolute inset-0 w-full h-full border-0 bg-black"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
                   title={reel.title}
-                  onLoad={() => markReady(reel.id)}
+                  onLoad={() => {
+                    markReady(reel.id);
+                    sendYtCommand('playVideo');
+                    if (!reelsMuted) {
+                      sendYtCommand('unMute');
+                      sendYtCommand('setVolume', [100]);
+                    }
+                  }}
                 />
               ) : null}
             </>
@@ -707,11 +793,11 @@ function ReelsFeed({
                 key={reel.id}
                 data-reel-id={reel.id}
                 className={`relative h-full w-full snap-start snap-always bg-black flex flex-col overflow-hidden transition-[padding] duration-200 ${
-                  chatDockOpen ? 'pb-[86px]' : 'pb-[env(safe-area-inset-bottom)]'
+                  chatDockOpen ? 'pb-[94px]' : 'pb-[env(safe-area-inset-bottom)]'
                 }`}
               >
-                {/* Clean minimal top bar (no duplicate headline) */}
-                <div className="h-11 shrink-0 px-3 flex items-center justify-between bg-black z-20">
+                {/* Clean minimal top bar (no duplicate headline) + 1-tap Sound pill */}
+                <div className="h-11 shrink-0 px-3 flex items-center justify-between gap-2 bg-black z-20">
                   <button
                     type="button"
                     data-compact-pill
@@ -722,9 +808,24 @@ function ReelsFeed({
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </button>
-                  <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.1] text-white/90">
-                    {mode === 'ai' ? 'AI Reels' : 'Reels'}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-compact-pill
+                      data-preserve-global-button
+                      onClick={toggleSound}
+                      className={`h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium transition active:scale-95 ${
+                        !reelsMuted ? '!bg-white !text-black font-semibold' : 'bg-white/[0.1] text-white'
+                      }`}
+                      aria-label={reelsMuted ? 'Unmute reel' : 'Mute reel'}
+                    >
+                      {reelsMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                      <span>{reelsMuted ? 'Sound' : 'On'}</span>
+                    </button>
+                    <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.1] text-white/90">
+                      {mode === 'ai' ? 'AI Reels' : 'Reels'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Single clean full-bleed video viewport (no nested card, no overlapping title/badges) */}
@@ -755,38 +856,39 @@ function ReelsFeed({
             );
           }
 
-          /* ------- DESKTOP / LAPTOP REEL SLIDE: pure 9:16 card + 6 actions & title OUTSIDE card ------- */
+          /* ------- DESKTOP / LAPTOP REEL SLIDE: full top-to-bottom 9:16 card + external side info & 6 actions ------- */
           return (
             <div
               key={reel.id}
               data-reel-id={reel.id}
-              className={`relative h-full w-full snap-start snap-always bg-black flex flex-col items-center justify-center px-4 py-3 overflow-hidden transition-[padding] duration-200 ${
+              className={`relative h-full w-full snap-start snap-always bg-black flex items-center justify-center px-3 lg:px-5 py-3 overflow-hidden transition-[padding] duration-200 ${
                 chatDockOpen ? 'pb-24' : ''
               }`}
             >
-              <div className="flex items-end justify-center gap-4 min-h-0 flex-1 w-full">
-                {/* Pure unobstructed 9:16 Shorts card — ZERO text, ZERO badges, ZERO buttons inside */}
-                <div className="relative h-full max-h-[780px] aspect-[9/16] rounded-2xl overflow-hidden bg-black shadow-2xl shrink-0 border border-white/[0.08]">
+              <div className="flex items-end justify-center gap-3 lg:gap-4 h-full min-h-0 max-w-full">
+                {/* Left-side external Title & Metadata column (outside card, full wrap without clipping) */}
+                <div className="hidden md:flex flex-col justify-end w-44 lg:w-52 xl:w-64 min-w-0 shrink pb-3 pt-12 text-left">
+                  <div className="flex items-center gap-1.5 flex-wrap mb-2">
+                    <VerificationBadge score={score} isAi={reel.newsCategory === 'ai'} />
+                    <TrustScoreBadge score={score} />
+                  </div>
+                  <p className="text-[14px] lg:text-[15px] font-semibold leading-snug text-white break-words line-clamp-5">
+                    {stripHtml(reel.title)}
+                  </p>
+                  <p className="text-[11.5px] text-white/65 mt-2 truncate">
+                    {reel.source.name} · {formatNewsDate(reel.publishedAt)}
+                  </p>
+                </div>
+
+                {/* Full top-to-bottom 9:16 Shorts card — ZERO text, ZERO badges, ZERO buttons inside */}
+                <div className="relative h-full min-h-0 max-h-[calc(100dvh-1.5rem)] aspect-[9/16] rounded-2xl overflow-hidden bg-black shadow-2xl shrink-0 border border-white/[0.08]">
                   {mediaStage}
                 </div>
 
                 {/* 6 Vertical Action Buttons OUTSIDE right side of the Reel card */}
-                <div className="flex flex-col items-center gap-2.5 shrink-0 pb-1">
+                <div className="flex flex-col items-center justify-end gap-2.5 shrink-0 pb-2">
                   {renderActions(reel, true)}
                 </div>
-              </div>
-
-              {/* External Reel Title & Metadata cleanly OUTSIDE below the video card */}
-              <div className="w-full max-w-[460px] shrink-0 pt-2.5 px-1">
-                <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                  <span className="text-[12px] font-medium text-white/85">{reel.source.name}</span>
-                  <VerificationBadge score={score} isAi={reel.newsCategory === 'ai'} />
-                  <TrustScoreBadge score={score} />
-                  <span className="text-[11px] text-white/55">{formatNewsDate(reel.publishedAt)}</span>
-                </div>
-                <p className="text-[13.5px] font-medium leading-snug line-clamp-2 text-white">
-                  {stripHtml(reel.title)}
-                </p>
               </div>
             </div>
           );
@@ -1248,16 +1350,16 @@ export function NewsMediaContainer({
 
         <div
           className="flex-1 min-w-0 min-h-0 overflow-y-auto"
-          style={{ paddingBottom: drawerOpen ? 'calc(46dvh + 170px)' : '168px' }}
+          style={{ paddingBottom: drawerOpen ? 'calc(44dvh + 190px)' : '190px' }}
         >
           {current.mediaType !== 'long_video' && renderStage()}
           {watchDetails}
         </div>
 
-        {/* Restored Bottom Swipe-Up "Up Next" Button/Drawer for Long Video, Image & Text (NOT Reels), cleanly above bottom chat dock */}
+        {/* Restored Bottom Swipe-Up "Up Next" Button/Drawer for Long Video, Image & Text (NOT Reels), cleanly above bottom chat dock (including Context chip height) */}
         <motion.div
           initial={{ height: 46 }}
-          animate={{ height: drawerOpen ? '46dvh' : 46 }}
+          animate={{ height: drawerOpen ? '44dvh' : 46 }}
           transition={{ type: 'spring', stiffness: 320, damping: 34 }}
           drag="y"
           dragConstraints={{ top: 0, bottom: 0 }}
@@ -1265,7 +1367,7 @@ export function NewsMediaContainer({
             if (info.offset.y > 40) setDrawerOpen(false);
             if (info.offset.y < -40) setDrawerOpen(true);
           }}
-          className="fixed inset-x-2.5 bottom-[calc(max(0.625rem,env(safe-area-inset-bottom))+84px)] z-[134] rounded-2xl border border-white/[0.15] bg-[#14141d]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
+          className="fixed inset-x-2.5 bottom-[calc(max(0.625rem,env(safe-area-inset-bottom))+112px)] z-[136] rounded-2xl border border-white/[0.18] bg-[#14141d]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
         >
           <button
             type="button"
