@@ -81,6 +81,20 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
     });
   }, [currentIndex, articles]);
 
+  const scrollToIndex = useCallback((idx: number, behavior: ScrollBehavior = 'smooth') => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const viewportHeight = getViewportHeight();
+    isScrollingRef.current = true;
+    container.scrollTo({ top: idx * viewportHeight, behavior });
+    window.setTimeout(() => {
+      isScrollingRef.current = false;
+    }, SNAP_RELEASE_MS);
+
+    setCurrentIndex(idx);
+  }, []);
+
   // Listen for embed-disabled errors (101/150/100) and auto-skip to next playable reel
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -116,20 +130,6 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
     currentIndexRef.current = currentIndex;
     if (current) recordWatch(current);
   }, [currentIndex, current, recordWatch]);
-
-  const scrollToIndex = useCallback((idx: number, behavior: ScrollBehavior = 'smooth') => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    const viewportHeight = getViewportHeight();
-    isScrollingRef.current = true;
-    container.scrollTo({ top: idx * viewportHeight, behavior });
-    window.setTimeout(() => {
-      isScrollingRef.current = false;
-    }, SNAP_RELEASE_MS);
-
-    setCurrentIndex(idx);
-  }, []);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));

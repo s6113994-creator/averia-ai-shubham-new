@@ -41,6 +41,12 @@ const AVERIA_CHAT_URL = `${SUPABASE_BASE_URL}/functions/v1/averia-ai`;
 
 const MOBILE_ROTATING_PLACEHOLDERS = ['Ask Averia', 'Drop news', 'Attach file'] as const;
 
+const MODEL_OPTIONS: Array<{ id: DockModel; label: string; dot: string; desc: string }> = [
+  { id: 'intelligence', label: 'Intelligence', dot: 'bg-cyan-400', desc: '10-rule & multi-agent forensic verification' },
+  { id: 'ignite', label: 'Ignite', dot: 'bg-yellow-400', desc: 'Fast conversational Q&A' },
+  { id: 'synthesis', label: 'Synthesis', dot: 'bg-purple-400', desc: 'Creative & visual analysis' },
+];
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
