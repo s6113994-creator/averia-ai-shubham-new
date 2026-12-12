@@ -3,7 +3,7 @@ import { AnimatePresence } from 'framer-motion';
 import {
   Bookmark, Heart, Share2,
   Image as ImageIcon, FileText, Headphones, Link as LinkIcon,
-  Play, Search,
+  Play, Search, Film, Smartphone,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -54,6 +54,8 @@ interface NewsMediaCardProps {
 
 function MediaBadge({ type }: { type: string }) {
   const config: Record<string, { icon: React.ReactNode; label: string; className: string }> = {
+    long_video: { icon: <Film className="h-3 w-3" />, label: 'Video', className: 'bg-white/[0.08] text-foreground/90' },
+    short_video: { icon: <Smartphone className="h-3 w-3" />, label: 'Reel', className: 'bg-white/[0.08] text-foreground/90' },
     image: { icon: <ImageIcon className="h-3 w-3" />, label: 'Image', className: 'bg-white/[0.08] text-foreground/90' },
     text: { icon: <FileText className="h-3 w-3" />, label: 'Text', className: 'bg-white/[0.08] text-foreground/90' },
     audio: { icon: <Headphones className="h-3 w-3" />, label: 'Audio', className: 'bg-white/[0.08] text-foreground/90' },
@@ -173,7 +175,7 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
               (e.target as HTMLImageElement).src = '/placeholder.svg';
             }}
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
         </div>
       )}
 
@@ -188,8 +190,8 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
               (e.target as HTMLImageElement).src = '/placeholder.svg';
             }}
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
-          <div className="absolute inset-0 flex items-center justify-center">
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div className="h-10 w-10 rounded-full bg-primary/85 flex items-center justify-center backdrop-blur-sm">
               <Play className="h-5 w-5 text-primary-foreground ml-0.5" />
             </div>

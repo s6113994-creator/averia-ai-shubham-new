@@ -9,8 +9,8 @@ interface VerificationBadgeProps {
 
 /**
  * Consistent monochrome/category chip for news cards & viewer headers:
- * - AI category -> "AI"
- * - Non-AI category -> "Non-AI"
+ * - AI category -> "AI Assist"
+ * - Trusted category -> "Trusted"
  */
 export function VerificationBadge({ score, isAi, className = '' }: VerificationBadgeProps) {
   if (score < 40 && !isAi) return null;
@@ -19,10 +19,10 @@ export function VerificationBadge({ score, isAi, className = '' }: VerificationB
     return (
       <span
         className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-sky-500/15 text-sky-300 ${className}`}
-        title="Verified AI Content"
+        title="Verified AI Assist Content"
       >
         <Cpu className="h-3 w-3" />
-        AI
+        AI Assist
       </span>
     );
   }
@@ -30,10 +30,10 @@ export function VerificationBadge({ score, isAi, className = '' }: VerificationB
   return (
     <span
       className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-white/[0.08] text-foreground ${className}`}
-      title="Verified Non-AI Reporting"
+      title="Verified Trusted Reporting"
     >
       <ShieldCheck className="h-3 w-3" />
-      Non-AI
+      Trusted
     </span>
   );
 }

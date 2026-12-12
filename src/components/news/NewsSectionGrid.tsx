@@ -76,7 +76,9 @@ interface NewsSectionGridProps {
   searchingLive?: boolean;
   onActiveArticleChange?: (article: MediaNewsArticle | null) => void;
   externalOpenArticle?: MediaNewsArticle | null;
+  externalArticlePool?: MediaNewsArticle[];
   onExternalArticleHandled?: () => void;
+  onExternalViewerClose?: () => void;
 }
 
 
@@ -475,7 +477,9 @@ export function NewsSectionGrid({
   searchingLive = false,
   onActiveArticleChange,
   externalOpenArticle,
+  externalArticlePool,
   onExternalArticleHandled,
+  onExternalViewerClose,
   onUserNewsCreated,
 }: NewsSectionGridProps & { onUserNewsCreated?: (article: MediaNewsArticle) => void }) {
   const [internalView, setInternalView] = useState<NewsTopTab>('non_ai');
@@ -619,8 +623,8 @@ export function NewsSectionGrid({
   const renderEmptyState = () => (
     <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
       {activeView === 'ai'
-        ? 'No AI-generated or AI-focused items matched in this view yet.'
-        : 'No Non-AI items matched in this view yet.'}
+        ? 'No AI Assist items matched in this view yet.'
+        : 'No Trusted items matched in this view yet.'}
     </div>
   );
 
@@ -763,13 +767,21 @@ export function NewsSectionGrid({
         {openId && (
           <NewsMediaContainer
             articles={
-              externalArticle && !currentArticles.some((a) => a.id === externalArticle.id)
-                ? [externalArticle, ...currentArticles]
-                : currentArticles
+              externalArticle && externalArticlePool && externalArticlePool.length > 0
+                ? externalArticlePool
+                : externalArticle && !currentArticles.some((a) => a.id === externalArticle.id)
+                  ? [externalArticle, ...currentArticles]
+                  : currentArticles
             }
             initialId={openId}
             mode={activeView}
-            onClose={() => { setOpenId(null); setExternalArticle(null); onActiveArticleChange?.(null); }}
+            onClose={() => {
+              const hadExternal = Boolean(externalArticle);
+              setOpenId(null);
+              setExternalArticle(null);
+              onActiveArticleChange?.(null);
+              if (hadExternal) onExternalViewerClose?.();
+            }}
             onActiveArticleChange={(a) => onActiveArticleChange?.(a)}
             hasMoreReels={activeView === 'ai' ? Boolean(hasMoreAi) : Boolean(hasMoreVideos?.short)}
             onLoadMore={(type) => {

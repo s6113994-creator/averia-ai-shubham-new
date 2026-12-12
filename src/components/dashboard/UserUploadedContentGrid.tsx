@@ -277,7 +277,7 @@ export function UserUploadedContentGrid({
                                 }`}
                               >
                                 {isAi ? <Cpu className="h-2.5 w-2.5" /> : <ShieldCheck className="h-2.5 w-2.5" />}
-                                {isAi ? 'AI' : 'Non-AI'}
+                                {isAi ? 'AI Assist' : 'Trusted'}
                               </span>
                             </div>
                           )}
@@ -294,7 +294,7 @@ export function UserUploadedContentGrid({
                                     }`}
                                   >
                                     {isAi ? <Cpu className="h-2.5 w-2.5" /> : <ShieldCheck className="h-2.5 w-2.5" />}
-                                    {isAi ? 'AI' : 'Non-AI'}
+                                    {isAi ? 'AI Assist' : 'Trusted'}
                                   </span>
                                   <span className="text-[11px] text-muted-foreground">{item.trustScore}%</span>
                                 </div>

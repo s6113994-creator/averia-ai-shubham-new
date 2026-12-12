@@ -227,7 +227,7 @@ export function CreateNewsModal({ open, onOpenChange, onCreated }: CreateNewsMod
 
       window.dispatchEvent(new CustomEvent('averia:user-content-created', { detail: { article, row: dbRow } }));
       onCreated?.(article);
-      toast.success(`Published to ${article.newsCategory === 'ai' ? 'AI' : 'Non-AI'} feed!`);
+      toast.success(`Published to ${article.newsCategory === 'ai' ? 'AI Assist' : 'Trusted'} feed!`);
       handleClose(false);
     } finally {
       setCreating(false);
@@ -342,7 +342,7 @@ export function CreateNewsModal({ open, onOpenChange, onCreated }: CreateNewsMod
             <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-300">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4" />
-                10-Rule Verification Passed · {verifiedRow.category === 'ai' ? 'AI' : 'Non-AI'}
+                10-Rule Verification Passed · {verifiedRow.category === 'ai' ? 'AI Assist' : 'Trusted'}
               </span>
               <span>{verifiedRow.confidence_score}% confidence</span>
             </div>

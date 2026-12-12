@@ -49,7 +49,7 @@ function stripCdataAndTags(raw: string): string {
 function scoreCandidateRelevance(candidate: RawNewsCandidate, query: string): number {
   const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
   const tokens = phrase
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 2 && !['the', 'and', 'for', 'news', 'ji', 'video', 'shorts'].includes(t));
   const activeTokens = tokens.length > 0 ? tokens : phrase.split(/\s+/).filter(Boolean);
@@ -127,10 +127,18 @@ async function fetchLiveNewsApiSearch(query: string, keys: string[], errors: str
 
 async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: string[]): Promise<RawNewsCandidate[]> {
   if (!apiKey) return [];
+  const hasHindiScript = /[\u0900-\u097F]/.test(query);
   const discovered = new Map<string, { snippet: any; expectedType: 'long_video' | 'short_video' }>();
-  const specs: Array<{ q: string; duration: 'medium' | 'short'; expectedType: 'long_video' | 'short_video'; maxResults: number }> = [
-    { q: query, duration: 'medium', expectedType: 'long_video', maxResults: 7 },
-    { q: `${query} #shorts`, duration: 'short', expectedType: 'short_video', maxResults: 5 },
+  const specs: Array<{
+    q: string;
+    duration: 'medium' | 'short';
+    expectedType: 'long_video' | 'short_video';
+    maxResults: number;
+    lang: string;
+  }> = [
+    { q: query, duration: 'medium', expectedType: 'long_video', maxResults: 10, lang: hasHindiScript ? 'hi' : 'en' },
+    { q: `${query} #shorts`, duration: 'short', expectedType: 'short_video', maxResults: 8, lang: hasHindiScript ? 'hi' : 'en' },
+    { q: `${query} Hindi India news`, duration: 'medium', expectedType: 'long_video', maxResults: 7, lang: 'hi' },
   ];
 
   for (const spec of specs) {
@@ -141,7 +149,8 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
         type: 'video',
         maxResults: String(spec.maxResults),
         order: 'relevance',
-        relevanceLanguage: 'en',
+        regionCode: 'IN',
+        relevanceLanguage: spec.lang,
         videoDuration: spec.duration,
         videoEmbeddable: 'true',
         safeSearch: 'moderate',
@@ -232,9 +241,9 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
   return results;
 }
 
-async function fetchGoogleNewsRssFallback(query: string): Promise<RawNewsCandidate[]> {
+async function fetchGoogleNewsRssLocale(query: string, hl: string, gl: string, ceid: string): Promise<RawNewsCandidate[]> {
   try {
-    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
     const res = await fetchTimed(url, { headers: { Accept: 'application/xml, text/xml' } });
     if (!res.ok) return [];
     const xml = await res.text();
@@ -275,6 +284,15 @@ async function fetchGoogleNewsRssFallback(query: string): Promise<RawNewsCandida
   }
 }
 
+async function fetchGoogleNewsRssFallback(query: string): Promise<RawNewsCandidate[]> {
+  const [indiaEn, indiaHi, globalEn] = await Promise.all([
+    fetchGoogleNewsRssLocale(query, 'en-IN', 'IN', 'IN:en'),
+    fetchGoogleNewsRssLocale(query, 'hi', 'IN', 'IN:hi'),
+    fetchGoogleNewsRssLocale(query, 'en-US', 'US', 'US:en'),
+  ]);
+  return [...indiaEn, ...indiaHi, ...globalEn];
+}
+
 export interface SearchSyncResult {
   ok: boolean;
   query: string;
@@ -300,8 +318,8 @@ export async function runLiveSearchSync(rawQuery: string, maxItems = 25): Promis
     fetchLiveYouTubeSearch(query, keys.youtubeApiKey, errors),
   ]);
 
-  let combined = [...newsItems, ...ytItems];
-  if (combined.length < 10) {
+  let combined = [...ytItems, ...newsItems];
+  if (combined.length < maxItems) {
     const rssItems = await fetchGoogleNewsRssFallback(query);
     combined = [...combined, ...rssItems];
   }

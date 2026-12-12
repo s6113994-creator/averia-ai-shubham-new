@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Plus, Send, X, Newspaper, FileText, Image as ImageIcon,
+  Plus, ArrowUp, X, Newspaper, FileText, Image as ImageIcon,
   Video, Music, File as FileIcon, Loader2, ArrowUpRight, ChevronDown, Check,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { useScope } from '@/lib/scope';
 import { getAllAvailableGeminiKeys, streamConversationalDirect } from '@/lib/genesisDirectEngine';
 import { toast } from 'sonner';
@@ -38,11 +39,7 @@ interface NewsAveriaChatDockProps {
 const SUPABASE_BASE_URL = (import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co').replace(/\/+$/, '');
 const AVERIA_CHAT_URL = `${SUPABASE_BASE_URL}/functions/v1/averia-ai`;
 
-const MODEL_OPTIONS: Array<{ id: DockModel; label: string; dot: string; desc: string }> = [
-  { id: 'intelligence', label: 'Intelligence', dot: 'bg-cyan-400', desc: '10-rule & multi-agent forensic verification' },
-  { id: 'ignite', label: 'Ignite', dot: 'bg-yellow-400', desc: 'Fast conversational Q&A' },
-  { id: 'synthesis', label: 'Synthesis', dot: 'bg-purple-400', desc: 'Creative & visual analysis' },
-];
+const MOBILE_ROTATING_PLACEHOLDERS = ['Ask Averia', 'Drop news', 'Attach file'] as const;
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -82,16 +79,16 @@ function formatNewsContextBlock(article: MediaNewsArticle): string {
   return lines.filter(Boolean).join('\n');
 }
 
-export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockProps) {
+export function NewsAveriaChatDock({ activeArticleContext: _unusedActiveContext }: NewsAveriaChatDockProps) {
   const { user } = useAuth();
   const scope = useScope();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
 
   const [input, setInput] = useState('');
   const [selectedModel, setSelectedModel] = useState<DockModel>('intelligence');
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [droppedNews, setDroppedNews] = useState<MediaNewsArticle | null>(null);
-  const [dismissedActiveId, setDismissedActiveId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<DockAttachment[]>([]);
   const [isDraggingCardOrFile, setIsDraggingCardOrFile] = useState(false);
   const [globalCardDragging, setGlobalCardDragging] = useState(false);
@@ -101,11 +98,50 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   const [convId, setConvId] = useState<string | null>(null);
   const [mediaViewerOpen, setMediaViewerOpen] = useState(false);
   const [dockVisible, setDockVisible] = useState(true);
+  const [placeholderIdx, setPlaceholderIdx] = useState(0);
+  const [areaBounds, setAreaBounds] = useState<{ left: number; right: number }>({ left: 0, right: 0 });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const id = window.setInterval(() => {
+      setPlaceholderIdx((i) => (i + 1) % MOBILE_ROTATING_PLACEHOLDERS.length);
+    }, 7000);
+    return () => window.clearInterval(id);
+  }, [isMobile]);
+
+  useEffect(() => {
+    const updateBounds = () => {
+      if (typeof window === 'undefined' || window.innerWidth < 768) {
+        setAreaBounds({ left: 0, right: 0 });
+        return;
+      }
+      if (mediaViewerOpen) {
+        const rightRail = window.innerWidth >= 1280 ? 360 : window.innerWidth >= 1024 ? 330 : 0;
+        setAreaBounds({ left: 0, right: rightRail });
+        return;
+      }
+      const sidebarEl = document.querySelector<HTMLElement>('[data-app-sidebar]');
+      const leftOffset = sidebarEl ? Math.max(0, Math.round(sidebarEl.getBoundingClientRect().right)) : 0;
+      setAreaBounds({ left: leftOffset, right: 0 });
+    };
+
+    updateBounds();
+    const sidebarEl = document.querySelector<HTMLElement>('[data-app-sidebar]');
+    const ro = typeof ResizeObserver !== 'undefined' && sidebarEl ? new ResizeObserver(updateBounds) : null;
+    if (ro && sidebarEl) ro.observe(sidebarEl);
+    sidebarEl?.addEventListener('transitionend', updateBounds);
+    window.addEventListener('resize', updateBounds);
+    return () => {
+      ro?.disconnect();
+      sidebarEl?.removeEventListener('transitionend', updateBounds);
+      window.removeEventListener('resize', updateBounds);
+    };
+  }, [mediaViewerOpen]);
 
   useEffect(() => {
     const publishHeight = () => {
@@ -128,7 +164,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
       ro?.disconnect();
       window.removeEventListener('resize', publishHeight);
     };
-  }, [dockVisible, input, attachments.length, isDraggingCardOrFile, globalCardDragging, activeArticleContext?.id, droppedNews?.id, dismissedActiveId]);
+  }, [dockVisible, input, attachments.length, isDraggingCardOrFile, globalCardDragging, droppedNews?.id, areaBounds.left, areaBounds.right]);
 
   useEffect(() => {
     const onViewerState = (e: Event) => {
@@ -155,27 +191,14 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
     return () => window.removeEventListener('averia:news-drag-state', onDragState);
   }, []);
 
-  const prevActiveIdRef = useRef<string | null>(null);
-
-  // Immediately clear any previously dropped card & reset dismissal whenever user opens/switches to a different news item
-  useEffect(() => {
-    const nextId = activeArticleContext?.id ?? null;
-    if (nextId !== prevActiveIdRef.current) {
-      prevActiveIdRef.current = nextId;
-      setDroppedNews(null);
-      setDismissedActiveId(null);
-    }
-  }, [activeArticleContext?.id]);
-
   useEffect(() => {
     if (popupOpen) {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, popupOpen]);
 
-  const effectiveContextNews: MediaNewsArticle | null =
-    droppedNews ||
-    (activeArticleContext && activeArticleContext.id !== dismissedActiveId ? activeArticleContext : null);
+  // Only attach news when the user explicitly drags & drops a news card into the chatbox
+  const effectiveContextNews: MediaNewsArticle | null = droppedNews;
 
   const addLocalFiles = useCallback(async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -522,14 +545,18 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
 
   if (!dockVisible) return null;
 
+  const activePlaceholder = isMobile
+    ? MOBILE_ROTATING_PLACEHOLDERS[placeholderIdx]
+    : 'Ask Averia AI, drop news, or attach...';
+
   return (
     <div
-      className={`fixed bottom-[max(0.625rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 ${
+      style={{ left: `${areaBounds.left}px`, right: `${areaBounds.right}px` }}
+      className={`fixed bottom-[max(1.25rem,calc(env(safe-area-inset-bottom)+1rem))] sm:bottom-6 ${
         popupOpen ? 'z-[145]' : 'z-[135]'
-      } w-[calc(100%-1rem)] sm:w-[calc(100%-1.5rem)] max-w-2xl pointer-events-none transition-[left] duration-200 ${
-        mediaViewerOpen ? 'lg:left-[calc(50%-165px)] xl:left-[calc(50%-180px)]' : ''
-      }`}
+      } flex flex-col items-center pointer-events-none transition-[left,right] duration-200`}
     >
+      <div className="w-[calc(100%-2.75rem)] sm:w-[calc(100%-2rem)] max-w-2xl mx-auto">
       {/* Mid-Screen Centered Response Popup (Closed by default) */}
       <AnimatePresence>
         {popupOpen && (
@@ -634,17 +661,14 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
               <div className="inline-flex items-center gap-1.5 max-w-[260px] rounded-full bg-white/[0.08] border border-white/[0.1] pl-2.5 pr-1.5 py-0.5 text-[10.5px] text-foreground">
                 <Newspaper className="h-3 w-3 shrink-0 text-cyan-400" />
                 <span className="truncate font-medium">
-                  {droppedNews ? effectiveContextNews.title : `Context: ${effectiveContextNews.title}`}
+                  {effectiveContextNews.title}
                 </span>
                 <button
                   type="button"
                   data-compact-pill
-                  onClick={() => {
-                    setDroppedNews(null);
-                    if (activeArticleContext) setDismissedActiveId(activeArticleContext.id);
-                  }}
+                  onClick={() => setDroppedNews(null)}
                   className="h-4 w-4 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
-                  aria-label="Remove news context"
+                  aria-label="Remove attached news"
                 >
                   <X className="h-2.5 w-2.5" />
                 </button>
@@ -682,8 +706,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
           </div>
         )}
 
-        {/* Composer Input Row — Compact on mobile so bottom-[96px] Up Next stays clear above */}
-        <div className="flex items-end gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2.5 min-h-[52px] sm:min-h-[64px]">
+        {/* Composer Input Row — Elevated, slim horizontal mobile inset & taller Gemini-style proportions */}
+        <div className="flex items-end gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2.5 sm:py-3 min-h-[60px] sm:min-h-[68px]">
           <button
             type="button"
             data-compact-pill
@@ -718,8 +742,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
               }
             }}
             rows={1}
-            placeholder="Ask Averia AI, drop news, or attach..."
-            className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2 px-1.5 text-[14.5px] sm:text-[15px] leading-relaxed min-h-[40px] sm:min-h-[44px] max-h-32 overflow-y-auto thin-scroll placeholder:text-muted-foreground"
+            placeholder={activePlaceholder}
+            className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2 px-1.5 text-[14.5px] sm:text-[15px] leading-relaxed min-h-[42px] sm:min-h-[44px] max-h-32 overflow-y-auto thin-scroll placeholder:text-muted-foreground"
           />
 
           {/* Intelligence Model Selector Pill */}
@@ -798,9 +822,10 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
             }`}
             aria-label="Send to Averia AI"
           >
-            {isStreaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            {isStreaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-[18px] w-[18px] stroke-[2.25]" />}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

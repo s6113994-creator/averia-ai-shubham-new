@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Search, RefreshCw, Plus, X, ChevronDown, Check, History } from 'lucide-react';
+import { Search, RefreshCw, Plus, X, ChevronDown, Check, History, ArrowLeft, Loader2 } from 'lucide-react';
 import { NewsAveriaChatDock } from '@/components/news/NewsAveriaChatDock';
+import { NewsMediaCard } from '@/components/news/NewsMediaCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -32,6 +33,8 @@ import {
 } from '@/lib/newsFeedClient';
 import { isArticlePlayable, subscribeBlockedVideos } from '@/lib/playableMedia';
 import { stripHtml } from '@/lib/text';
+import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
+import { buildUserBehaviorProfile, rankFeedByUserBehavior, recordSearchInterestSignal } from '@/lib/upNextRecommender';
 
 const categories: { value: NewsCategory | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -47,7 +50,7 @@ const categories: { value: NewsCategory | 'all'; label: string }[] = [
 const LOCALSTORAGE_KEY = 'averia_news_cache';
 const LOCALSTORAGE_TTL = 10 * 60 * 1000; // 10 minutes
 const SEARCH_HISTORY_KEY = 'averia.news.searchHistory';
-const MAX_SEARCH_HISTORY = 10;
+const MAX_SEARCH_HISTORY = 15;
 
 function loadSearchHistory(): string[] {
   try {
@@ -120,19 +123,28 @@ function strictMergeDedup(existing: MediaNewsArticle[], incoming: MediaNewsArtic
 export default function News() {
   const { user } = useAuth();
   const location = useLocation();
+  const { likedItems, savedItems, watchHistory } = useUserNewsActivity();
+  const userBehaviorProfile = useMemo(
+    () => buildUserBehaviorProfile({ likedItems, savedItems, watchHistory }),
+    [likedItems, savedItems, watchHistory],
+  );
+  const behaviorProfileRef = useRef(userBehaviorProfile);
+  behaviorProfileRef.current = userBehaviorProfile;
   const [realNews, setRealNews] = useState<MediaNewsArticle[]>(() => (loadFromLocalStorage() || []).filter(isCleanHighSignalArticle));
   const [aiNews, setAiNews] = useState<MediaNewsArticle[]>([]);
   const [activeArticleContext, setActiveArticleContext] = useState<MediaNewsArticle | null>(null);
   const [externalOpenArticle, setExternalOpenArticle] = useState<MediaNewsArticle | null>(
     () => ((location.state as any)?.openArticle as MediaNewsArticle | undefined) || null,
   );
+  const [searchArticlePool, setSearchArticlePool] = useState<MediaNewsArticle[]>([]);
+  const [searchSuspended, setSearchSuspended] = useState(false);
   const [activeView, setActiveView] = useState<NewsTopTab>('non_ai');
   const [activeMediaTab, setActiveMediaTab] = useState<string>('long_video');
   const [feedSeed, setFeedSeed] = useState<number>(() => createFeedSeed());
   const [initialFeedLoaded, setInitialFeedLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [unifiedSearchItems, setUnifiedSearchItems] = useState<MediaNewsArticle[]>([]);
+  const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('');
+  const [searchPageResults, setSearchPageResults] = useState<MediaNewsArticle[]>([]);
   const lastSyncedSearchRef = useRef<string>('');
   const searchRequestIdRef = useRef<number>(0);
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -183,7 +195,7 @@ export default function News() {
     const unsub = subscribeBlockedVideos(() => {
       setRealNews((prev) => prev.filter(isArticlePlayable));
       setAiNews((prev) => prev.filter(isArticlePlayable));
-      setUnifiedSearchItems((prev) => prev.filter(isArticlePlayable));
+      setSearchPageResults((prev) => prev.filter(isArticlePlayable));
     });
     return unsub;
   }, []);
@@ -208,6 +220,8 @@ export default function News() {
 
   const openFreshSearchModal = useCallback(() => {
     setSearchQuery('');
+    setSearchSuspended(false);
+    setSearchArticlePool([]);
     setSearchFocused(true);
     setSearchOpen(true);
   }, []);
@@ -218,28 +232,142 @@ export default function News() {
     return () => window.removeEventListener('averia:open-news-search', onOpenSearchEvent);
   }, [openFreshSearchModal]);
 
+  const runLiveSearch = useCallback(async (queryText: string, forceSync = false) => {
+    const q = queryText.trim();
+    if (!q) return;
+    const reqId = ++searchRequestIdRef.current;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
+    // Dedicated Search Page 25-item batch flow (does NOT pollute News home feed)
+    setSearchSubmittedQuery(q);
+    setSearchPageResults([]);
+    setLiveSearching(true);
+    try {
+      // 1. Search Supabase first across Trusted & AI Assist stores
+      const initialDbMatches = (await searchNewsItemsSupabaseFirst({
+        query: q,
+        category: 'all',
+        limit: SEARCH_BATCH_SIZE,
+      }))
+        .map(normalizeDisplayArticle)
+        .filter(isCleanHighSignalArticle)
+        .filter(isArticlePlayable);
+
+      if (reqId !== searchRequestIdRef.current) return;
+      if (initialDbMatches.length > 0) {
+        setSearchPageResults(initialDbMatches);
+      }
+
+      // 2–4. When Supabase lacks enough targeted matches (<12), fetch via YouTube/Base 3 -> Genesis 10 subagents/10 rules -> store by category in Supabase
+      const normalizedKey = q.toLowerCase();
+      let syncedFallbackItems: MediaNewsArticle[] = [];
+      if (initialDbMatches.length < 12 || forceSync || lastSyncedSearchRef.current !== normalizedKey) {
+        lastSyncedSearchRef.current = normalizedKey;
+        try {
+          const syncResp = await fetch('/api/news/search-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({ query: q, maxItems: SEARCH_BATCH_SIZE }),
+          });
+          if (syncResp.ok) {
+            const syncPayload = await syncResp.json().catch(() => null);
+            if (Array.isArray(syncPayload?.items)) {
+              syncedFallbackItems = syncPayload.items
+                .map(mapNewsItemRow)
+                .map(normalizeDisplayArticle)
+                .filter(isCleanHighSignalArticle)
+                .filter(isArticlePlayable);
+            }
+          }
+        } catch {
+          // Continue with Supabase/edge fallback cleanly
+        }
+      }
+
+      if (reqId !== searchRequestIdRef.current) return;
+
+      // 5. Re-query refreshed Supabase store for final clean 25-item Search batch
+      const dbMatches = await searchNewsItemsSupabaseFirst({
+        query: q,
+        category: 'all',
+        limit: SEARCH_BATCH_SIZE,
+      });
+
+      if (reqId !== searchRequestIdRef.current) return;
+      let finalMatches = dbMatches.length > 0 ? dbMatches : syncedFallbackItems;
+
+      if (finalMatches.length === 0) {
+        const [newsRes, ytLongRes, ytShortRes] = await Promise.allSettled([
+          supabase.functions.invoke('fetch-news', {
+            body: {
+              category: 'general',
+              pageSize: SEARCH_BATCH_SIZE,
+              page: 1,
+              query: q,
+              bypassCache: true,
+            },
+          }),
+          fetchTrendingVideos('long', 10, null, `${q} news`),
+          fetchTrendingVideos('short', 8, null, `${q} shorts`),
+        ]);
+        const fallbackItems: MediaNewsArticle[] = [];
+        const nowISO = new Date().toISOString();
+        const newsData = newsRes.status === 'fulfilled' ? newsRes.value.data : null;
+        if (newsData?.success && Array.isArray(newsData.articles)) {
+          for (const a of newsData.articles) {
+            fallbackItems.push({
+              ...a,
+              mediaType: a.mediaType || classifyMediaType(a),
+              isDebunked: false,
+              _source: 'live',
+              _fetchedAt: nowISO,
+            });
+          }
+        }
+        if (ytLongRes.status === 'fulfilled') fallbackItems.push(...ytLongRes.value.articles);
+        if (ytShortRes.status === 'fulfilled') fallbackItems.push(...ytShortRes.value.articles);
+        finalMatches = fallbackItems;
+      }
+
+      if (reqId !== searchRequestIdRef.current) return;
+      const cleanMatches = finalMatches
+        .map(normalizeDisplayArticle)
+        .filter(isCleanHighSignalArticle)
+        .filter(isArticlePlayable)
+        .slice(0, SEARCH_BATCH_SIZE);
+      setSearchPageResults(cleanMatches);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && reqId === searchRequestIdRef.current) {
+        toast.error('Search failed. Showing available results.');
+      }
+    } finally {
+      if (reqId === searchRequestIdRef.current) {
+        setLiveSearching(false);
+      }
+    }
+  }, []);
+
   const submitSearchQuery = useCallback((rawQuery: string) => {
     const q = rawQuery.trim();
-    if (q) {
-      recordSearchHistory(q);
-      setUnifiedSearchItems([]);
-      setActiveMediaTab('all');
-    }
+    if (!q) return;
+    recordSearchHistory(q);
+    recordSearchInterestSignal(q);
     lastSyncedSearchRef.current = '';
-    setSearchQuery(q);
-    setDebouncedSearchQuery(q);
-    setSearchOpen(false);
-  }, [recordSearchHistory]);
+    setSearchFocused(false);
+    setSearchQuery('');
+    setSearchOpen(true);
+    void runLiveSearch(q, false);
+  }, [recordSearchHistory, runLiveSearch]);
 
-  useEffect(() => {
-    if (!searchOpen) {
-      setSearchFocused(false);
-      return;
-    }
-    setSearchFocused(true);
-    const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [searchOpen]);
+  const handleOpenSearchCard = useCallback((article: MediaNewsArticle) => {
+    setSearchArticlePool([article, ...searchPageResults.filter((x) => x.id !== article.id)]);
+    setSearchSuspended(true);
+    setSearchOpen(false);
+    setExternalOpenArticle(article);
+  }, [searchPageResults]);
 
   const buildNewsCacheKey = useCallback((page: number, pageSize: number) => {
     const categoryKey = selectedCategory === 'all' ? 'general' : selectedCategory;
@@ -387,127 +515,6 @@ export default function News() {
     [feedSeed, selectedCategory, applySupabasePage]
   );
 
-  const runLiveSearch = useCallback(async (queryText: string, forceSync = false) => {
-    const q = queryText.trim();
-    if (!q) return;
-    const reqId = ++searchRequestIdRef.current;
-    searchAbortRef.current?.abort();
-    const controller = new AbortController();
-    searchAbortRef.current = controller;
-
-    // Clear stale cards from any previous query before starting targeted search
-    setUnifiedSearchItems([]);
-    setLiveSearching(true);
-    try {
-      // STEP 5.1: Query Supabase first with strict relevance across title, description, tags, and content
-      const initialDbMatches = (await searchNewsItemsSupabaseFirst({
-        query: q,
-        topic: selectedCategory === 'all' ? undefined : selectedCategory,
-        limit: SEARCH_BATCH_SIZE,
-      }))
-        .map(normalizeDisplayArticle)
-        .filter(isCleanHighSignalArticle)
-        .filter(isArticlePlayable);
-
-      if (reqId !== searchRequestIdRef.current) return;
-      if (initialDbMatches.length > 0) {
-        setUnifiedSearchItems(initialDbMatches);
-        setRealNews(initialDbMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
-        setAiNews(initialDbMatches.filter(isStrictAiArticle));
-      }
-
-      // STEP 5.2–5.4: When Supabase lacks sufficient targeted matches (<12), call Base 3 -> Genesis (10 subagents, 10 rules) -> Supabase lifetime upsert
-      const normalizedKey = q.toLowerCase();
-      let syncedFallbackItems: MediaNewsArticle[] = [];
-      if (initialDbMatches.length < 12 || forceSync || lastSyncedSearchRef.current !== normalizedKey) {
-        lastSyncedSearchRef.current = normalizedKey;
-        try {
-          const syncResp = await fetch('/api/news/search-sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({ query: q, maxItems: SEARCH_BATCH_SIZE }),
-          });
-          if (syncResp.ok) {
-            const syncPayload = await syncResp.json().catch(() => null);
-            if (Array.isArray(syncPayload?.items)) {
-              syncedFallbackItems = syncPayload.items
-                .map(mapNewsItemRow)
-                .map(normalizeDisplayArticle)
-                .filter(isCleanHighSignalArticle)
-                .filter(isArticlePlayable);
-            }
-          }
-        } catch {
-          // Continue with Supabase/edge fallback cleanly
-        }
-      }
-
-      if (reqId !== searchRequestIdRef.current) return;
-
-      // Re-query refreshed Supabase lifetime store for a clean 25-item batch
-      const dbMatches = await searchNewsItemsSupabaseFirst({
-        query: q,
-        topic: selectedCategory === 'all' ? undefined : selectedCategory,
-        limit: SEARCH_BATCH_SIZE,
-      });
-
-      if (reqId !== searchRequestIdRef.current) return;
-      let finalMatches = dbMatches.length > 0 ? dbMatches : syncedFallbackItems;
-
-      if (finalMatches.length === 0) {
-        const [newsRes, ytLongRes, ytShortRes] = await Promise.allSettled([
-          supabase.functions.invoke('fetch-news', {
-            body: {
-              category: selectedCategory === 'all' ? 'general' : selectedCategory,
-              pageSize: SEARCH_BATCH_SIZE,
-              page: 1,
-              query: q,
-              bypassCache: true,
-            },
-          }),
-          fetchTrendingVideos('long', 8, null, `${q} news`),
-          fetchTrendingVideos('short', 6, null, `${q} shorts`),
-        ]);
-        const fallbackItems: MediaNewsArticle[] = [];
-        const nowISO = new Date().toISOString();
-        const newsData = newsRes.status === 'fulfilled' ? newsRes.value.data : null;
-        if (newsData?.success && Array.isArray(newsData.articles)) {
-          for (const a of newsData.articles) {
-            fallbackItems.push({
-              ...a,
-              mediaType: a.mediaType || classifyMediaType(a),
-              isDebunked: false,
-              _source: 'live',
-              _fetchedAt: nowISO,
-            });
-          }
-        }
-        if (ytLongRes.status === 'fulfilled') fallbackItems.push(...ytLongRes.value.articles);
-        if (ytShortRes.status === 'fulfilled') fallbackItems.push(...ytShortRes.value.articles);
-        finalMatches = fallbackItems;
-      }
-
-      if (reqId !== searchRequestIdRef.current) return;
-      const cleanMatches = finalMatches
-        .map(normalizeDisplayArticle)
-        .filter(isCleanHighSignalArticle)
-        .filter(isArticlePlayable)
-        .slice(0, SEARCH_BATCH_SIZE);
-      setUnifiedSearchItems(cleanMatches);
-      setRealNews(cleanMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
-      setAiNews(cleanMatches.filter(isStrictAiArticle));
-    } catch (err: any) {
-      if (err?.name !== 'AbortError' && reqId === searchRequestIdRef.current) {
-        toast.error('Search failed. Showing available results.');
-      }
-    } finally {
-      if (reqId === searchRequestIdRef.current) {
-        setLiveSearching(false);
-      }
-    }
-  }, [selectedCategory]);
-
   const fetchNews = useCallback(async (forceNewSeed = false) => {
     const activeSeed = forceNewSeed ? createFeedSeed() : feedSeed;
     if (forceNewSeed) setFeedSeed(activeSeed);
@@ -520,18 +527,6 @@ export default function News() {
     supabaseOffsetsRef.current = {};
 
     try {
-      const searchText = debouncedSearchQuery.trim();
-
-      // Unified Search: Live Search -> 10-Rule Verification -> Supabase `news_items` -> Unified Feed
-      if (searchText) {
-        await runLiveSearch(searchText, forceNewSeed);
-        setInitialFeedLoaded(true);
-        setLoading(false);
-        return;
-      }
-
-      setUnifiedSearchItems([]);
-
       // 1. Instant Supabase `news_items` + `user_data` permanent storage load across buckets (30 items/bucket)
       const [
         verifiedLong,
@@ -567,19 +562,27 @@ export default function News() {
       const userNonAi = userUploaded.filter((u) => u.newsCategory !== 'ai');
       const userAi = userUploaded.filter((u) => u.newsCategory === 'ai' && isStrictAiArticle(u));
 
-      const supaNonAi = [
-        ...userNonAi,
-        ...seededShuffle(
-          [...verifiedLong.articles, ...verifiedShort.articles, ...verifiedImage.articles, ...verifiedText.articles],
-          activeSeed
-        ),
-      ];
+      const supaNonAi = rankFeedByUserBehavior(
+        [
+          ...userNonAi,
+          ...seededShuffle(
+            [...verifiedLong.articles, ...verifiedShort.articles, ...verifiedImage.articles, ...verifiedText.articles],
+            activeSeed
+          ),
+        ],
+        behaviorProfileRef.current,
+        activeSeed,
+      );
       supabaseOffsetsRef.current['non_ai:all'] = supaNonAi.length;
       setSupabaseHasMore((prev) => ({
         ...prev,
         'non_ai:all': verifiedLong.hasMore || verifiedShort.hasMore || verifiedImage.hasMore || verifiedText.hasMore,
       }));
-      const supaAi = [...userAi, ...aiAll.articles.filter(isStrictAiArticle)];
+      const supaAi = rankFeedByUserBehavior(
+        [...userAi, ...aiAll.articles.filter(isStrictAiArticle)],
+        behaviorProfileRef.current,
+        activeSeed + 5,
+      );
 
       if (supaAi.length > 0) {
         setAiNews(supaAi);
@@ -604,7 +607,6 @@ export default function News() {
             category: selectedCategory === 'all' ? 'general' : selectedCategory,
             pageSize: 30,
             page: 1,
-            query: searchText || undefined,
             bypassCache: true, // Force fresh fetch on app init
           },
         }),
@@ -633,8 +635,8 @@ export default function News() {
       const archiveShort = archiveShortRes.status === 'fulfilled' ? archiveShortRes.value.articles : [];
       const archiveNews = archiveNewsRes.status === 'fulfilled' ? archiveNewsRes.value.articles : [];
 
-      const longSeedQuery = searchText ? `${searchText} India latest news report` : undefined;
-      const shortSeedQuery = searchText ? `${searchText} India shorts breaking` : undefined;
+      const longSeedQuery = undefined;
+      const shortSeedQuery = undefined;
 
       // Client-side YouTube fetch + Parallel Supabase Edge Function YouTube fetch (rotates 10 DB keys in public.youtube_api_keys)
       // Existing frontend logic and keys remain 100% active and untouched
@@ -697,36 +699,27 @@ export default function News() {
       // STRICT MERGE: Today's (green) on top, historical (purple) below
       const merged = strictMergeDedup([], [...allLive, ...allArchive]);
 
-      // Sort: items from last 24h (green dot) on top, then by publishedAt desc
-      const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
-      merged.sort((a, b) => {
-        const aTime = new Date(a._fetchedAt || a.publishedAt || '').getTime();
-        const bTime = new Date(b._fetchedAt || b.publishedAt || '').getTime();
-        const aIsLive = aTime >= twentyFourHoursAgo;
-        const bIsLive = bTime >= twentyFourHoursAgo;
-        if (aIsLive && !bIsLive) return -1;
-        if (bIsLive && !aIsLive) return 1;
-        return Date.parse(b.publishedAt || '') - Date.parse(a.publishedAt || '');
-      });
+      // Sort: live (<24h) + behaviorally personalized order
+      const rankedMerged = rankFeedByUserBehavior(merged, behaviorProfileRef.current, activeSeed);
 
       // Register all in global dedup
-      merged.forEach(registerSeen);
+      rankedMerged.forEach(registerSeen);
 
-      setRealNews(merged);
+      setRealNews(rankedMerged);
       setHasMoreVideos({ long: true, short: true });
       setHasMoreNews(true);
 
       // Save first 10 to localStorage for instant open
-      saveToLocalStorage(merged);
+      saveToLocalStorage(rankedMerged);
 
       // Auto-archive all successful article fetches
       if (newsArticles.length > 0) {
         archiveNewsToCache(buildNewsCacheKey(1, 30), newsArticles).catch(() => {});
       }
 
-      const longCount = merged.filter(a => a.mediaType === 'long_video').length;
-      const shortCount = merged.filter(a => a.mediaType === 'short_video').length;
-      console.log(`[News] Loaded: ${longCount} long videos, ${shortCount} reels, ${merged.length - longCount - shortCount} articles (live+archive)`);
+      const longCount = rankedMerged.filter(a => a.mediaType === 'long_video').length;
+      const shortCount = rankedMerged.filter(a => a.mediaType === 'short_video').length;
+      console.log(`[News] Loaded: ${longCount} long videos, ${shortCount} reels, ${rankedMerged.length - longCount - shortCount} articles (live+archive)`);
 
     } catch (error) {
       console.error('Error fetching news:', error);
@@ -746,7 +739,7 @@ export default function News() {
       setInitialFeedLoaded(true);
       setLoading(false);
     }
-  }, [feedSeed, selectedCategory, debouncedSearchQuery, runLiveSearch, searchApiCacheFirst, archiveNewsToCache, buildNewsCacheKey]);
+  }, [feedSeed, selectedCategory, archiveNewsToCache, buildNewsCacheKey]);
 
   // Load more news articles (infinite scroll for text/image/all or AI/Debunked from Supabase news_items)
   const handleLoadMoreNews = useCallback(async (viewOverride?: NewsTopTab, mediaTypeOverride?: MediaType | 'all') => {
@@ -778,7 +771,6 @@ export default function News() {
             category: selectedCategory === 'all' ? 'general' : selectedCategory,
             pageSize: 20,
             page: nextPage,
-            query: searchQuery || undefined,
           },
         }),
         getHistoricalNewsFeed(archiveOffset.news, 20),
@@ -845,29 +837,29 @@ export default function News() {
     archiveOffset.news,
   ]);
 
-  // Varying queries for reel quality - prioritize high-action video content
+  // Varying queries prioritizing Indian & Hindi latest trending news + global stories
   const longVideoQueries = [
+    'India Hindi breaking news today live report',
+    'Aaj Tak NDTV ABP India latest trending news',
     'India news today trending latest report',
-    'India breaking news analysis today',
-    'India political news latest update',
-    'India technology business news today',
-    'India world news documentary report',
-    'India defence military news today',
+    'भारत की ताजा बड़ी खबरें Hindi news today',
+    'India political economy budget news update',
+    'India technology startup AI news today',
+    'India world geopolitics defence news today',
+    'ISRO science space India latest news',
     'international world breaking news today',
-    'global politics economy news latest',
-    'India national news live report today',
-    'India science space ISRO news today',
+    'India national business cricket latest news',
   ];
   const shortVideoQueries = [
+    'India Hindi breaking news viral shorts today',
+    'aaj tak abp india trending news shorts',
     'India breaking news viral shorts action',
     'trending India news shorts highlight today',
+    'हिंदी ताजा खबर India news shorts',
     'India latest breaking shorts clip live',
-    'India viral news moments shorts action',
     'world breaking news shorts highlight',
-    'international news shorts viral today',
     'India national politics shorts breaking',
-    'India defence action shorts news today',
-    'global news highlights shorts viral',
+    'India defence space ISRO shorts news today',
     'India live action news shorts trending',
   ];
   const [longQueryIndex, setLongQueryIndex] = useState(0);
@@ -902,12 +894,7 @@ export default function News() {
     }
 
     const activeToken = type === 'long' ? ytPageTokens.long : ytPageTokens.short;
-    const searchText = searchQuery.trim();
-    const queryFromSearch = searchText
-      ? type === 'long'
-        ? `${searchText} India latest news report`
-        : `${searchText} India shorts breaking`
-      : undefined;
+    const queryFromSearch = undefined;
 
     try {
       // PARALLEL: Fetch from API and archive at the same time
@@ -998,27 +985,26 @@ export default function News() {
     archiveOffset,
   ]);
 
-  // Debounce inline typing cleanly without firing partial searches while user is typing in the open modal
   useEffect(() => {
-    if (searchOpen) return;
-    const timer = setTimeout(() => {
-      setDebouncedSearchQuery(searchQuery);
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [searchQuery, searchOpen]);
+    if (!searchOpen) {
+      setSearchFocused(false);
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [searchOpen]);
 
   useEffect(() => { fetchNews(); }, [fetchNews]);
 
   // Ensure every (non_ai | ai) x (all | long_video | short_video | image | text) combo loads 30 items from Supabase on switch
   useEffect(() => {
-    if (debouncedSearchQuery.trim()) return;
     const cat = mapViewToCategory(activeView);
     const media = activeMediaTab === 'all' ? 'all' : (activeMediaTab as MediaType);
     const key = `${cat}:${media}`;
     if (supabaseOffsetsRef.current[key] === undefined) {
       loadSupabaseSectionPage(activeView, media, false).catch(() => {});
     }
-  }, [activeView, activeMediaTab, debouncedSearchQuery, loadSupabaseSectionPage]);
+  }, [activeView, activeMediaTab, loadSupabaseSectionPage]);
 
   const handleVerifyArticle = async (article: MediaNewsArticle) => {
     setVerifyingId(article.id);
@@ -1113,14 +1099,14 @@ export default function News() {
                       activeView === 'non_ai' ? 'bg-emerald-500' : 'bg-sky-500'
                     }`}
                   />
-                  <span>{activeView === 'non_ai' ? 'Non-AI' : 'AI'}</span>
+                  <span>{activeView === 'non_ai' ? 'Trusted' : 'AI Assist'}</span>
                   <ChevronDown className="h-3.5 w-3.5 opacity-75" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40 z-[120]">
                 {([
-                  { id: 'non_ai', label: 'Non-AI', dot: 'bg-emerald-500' },
-                  { id: 'ai', label: 'AI', dot: 'bg-sky-500' },
+                  { id: 'non_ai', label: 'Trusted', dot: 'bg-emerald-500' },
+                  { id: 'ai', label: 'AI Assist', dot: 'bg-sky-500' },
                 ] as const).map((opt) => (
                   <DropdownMenuItem
                     key={opt.id}
@@ -1173,18 +1159,26 @@ export default function News() {
             onCategoryChange={(v) => setSelectedCategory(v as NewsCategory | 'all')}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
-            activeSearchQuery={debouncedSearchQuery}
-            unifiedSearchItems={unifiedSearchItems}
-            searchingLive={liveSearching}
+            activeSearchQuery=""
+            unifiedSearchItems={[]}
+            searchingLive={false}
             onClearSearch={() => {
               lastSyncedSearchRef.current = '';
               setSearchQuery('');
-              setDebouncedSearchQuery('');
-              setUnifiedSearchItems([]);
+              setSearchSubmittedQuery('');
+              setSearchPageResults([]);
             }}
             onActiveArticleChange={setActiveArticleContext}
             externalOpenArticle={externalOpenArticle}
+            externalArticlePool={searchArticlePool}
             onExternalArticleHandled={() => setExternalOpenArticle(null)}
+            onExternalViewerClose={() => {
+              setSearchArticlePool([]);
+              if (searchSuspended) {
+                setSearchSuspended(false);
+                setSearchOpen(true);
+              }
+            }}
             onUserNewsCreated={handleUserNewsCreated}
           />
 
@@ -1192,7 +1186,19 @@ export default function News() {
           <div className="fixed inset-0 z-[150] bg-background/95 backdrop-blur-2xl flex flex-col overflow-y-auto" role="dialog" aria-modal="true" aria-label="Channi news search">
             {/* Professional Search Header Bar — aligned cleanly with mobile sidebar trigger & desktop sidebar */}
             <header className="sticky top-0 z-10 border-b border-white/[0.08] bg-background/95 backdrop-blur-xl px-3 pl-14 md:pl-6 py-2.5">
-              <div className="mx-auto flex w-full max-w-4xl items-center gap-2">
+              <div className="mx-auto flex w-full max-w-6xl items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setSearchSuspended(false);
+                  }}
+                  className="h-10 w-10 rounded-full shrink-0"
+                  aria-label="Back to news"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </Button>
                 <div className="flex h-11 flex-1 items-center rounded-full border border-white/[0.12] bg-white/[0.06] focus-within:border-white/30 px-4 shadow-sm transition">
                   <Search className="mr-2.5 h-4 w-4 shrink-0 text-muted-foreground" />
                   <input
@@ -1205,6 +1211,7 @@ export default function News() {
                         submitSearchQuery(searchQuery);
                       } else if (event.key === 'Escape') {
                         setSearchOpen(false);
+                        setSearchSuspended(false);
                       }
                     }}
                     placeholder="Search news..."
@@ -1219,20 +1226,29 @@ export default function News() {
                 >
                   {liveSearching ? 'Searching...' : 'Search'}
                 </Button>
-                <Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} className="h-10 w-10 rounded-full shrink-0" aria-label="Close search">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setSearchSuspended(false);
+                  }}
+                  className="h-10 w-10 rounded-full shrink-0"
+                  aria-label="Close search"
+                >
                   <X className="h-5 w-5" />
                 </Button>
               </div>
             </header>
 
-            <div className="mx-auto flex w-full max-w-4xl flex-col px-3 pb-16 pt-4 md:px-6">
-              {/* Search History shown immediately on focus / open */}
+            <div className="mx-auto flex w-full max-w-6xl flex-col px-3 pb-20 pt-4 md:px-6 space-y-4">
+              {/* Capped Search History with internal scroll on focus */}
               {searchFocused && searchHistory.length > 0 && (
-                <div className="rounded-2xl border border-white/[0.08] bg-card/80 p-3">
+                <div className="mx-auto w-full max-w-4xl rounded-2xl border border-white/[0.08] bg-card/85 p-3 shadow-lg">
                   <p className="px-1.5 pb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                     Recent Searches
                   </p>
-                  <div className="space-y-0.5">
+                  <div className="max-h-52 overflow-y-auto thin-scroll space-y-0.5 pr-1">
                     {searchHistory
                       .filter((item) => !searchQuery.trim() || item.toLowerCase().includes(searchQuery.trim().toLowerCase()))
                       .map((item) => (
@@ -1264,18 +1280,73 @@ export default function News() {
                 </div>
               )}
 
-              <div className="mt-4 flex flex-wrap gap-2">
-                {categories.map((category) => (
-                  <Button
-                    key={category.value}
-                    variant={selectedCategory === category.value ? 'secondary' : 'outline'}
-                    onClick={() => { setSelectedCategory(category.value); setSearchOpen(false); }}
-                    className="rounded-full"
-                  >
-                    {category.label}
-                  </Button>
-                ))}
-              </div>
+              {/* Topic Quick Filters when browsing before a query is submitted */}
+              {!searchSubmittedQuery && !liveSearching && (
+                <div className="mx-auto w-full max-w-4xl flex flex-wrap gap-2">
+                  {categories.map((category) => (
+                    <Button
+                      key={category.value}
+                      variant={selectedCategory === category.value ? 'secondary' : 'outline'}
+                      onClick={() => { setSelectedCategory(category.value); setSearchOpen(false); }}
+                      className="rounded-full"
+                    >
+                      {category.label}
+                    </Button>
+                  ))}
+                </div>
+              )}
+
+              {/* Dedicated 25-item Search Results Batch (No subsections, no result count banner, clickable cards for all 4 formats) */}
+              {(searchSubmittedQuery || liveSearching) && (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    {liveSearching ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+                        <span className="truncate">Finding &amp; verifying news for &ldquo;{searchSubmittedQuery}&rdquo;...</span>
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1 text-foreground/90 font-medium">
+                        <Search className="h-3 w-3 text-muted-foreground shrink-0" />
+                        <span className="truncate">{searchSubmittedQuery}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {liveSearching && searchPageResults.length === 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                      {[...Array(8)].map((_, idx) => (
+                        <div key={idx} className="glass-card rounded-xl overflow-hidden animate-pulse">
+                          <div className="h-44 w-full bg-white/[0.06]" />
+                          <div className="p-3.5 space-y-2.5">
+                            <div className="h-3.5 w-1/3 rounded bg-white/[0.08]" />
+                            <div className="h-4 w-full rounded bg-white/[0.08]" />
+                            <div className="h-3.5 w-2/3 rounded bg-white/[0.06]" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : searchPageResults.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 min-w-0">
+                      {searchPageResults.map((article) => (
+                        <NewsMediaCard
+                          key={article.id}
+                          article={article}
+                          onVerify={() => handleVerifyArticle(article)}
+                          isVerifying={verifyingId === article.id}
+                          onOpen={() => handleOpenSearchCard(article)}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    !liveSearching && (
+                      <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
+                        No verified results matched &ldquo;{searchSubmittedQuery}&rdquo;. Try another search term.
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

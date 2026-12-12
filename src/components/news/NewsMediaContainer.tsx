@@ -747,7 +747,7 @@ function ReelsFeed({
             <ArrowLeft className="h-4 w-4" />
           </button>
           <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.08] backdrop-blur-md text-white/90">
-            {mode === 'ai' ? 'AI Reels' : 'Reels'}
+            {mode === 'ai' ? 'AI Assist' : 'Trusted'}
           </span>
           <button
             type="button"
@@ -907,7 +907,7 @@ function ReelsFeed({
                       <Search className="h-4 w-4" />
                     </button>
                     <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-white/[0.1] text-white/90">
-                      {mode === 'ai' ? 'AI' : 'Reels'}
+                      {mode === 'ai' ? 'AI Assist' : 'Trusted'}
                     </span>
                   </div>
                 </div>
@@ -1457,7 +1457,7 @@ export function NewsMediaContainer({
           <Search className="h-4 w-4" />
         </button>
         <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.08] text-foreground/80 shrink-0">
-          {mode === 'ai' ? 'AI' : 'Non-AI'}
+          {mode === 'ai' ? 'AI Assist' : 'Trusted'}
         </span>
       </div>
     </header>
@@ -1646,7 +1646,7 @@ export function NewsMediaContainer({
           <div className="px-3 pt-3 pb-2.5 bg-background/85 backdrop-blur-xl z-10 space-y-2.5 shrink-0 border-b border-white/[0.05]">
             <div className="flex items-center justify-between px-1">
               <p className="text-[13px] font-semibold">
-                Up Next · {mode === 'ai' ? 'AI' : 'Non-AI'}
+                Up Next · {mode === 'ai' ? 'AI Assist' : 'Trusted'}
               </p>
               <span className="text-[10.5px] text-muted-foreground">For You</span>
             </div>

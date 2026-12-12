@@ -19,7 +19,7 @@ const SEARCH_STOPWORDS = new Set([
 function extractSearchTerms(query: string): { phrase: string; tokens: string[] } {
   const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
   const rawTokens = phrase
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 2);
   const significant = rawTokens.filter((t) => !SEARCH_STOPWORDS.has(t));
@@ -70,16 +70,19 @@ export function computeQueryRelevanceScore(
   let titleTokenMatches = 0;
 
   for (const tok of tokens) {
+    const isAscii = /^[a-z0-9]+$/i.test(tok);
     const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const wordRe = new RegExp(`\\b${escaped}\\b`, 'i');
+    const wordRe = isAscii
+      ? new RegExp(`\\b${escaped}\\b`, 'i')
+      : new RegExp(`(?:^|[\\s,.;:!?()'"\\-])${escaped}(?:$|[\\s,.;:!?()'"\\-])`, 'i');
     let matchedThisToken = false;
 
     if (wordRe.test(title)) {
       score += 40;
       matchedThisToken = true;
       titleTokenMatches += 1;
-    } else if (tok.length >= 4 && title.includes(tok)) {
-      score += 22;
+    } else if ((tok.length >= 4 || !isAscii) && title.includes(tok)) {
+      score += 24;
       matchedThisToken = true;
       titleTokenMatches += 1;
     }
@@ -87,12 +90,12 @@ export function computeQueryRelevanceScore(
     if (wordRe.test(desc) || wordRe.test(tags)) {
       score += 18;
       matchedThisToken = true;
-    } else if (tok.length >= 4 && (desc.includes(tok) || tags.includes(tok))) {
-      score += 10;
+    } else if ((tok.length >= 4 || !isAscii) && (desc.includes(tok) || tags.includes(tok))) {
+      score += 12;
       matchedThisToken = true;
     }
 
-    if (wordRe.test(content)) {
+    if (wordRe.test(content) || (!isAscii && content.includes(tok))) {
       score += 10;
       matchedThisToken = true;
     }

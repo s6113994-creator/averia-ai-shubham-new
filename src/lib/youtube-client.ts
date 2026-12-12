@@ -135,7 +135,7 @@ function buildSearchParams({
     type: 'video',
     maxResults: String(maxResults),
     regionCode: 'IN',
-    relevanceLanguage: 'en',
+    relevanceLanguage: /[\u0900-\u097F]|\bhindi\b/i.test(query) ? 'hi' : 'en',
     order: 'date',
     publishedAfter,
     videoDuration: type === 'short' ? 'short' : 'medium',
@@ -758,8 +758,8 @@ export async function fetchTrendingVideos(
 ): Promise<YouTubeSearchResult> {
   const query = customQuery || (
     type === 'short'
-      ? 'India breaking news viral shorts action highlight today'
-      : 'India news today trending latest world report breaking'
+      ? 'India Hindi breaking news viral shorts trending today'
+      : 'India Hindi news today latest breaking trending report'
   );
   return searchYouTube(query, type, maxResults, pageToken);
 }

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key } from 'lucide-react';
+import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -2742,6 +2742,13 @@ export default function AveriaAI() {
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const [selectedFileCode, setSelectedFileCode] = useState<string | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [mobilePlaceholderIdx, setMobilePlaceholderIdx] = useState(0);
+  useEffect(() => {
+    if (!isMobile) return;
+    const id = window.setInterval(() => setMobilePlaceholderIdx((i) => (i + 1) % 3), 7000);
+    return () => window.clearInterval(id);
+  }, [isMobile]);
+  const mobilePlaceholders = ['Ask Averia', 'Attach media', 'Drop files'];
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -5173,8 +5180,8 @@ export default function AveriaAI() {
               </ScrollArea>
 
               {/* Input — Gemini-style unified composer matching News bottom-center dock */}
-              <div className="shrink-0 backdrop-blur-sm shadow-none pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
-                <div className="container mx-auto px-3 sm:px-4">
+              <div className="shrink-0 backdrop-blur-sm shadow-none pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+1rem))] sm:pb-6 pt-2">
+                <div className="container mx-auto px-5 sm:px-4">
                 <div className="w-full max-w-2xl mx-auto">
                   {/* Folder pill — Antigravity style, above input box */}
                   {localFolderName && (
@@ -5237,7 +5244,7 @@ export default function AveriaAI() {
                     </div>
                   )}
                   <div className="rounded-[28px] border border-white/[0.12] bg-[#13131b]/95 backdrop-blur-2xl shadow-2xl transition-all">
-                    <div className="flex items-end gap-2 px-4 py-3 min-h-[68px]">
+                    <div className="flex items-end gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2.5 sm:py-3 min-h-[60px] sm:min-h-[68px]">
                       {/* Plus / attach menu (Camera, Browse Media, Folder, API Keys) */}
                       <div className="relative shrink-0">
                         <button
@@ -5354,10 +5361,16 @@ export default function AveriaAI() {
                         onChange={(e) => setInput(e.target.value)}
                         onKeyDown={handleKeyDown}
                         onPaste={handlePaste}
-                        placeholder={mirrorPeer ? "Ask Averia Lock — read-only mirror" : "Ask Averia or attach media for forensic analysis..."}
+                        placeholder={
+                          mirrorPeer
+                            ? 'Ask Averia Lock — read-only'
+                            : isMobile
+                              ? mobilePlaceholders[mobilePlaceholderIdx]
+                              : 'Ask Averia or attach media for forensic analysis...'
+                        }
                         rows={1}
                         disabled={mirrorPeer}
-                        className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2.5 px-1.5 text-[15px] leading-relaxed min-h-[44px] max-h-40 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2 px-1.5 text-[14.5px] sm:text-[15px] leading-relaxed min-h-[42px] sm:min-h-[44px] max-h-40 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
                       />
 
                       {/* Model Swarm Switcher — Right side next to Mic & Send */}
@@ -5453,7 +5466,7 @@ export default function AveriaAI() {
                         title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
                         aria-label="Send"
                       >
-                        <Send className="h-4 w-4" />
+                        <ArrowUp className="h-[18px] w-[18px] stroke-[2.25]" />
                       </button>
                     </div>
                   </div>

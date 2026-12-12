@@ -71,7 +71,7 @@ export async function enrichExecutiveSummary(article: MediaNewsArticle): Promise
         '',
         `Title: ${stripHtml(article.title)}`,
         `Source: ${article.source?.name || 'Unknown'}`,
-        `Category: ${article.newsCategory === 'ai' ? 'AI' : 'Non-AI'} (${article.mediaType})`,
+        `Category: ${article.newsCategory === 'ai' ? 'AI Assist' : 'Trusted'} (${article.mediaType})`,
         article.description ? `Description: ${stripHtml(article.description)}` : '',
         article.content ? `Body: ${stripHtml(article.content).slice(0, 1800)}` : '',
         article.evidenceSummary ? `Verification Notes: ${stripHtml(article.evidenceSummary)}` : '',
