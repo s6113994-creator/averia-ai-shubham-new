@@ -20,11 +20,13 @@ import { classifyMediaType, type MediaNewsArticle, type MediaType, type NewsFeed
 import { dualSyncHeadlinesToYouTube, fetchTrendingVideos, registerSeen, areAllKeysExhausted, getHistoricalFeed, getHistoricalNewsFeed } from '@/lib/youtube-client';
 import {
   FEED_PAGE_SIZE,
+  SEARCH_BATCH_SIZE,
   createFeedSeed,
   fetchNewsItemsPage,
   fetchUserUploadedNews,
   isCleanHighSignalArticle,
   isStrictAiArticle,
+  mapNewsItemRow,
   searchNewsItemsSupabaseFirst,
   seededShuffle,
 } from '@/lib/newsFeedClient';
@@ -204,13 +206,28 @@ export default function News() {
     });
   }, []);
 
+  const openFreshSearchModal = useCallback(() => {
+    setSearchQuery('');
+    setSearchFocused(true);
+    setSearchOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const onOpenSearchEvent = () => openFreshSearchModal();
+    window.addEventListener('averia:open-news-search', onOpenSearchEvent);
+    return () => window.removeEventListener('averia:open-news-search', onOpenSearchEvent);
+  }, [openFreshSearchModal]);
+
   const submitSearchQuery = useCallback((rawQuery: string) => {
     const q = rawQuery.trim();
-    if (q) recordSearchHistory(q);
+    if (q) {
+      recordSearchHistory(q);
+      setUnifiedSearchItems([]);
+      setActiveMediaTab('all');
+    }
     lastSyncedSearchRef.current = '';
     setSearchQuery(q);
     setDebouncedSearchQuery(q);
-    if (q) setActiveMediaTab('all');
     setSearchOpen(false);
   }, [recordSearchHistory]);
 
@@ -378,13 +395,15 @@ export default function News() {
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
+    // Clear stale cards from any previous query before starting targeted search
+    setUnifiedSearchItems([]);
     setLiveSearching(true);
     try {
-      // 1. Instant Supabase-first matches immediately so UI doesn't jump or show empty blank states
+      // STEP 5.1: Query Supabase first with strict relevance across title, description, tags, and content
       const initialDbMatches = (await searchNewsItemsSupabaseFirst({
         query: q,
         topic: selectedCategory === 'all' ? undefined : selectedCategory,
-        limit: 90,
+        limit: SEARCH_BATCH_SIZE,
       }))
         .map(normalizeDisplayArticle)
         .filter(isCleanHighSignalArticle)
@@ -397,51 +416,58 @@ export default function News() {
         setAiNews(initialDbMatches.filter(isStrictAiArticle));
       }
 
-      // 2. Sync live APIs -> 10-rule verification -> Supabase `news_items` once per committed query
+      // STEP 5.2–5.4: When Supabase lacks sufficient targeted matches (<12), call Base 3 -> Genesis (10 subagents, 10 rules) -> Supabase lifetime upsert
       const normalizedKey = q.toLowerCase();
-      if (forceSync || lastSyncedSearchRef.current !== normalizedKey) {
+      let syncedFallbackItems: MediaNewsArticle[] = [];
+      if (initialDbMatches.length < 12 || forceSync || lastSyncedSearchRef.current !== normalizedKey) {
         lastSyncedSearchRef.current = normalizedKey;
         try {
           const syncResp = await fetch('/api/news/search-sync', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: controller.signal,
-            body: JSON.stringify({ query: q, maxItems: 25 }),
+            body: JSON.stringify({ query: q, maxItems: SEARCH_BATCH_SIZE }),
           });
           if (syncResp.ok) {
-            await syncResp.json().catch(() => null);
+            const syncPayload = await syncResp.json().catch(() => null);
+            if (Array.isArray(syncPayload?.items)) {
+              syncedFallbackItems = syncPayload.items
+                .map(mapNewsItemRow)
+                .map(normalizeDisplayArticle)
+                .filter(isCleanHighSignalArticle)
+                .filter(isArticlePlayable);
+            }
           }
         } catch {
-          // Fallback cleanly to querying Supabase + client live APIs below
+          // Continue with Supabase/edge fallback cleanly
         }
       }
 
       if (reqId !== searchRequestIdRef.current) return;
 
-      // 3. Re-query refreshed Supabase `news_items`
+      // Re-query refreshed Supabase lifetime store for a clean 25-item batch
       const dbMatches = await searchNewsItemsSupabaseFirst({
         query: q,
         topic: selectedCategory === 'all' ? undefined : selectedCategory,
-        limit: 90,
+        limit: SEARCH_BATCH_SIZE,
       });
 
       if (reqId !== searchRequestIdRef.current) return;
-      let finalMatches = dbMatches;
+      let finalMatches = dbMatches.length > 0 ? dbMatches : syncedFallbackItems;
 
-      // Fallback only if both /api/news/search-sync and Supabase returned zero rows
       if (finalMatches.length === 0) {
         const [newsRes, ytLongRes, ytShortRes] = await Promise.allSettled([
           supabase.functions.invoke('fetch-news', {
             body: {
               category: selectedCategory === 'all' ? 'general' : selectedCategory,
-              pageSize: 25,
+              pageSize: SEARCH_BATCH_SIZE,
               page: 1,
               query: q,
               bypassCache: true,
             },
           }),
-          fetchTrendingVideos('long', 10, null, `${q} news technology`),
-          fetchTrendingVideos('short', 10, null, `${q} shorts`),
+          fetchTrendingVideos('long', 8, null, `${q} news`),
+          fetchTrendingVideos('short', 6, null, `${q} shorts`),
         ]);
         const fallbackItems: MediaNewsArticle[] = [];
         const nowISO = new Date().toISOString();
@@ -466,13 +492,14 @@ export default function News() {
       const cleanMatches = finalMatches
         .map(normalizeDisplayArticle)
         .filter(isCleanHighSignalArticle)
-        .filter(isArticlePlayable);
+        .filter(isArticlePlayable)
+        .slice(0, SEARCH_BATCH_SIZE);
       setUnifiedSearchItems(cleanMatches);
       setRealNews(cleanMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
       setAiNews(cleanMatches.filter(isStrictAiArticle));
     } catch (err: any) {
       if (err?.name !== 'AbortError' && reqId === searchRequestIdRef.current) {
-        toast.error('Search failed. Showing available Supabase results.');
+        toast.error('Search failed. Showing available results.');
       }
     } finally {
       if (reqId === searchRequestIdRef.current) {
@@ -1055,7 +1082,7 @@ export default function News() {
               variant="ghost"
               size="icon"
               data-compact-pill
-              onClick={() => setSearchOpen(true)}
+              onClick={openFreshSearchModal}
               className="h-9 w-9 shrink-0 rounded-full"
               aria-label="Open Channi search"
             >
@@ -1162,11 +1189,12 @@ export default function News() {
           />
 
         {searchOpen && (
-          <div className="fixed inset-0 z-[150] bg-background/95 backdrop-blur-2xl" role="dialog" aria-modal="true" aria-label="Channi news search">
-            <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-16 pt-5 sm:px-8 sm:pt-10">
-              <div className="flex items-center gap-2">
-                <div className="flex min-h-14 flex-1 items-center rounded-full border border-border bg-card px-4 shadow-2xl">
-                  <Search className="mr-3 h-5 w-5 shrink-0 text-muted-foreground" />
+          <div className="fixed inset-0 z-[150] bg-background/95 backdrop-blur-2xl flex flex-col overflow-y-auto" role="dialog" aria-modal="true" aria-label="Channi news search">
+            {/* Professional Search Header Bar — aligned cleanly with mobile sidebar trigger & desktop sidebar */}
+            <header className="sticky top-0 z-10 border-b border-white/[0.08] bg-background/95 backdrop-blur-xl px-3 pl-14 md:pl-6 py-2.5">
+              <div className="mx-auto flex w-full max-w-4xl items-center gap-2">
+                <div className="flex h-11 flex-1 items-center rounded-full border border-white/[0.12] bg-white/[0.06] focus-within:border-white/30 px-4 shadow-sm transition">
+                  <Search className="mr-2.5 h-4 w-4 shrink-0 text-muted-foreground" />
                   <input
                     ref={searchInputRef}
                     value={searchQuery}
@@ -1179,26 +1207,28 @@ export default function News() {
                         setSearchOpen(false);
                       }
                     }}
-                    placeholder="Search live + verified Supabase archive..."
-                    className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
+                    placeholder="Search news..."
+                    className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
                   />
                 </div>
                 <Button
                   variant="secondary"
                   disabled={liveSearching}
                   onClick={() => submitSearchQuery(searchQuery)}
-                  className="h-11 px-4 rounded-full shrink-0"
+                  className="h-10 px-4 rounded-full shrink-0 font-medium"
                 >
                   {liveSearching ? 'Searching...' : 'Search'}
                 </Button>
-                <Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} className="h-11 w-11 shrink-0" aria-label="Close search">
+                <Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} className="h-10 w-10 rounded-full shrink-0" aria-label="Close search">
                   <X className="h-5 w-5" />
                 </Button>
               </div>
+            </header>
 
-              {/* Search History shown on focus / open (even before typing) */}
+            <div className="mx-auto flex w-full max-w-4xl flex-col px-3 pb-16 pt-4 md:px-6">
+              {/* Search History shown immediately on focus / open */}
               {searchFocused && searchHistory.length > 0 && (
-                <div className="mt-4 rounded-2xl border border-white/[0.08] bg-card/80 p-3">
+                <div className="rounded-2xl border border-white/[0.08] bg-card/80 p-3">
                   <p className="px-1.5 pb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                     Recent Searches
                   </p>
@@ -1234,7 +1264,7 @@ export default function News() {
                 </div>
               )}
 
-              <div className="mt-5 flex flex-wrap gap-2">
+              <div className="mt-4 flex flex-wrap gap-2">
                 {categories.map((category) => (
                   <Button
                     key={category.value}

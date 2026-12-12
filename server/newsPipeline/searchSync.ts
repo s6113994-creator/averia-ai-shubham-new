@@ -33,16 +33,45 @@ function parseIsoDurationSeconds(iso: string): number {
 }
 
 function stripCdataAndTags(raw: string): string {
-  return raw
+  const clean = (raw || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#39;|&apos;/g, "'");
+  return clean
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function scoreCandidateRelevance(candidate: RawNewsCandidate, query: string): number {
+  const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
+  const tokens = phrase
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !['the', 'and', 'for', 'news', 'ji', 'video', 'shorts'].includes(t));
+  const activeTokens = tokens.length > 0 ? tokens : phrase.split(/\s+/).filter(Boolean);
+  const title = (candidate.title || '').toLowerCase();
+  const desc = (candidate.description || '').toLowerCase();
+  const body = (candidate.content || '').toLowerCase();
+
+  let score = 0;
+  if (title.includes(phrase)) score += 100;
+  else if (desc.includes(phrase) || body.includes(phrase)) score += 50;
+
+  let hits = 0;
+  for (const tok of activeTokens) {
+    if (title.includes(tok)) {
+      score += 35;
+      hits += 1;
+    } else if (desc.includes(tok) || body.includes(tok)) {
+      score += 14;
+      hits += 1;
+    }
+  }
+  return hits === 0 && score === 0 ? 0 : score;
 }
 
 async function fetchLiveNewsApiSearch(query: string, keys: string[], errors: string[]): Promise<RawNewsCandidate[]> {
@@ -50,7 +79,7 @@ async function fetchLiveNewsApiSearch(query: string, keys: string[], errors: str
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     try {
-      const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(query)}&sortBy=relevancy&language=en&pageSize=15`;
+      const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(query)}&sortBy=relevancy&language=en&pageSize=25`;
       const res = await fetchTimed(url, { headers: { 'X-Api-Key': key, Accept: 'application/json' } });
       if (!res.ok) {
         if ([401, 403, 426, 429, 500, 502, 503].includes(res.status)) continue;
@@ -271,16 +300,21 @@ export async function runLiveSearchSync(rawQuery: string, maxItems = 25): Promis
     fetchLiveYouTubeSearch(query, keys.youtubeApiKey, errors),
   ]);
 
-  let combined = [...ytItems, ...newsItems];
-  if (combined.length < 8) {
+  let combined = [...newsItems, ...ytItems];
+  if (combined.length < 10) {
     const rssItems = await fetchGoogleNewsRssFallback(query);
     combined = [...combined, ...rssItems];
   }
 
-  // Deduplicate by sourceUrl and limit to ~25 items
+  // Filter strictly for query relevance, deduplicate by sourceUrl, and limit to 25 items
+  const scoredCandidates = combined
+    .map((c) => ({ c, score: scoreCandidateRelevance(c, query) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
+
   const seen = new Set<string>();
   const deduped: RawNewsCandidate[] = [];
-  for (const c of combined) {
+  for (const { c } of scoredCandidates) {
     if (seen.has(c.sourceUrl)) continue;
     seen.add(c.sourceUrl);
     deduped.push(c);

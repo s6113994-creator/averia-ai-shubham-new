@@ -565,14 +565,16 @@ export function NewsSectionGrid({
       ? nonAiArticles
       : strictAiArticles;
 
-  // During active search, preserve high-signal search matches (still strict AI-only inside AI view)
+  // During active search, render strictly targeted search matches (never fall back to stale feed items)
   const isSearchMode = activeSearchQuery.trim().length > 0;
   const searchPool = (unifiedSearchItems || []).filter(isCleanHighSignalArticle).filter(isArticlePlayable);
+  const searchAiPool = searchPool.filter(isStrictAiArticle);
+  const searchNonAiPool = searchPool.filter((a) => !a.isDebunked && a.newsCategory !== 'ai');
   void blockedRev;
   const currentArticles = isSearchMode
     ? activeView === 'ai'
-      ? strictAiArticles
-      : (categoryArticles.length > 0 ? categoryArticles : searchPool)
+      ? searchAiPool
+      : searchNonAiPool
     : categoryArticles;
 
   // Row 1 [+] button in the page header opens the create modal.
@@ -625,6 +627,7 @@ export function NewsSectionGrid({
   const renderContent = () => {
     if (activeTab === 'all') {
       if (currentArticles.length === 0) {
+        if (isSearchMode && searchingLive) return <ContentSkeletonLoader />;
         return initialFeedLoaded ? renderEmptyState() : <ContentSkeletonLoader />;
       }
       const visibleAll = currentArticles.slice(0, currentVisibleLimit);
@@ -658,6 +661,7 @@ export function NewsSectionGrid({
     const filtered = getArticlesByType(currentArticles, section.mediaType as MediaType);
 
     if (filtered.length === 0) {
+      if (isSearchMode && searchingLive) return <ContentSkeletonLoader />;
       return initialFeedLoaded ? renderEmptyState() : <ContentSkeletonLoader />;
     }
 
@@ -743,19 +747,6 @@ export function NewsSectionGrid({
           })}
         </div>
       </div>
-
-      {isSearchMode && (
-        <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs">
-          <div className="min-w-0 flex items-center gap-2 text-muted-foreground">
-            {searchingLive && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />}
-            <span className="truncate">
-              {searchingLive
-                ? `Searching "${activeSearchQuery}"...`
-                : `Showing ${currentArticles.length} results for "${activeSearchQuery}"`}
-            </span>
-          </div>
-        </div>
-      )}
 
       {/* Stable Content Wrapper (no opacity-0 remount flash on filter or tab switches) */}
       <div className="min-w-0">

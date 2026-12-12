@@ -50,6 +50,7 @@ interface NewsMediaContainerProps {
   loadingMore?: boolean;
   hasMoreReels?: boolean;
   onActiveArticleChange?: (article: MediaNewsArticle) => void;
+  onOpenSearch?: () => void;
 }
 
 function domainOf(url: string) {
@@ -468,6 +469,7 @@ function ReelsFeed({
   chatDockOpen,
   onToggleChatDock,
   onClose,
+  onOpenSearch,
   onActiveChange,
   isLiked,
   isSaved,
@@ -486,6 +488,7 @@ function ReelsFeed({
   chatDockOpen: boolean;
   onToggleChatDock: () => void;
   onClose: () => void;
+  onOpenSearch: () => void;
   onActiveChange: (id: string) => void;
   isLiked: (a: MediaNewsArticle) => boolean;
   isSaved: (a: MediaNewsArticle) => boolean;
@@ -730,7 +733,7 @@ function ReelsFeed({
 
   return (
     <div className="relative h-full w-full bg-black">
-      {/* Desktop/Laptop top-left Back + Reels badge */}
+      {/* Desktop/Laptop top-left Back + Reels badge + Channi Search */}
       {!isMobile && (
         <div className="absolute top-3 left-3 z-30 flex items-center gap-2 pointer-events-none">
           <button
@@ -746,6 +749,17 @@ function ReelsFeed({
           <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.08] backdrop-blur-md text-white/90">
             {mode === 'ai' ? 'AI Reels' : 'Reels'}
           </span>
+          <button
+            type="button"
+            data-compact-pill
+            data-preserve-global-button
+            onClick={(e) => { e.stopPropagation(); onOpenSearch(); }}
+            className="pointer-events-auto h-9 w-9 rounded-full bg-white/[0.1] hover:bg-white/[0.2] backdrop-blur-md flex items-center justify-center text-white transition active:scale-95"
+            aria-label="Open Channi search"
+            title="Channi search"
+          >
+            <Search className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -830,8 +844,11 @@ function ReelsFeed({
             </>
           );
 
-          /* ------- MOBILE REEL SLIDE: single clean full-bleed viewport, zero overlaid title/badges/scrub clutter ------- */
+          /* ------- MOBILE REEL SLIDE: top bar (<- + channel DP + short description + search), clean canvas, bottom-left card strip + right actions ------- */
           if (isMobile) {
+            const channelName = stripHtml(reel.source.name) || 'Averia News';
+            const channelDomain = reel.url && reel.url !== '#' ? domainOf(reel.url) : '';
+            const shortDesc = stripHtml(reel.description || reel.title);
             return (
               <div
                 key={reel.id}
@@ -840,28 +857,82 @@ function ReelsFeed({
                   chatDockOpen ? 'pb-[94px]' : 'pb-[env(safe-area-inset-bottom)]'
                 }`}
               >
-                {/* Clean minimal top bar (no duplicate headline or sound pill) */}
-                <div className="h-10 shrink-0 px-3 flex items-center justify-between gap-2 bg-black z-20">
-                  <button
-                    type="button"
-                    data-compact-pill
-                    data-preserve-global-button
-                    onClick={(e) => { e.stopPropagation(); onClose(); }}
-                    className="h-8 w-8 rounded-full bg-white/[0.1] hover:bg-white/[0.2] flex items-center justify-center text-white transition active:scale-95"
-                    aria-label="Back to feed"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
-                  <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.1] text-white/90">
-                    {mode === 'ai' ? 'AI Reels' : 'Reels'}
-                  </span>
+                {/* Mobile Reels Top Bar: <- + Channel DP & Short Description + Channi Search */}
+                <div className="h-12 shrink-0 px-3 flex items-center justify-between gap-2 bg-black z-20 border-b border-white/[0.06]">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      data-compact-pill
+                      data-preserve-global-button
+                      onClick={(e) => { e.stopPropagation(); onClose(); }}
+                      className="h-8 w-8 shrink-0 rounded-full bg-white/[0.1] hover:bg-white/[0.2] flex items-center justify-center text-white transition active:scale-95"
+                      aria-label="Back to feed"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                    <div className="h-8 w-8 rounded-full bg-white/[0.12] border border-white/[0.14] flex items-center justify-center text-xs font-semibold text-white shrink-0 overflow-hidden">
+                      {channelDomain ? (
+                        <img
+                          src={`https://www.google.com/s2/favicons?domain=${channelDomain}&sz=64`}
+                          alt={channelName}
+                          className="h-full w-full object-cover"
+                          onError={(e) => {
+                            const img = e.currentTarget;
+                            img.style.display = 'none';
+                          }}
+                        />
+                      ) : (
+                        <span>{channelName.charAt(0).toUpperCase()}</span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[12px] font-semibold text-white truncate leading-tight">
+                        {channelName}
+                      </p>
+                      <p className="text-[11px] text-white/65 truncate leading-tight">
+                        {shortDesc}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-compact-pill
+                      data-preserve-global-button
+                      onClick={(e) => { e.stopPropagation(); onOpenSearch(); }}
+                      className="h-8 w-8 rounded-full bg-white/[0.1] hover:bg-white/[0.2] flex items-center justify-center text-white transition active:scale-95"
+                      aria-label="Open Channi search"
+                      title="Channi search"
+                    >
+                      <Search className="h-4 w-4" />
+                    </button>
+                    <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-white/[0.1] text-white/90">
+                      {mode === 'ai' ? 'AI' : 'Reels'}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Single unobstructed full-bleed video viewport (title/metadata cleared at 0.0001s; toggle via Summary icon) */}
+                {/* Single clean full-bleed video viewport + bottom-left metadata strip + 6 right actions */}
                 <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden">
                   {mediaStage}
 
-                  {/* Vertical right-edge action stack aligned cleanly without covering video center */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/80 via-black/35 to-transparent z-10" />
+
+                  {/* Bottom-left metadata strip matching existing card/desktop strip style */}
+                  <div className="absolute left-3 right-14 bottom-3 z-20 pointer-events-none">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11.5px] font-medium text-white/90 truncate max-w-[130px] drop-shadow">
+                        {channelName}
+                      </span>
+                      <VerificationBadge score={score} isAi={reel.newsCategory === 'ai'} />
+                      <TrustScoreBadge score={score} />
+                    </div>
+                    <p className="text-[12.5px] font-medium leading-snug text-white line-clamp-1 drop-shadow mt-1">
+                      {stripHtml(reel.title)}
+                    </p>
+                  </div>
+
+                  {/* Vertical right-edge 6 action buttons */}
                   <div className="absolute right-2 bottom-3 z-20 flex flex-col items-center gap-2">
                     {renderActions(reel, false)}
                   </div>
@@ -954,6 +1025,7 @@ export function NewsMediaContainer({
   loadingMore,
   hasMoreReels,
   onActiveArticleChange,
+  onOpenSearch,
 }: NewsMediaContainerProps) {
   const isMobile = useIsMobile();
   const { likedItems, savedItems, watchHistory, isLiked, isSaved, toggleLike, toggleSave, recordWatch } = useUserNewsActivity();
@@ -1351,6 +1423,15 @@ export function NewsMediaContainer({
           ? 'Audio'
           : 'Article';
 
+  const triggerChanniSearch = useCallback(() => {
+    if (onOpenSearch) {
+      onOpenSearch();
+      return;
+    }
+    onClose();
+    window.dispatchEvent(new CustomEvent('averia:open-news-search'));
+  }, [onOpenSearch, onClose]);
+
   const playerHeader = (
     <header className="h-11 shrink-0 flex items-center justify-between gap-3 px-3 border-b border-white/[0.06] bg-background/95 backdrop-blur-xl z-20">
       <div className="flex items-center gap-2.5 min-w-0">
@@ -1364,9 +1445,21 @@ export function NewsMediaContainer({
         </button>
         <span className="text-[13px] font-medium text-muted-foreground">{watchLabel}</span>
       </div>
-      <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.08] text-foreground/80 shrink-0">
-        {mode === 'ai' ? 'AI' : 'Non-AI'}
-      </span>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          data-compact-pill
+          onClick={(e) => { e.stopPropagation(); triggerChanniSearch(); }}
+          className="h-8 w-8 rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 flex items-center justify-center text-foreground transition"
+          aria-label="Open Channi search"
+          title="Channi search"
+        >
+          <Search className="h-4 w-4" />
+        </button>
+        <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.08] text-foreground/80 shrink-0">
+          {mode === 'ai' ? 'AI' : 'Non-AI'}
+        </span>
+      </div>
     </header>
   );
 
@@ -1379,6 +1472,7 @@ export function NewsMediaContainer({
       chatDockOpen={reelChatOpen}
       onToggleChatDock={() => setReelChatOpen((v) => !v)}
       onClose={onClose}
+      onOpenSearch={triggerChanniSearch}
       onActiveChange={replaceCurrent}
       isLiked={isLiked}
       isSaved={isSaved}
