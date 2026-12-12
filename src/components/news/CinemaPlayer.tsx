@@ -14,6 +14,14 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import type { MediaNewsArticle } from '@/types/news-media';
 import { formatNewsDate, displayTrustScore } from '@/lib/date';
+import { stripHtml } from '@/lib/text';
+import {
+  ytIdOf,
+  isPlayableHtml5VideoUrl,
+  isArticlePlayable,
+  markVideoIdBlocked,
+  parseYouTubePostMessageError,
+} from '@/lib/playableMedia';
 
 interface CinemaPlayerProps {
   articles: MediaNewsArticle[];
@@ -162,28 +170,47 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
 
   if (!current) return null;
 
-  const suggested = articles.filter((_, i) => i !== currentIndex);
+  const suggested = articles.filter((a, i) => i !== currentIndex && isArticlePlayable(a));
 
-  const ytId =
-    current?.videoId ||
-    current?.videoUrl?.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/)?.[1] ||
-    current?.url?.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/)?.[1];
-  const playableMp4Url =
-    !ytId &&
-    current?.videoUrl &&
-    !/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(current.videoUrl) &&
-    (/\.(mp4|webm|mov|m4v|ogg|m3u8)(?:$|[?#])/i.test(current.videoUrl) || /\/storage\/v1\/object\//i.test(current.videoUrl))
-      ? current.videoUrl
-      : undefined;
+  const ytId = ytIdOf(current);
+  const playableMp4Url = !ytId && isPlayableHtml5VideoUrl(current.videoUrl) ? current.videoUrl : undefined;
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const parsed = parseYouTubePostMessageError(e.data);
+      if (!parsed) return;
+      const failedVid = parsed.videoId || ytId;
+      if (failedVid) markVideoIdBlocked(failedVid);
+      if (!parsed.videoId || parsed.videoId === ytId) {
+        const nextIdx = articles.findIndex((a, i) => i > currentIndex && isArticlePlayable(a));
+        if (nextIdx >= 0) setCurrentIndex(nextIdx);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [articles, currentIndex, ytId]);
 
   const videoEmbed = ytId ? (
     <iframe
+      ref={iframeRef}
       key={ytId}
-      src={`https://www.youtube.com/embed/${ytId}?autoplay=1&rel=0&modestbranding=1&controls=1`}
+      src={`https://www.youtube.com/embed/${ytId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&controls=1`}
       className="w-full h-full border-0 block"
       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
       allowFullScreen
-      title={current.title}
+      title={stripHtml(current.title)}
+      onLoad={() => {
+        try {
+          iframeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening' }), '*');
+          iframeRef.current?.contentWindow?.postMessage(
+            JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+            '*',
+          );
+        } catch {
+          // ignore
+        }
+      }}
     />
   ) : playableMp4Url ? (
     <video
@@ -201,14 +228,14 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
   const infoBar = (
     <div className="p-3 sm:p-4 border-t border-border/30 shrink-0">
       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-        <span className="text-sm font-medium text-primary">{current.source.name}</span>
+        <span className="text-sm font-medium text-primary">{stripHtml(current.source.name)}</span>
         <VerifiedBadge isAi={current.newsCategory === 'ai'} />
         <TrustScoreBadge score={displayTrustScore(current)} />
         <span className="text-xs text-muted-foreground">
           {formatNewsDate(current.publishedAt)}
         </span>
       </div>
-      <p className="text-sm text-muted-foreground line-clamp-2 mb-2.5">{current.description}</p>
+      <p className="text-sm text-muted-foreground line-clamp-2 mb-2.5">{stripHtml(current.description)}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"

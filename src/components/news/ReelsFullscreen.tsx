@@ -4,14 +4,19 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Heart, Bookmark, Share2, Search, Loader2, Play, Home } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { VerifiedBadge } from './VerifiedBadge';
-import { TrustScoreBadge } from './TrustScoreBadge';
 import { EvidenceDeepDive } from './EvidenceDeepDive';
 import { FeedSwitcherBar, type FeedTab } from './FeedSwitcherBar';
 import { useMediaPlayer } from '@/contexts/MediaPlayerContext';
 import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import type { MediaNewsArticle } from '@/types/news-media';
-import { displayTrustScore } from '@/lib/date';
+import { stripHtml } from '@/lib/text';
+import {
+  extractYouTubeId,
+  isPlayableHtml5VideoUrl,
+  isArticlePlayable,
+  markVideoIdBlocked,
+  parseYouTubePostMessageError,
+} from '@/lib/playableMedia';
 
 interface ReelsFullscreenProps {
   articles: MediaNewsArticle[];
@@ -25,23 +30,6 @@ interface ReelsFullscreenProps {
 const SNAP_RELEASE_MS = 420;
 const SCROLL_SETTLE_MS = 120;
 const WHEEL_THRESHOLD = 24;
-
-function extractYouTubeId(input?: string | null): string | null {
-  if (!input) return null;
-  const match = input.match(
-    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/,
-  );
-  return match ? match[1] : null;
-}
-
-function isPlayableHtml5VideoUrl(url?: string | null): boolean {
-  if (!url) return false;
-  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(url)) return false;
-  return (
-    /\.(mp4|webm|mov|m4v|ogg|m3u8)(?:$|[?#])/i.test(url) ||
-    /\/storage\/v1\/object\//i.test(url)
-  );
-}
 
 function getViewportHeight() {
   return window.visualViewport?.height ?? window.innerHeight;
@@ -61,16 +49,53 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
   const current = articles[currentIndex];
   const ytId = current?.videoId || extractYouTubeId(current?.videoUrl) || extractYouTubeId(current?.url);
   const [readyIds, setReadyIds] = useState<Record<string, boolean>>({});
-  const [muted, setMuted] = useState(false);
-  const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const muted = false;
+  const iframeRefsMap = useRef<Record<string, HTMLIFrameElement | null>>({});
 
   useEffect(() => {
     if (!current?.id || readyIds[current.id]) return;
     const t = window.setTimeout(() => {
       setReadyIds((prev) => (prev[current.id] ? prev : { ...prev, [current.id]: true }));
-    }, 900);
+    }, 650);
     return () => window.clearTimeout(t);
   }, [current?.id, readyIds]);
+
+  // Pre-warmed play/pause control on adjacent slides
+  useEffect(() => {
+    articles.forEach((a, idx) => {
+      if (Math.abs(idx - currentIndex) > 2) return;
+      const win = iframeRefsMap.current[a.id]?.contentWindow;
+      if (!win) return;
+      try {
+        if (idx === currentIndex) {
+          win.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+          win.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+          win.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }), '*');
+        } else {
+          win.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
+          win.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+        }
+      } catch {
+        // ignore
+      }
+    });
+  }, [currentIndex, articles]);
+
+  // Listen for embed-disabled errors (101/150/100) and auto-skip to next playable reel
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const parsed = parseYouTubePostMessageError(e.data);
+      if (!parsed) return;
+      const blockedVid = parsed.videoId || ytId;
+      if (blockedVid) markVideoIdBlocked(blockedVid);
+      if (!parsed.videoId || parsed.videoId === ytId) {
+        const nextIdx = articles.findIndex((a, i) => i > currentIndex && isArticlePlayable(a));
+        if (nextIdx >= 0) scrollToIndex(nextIdx, 'smooth');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [articles, currentIndex, ytId, scrollToIndex]);
 
   useEffect(() => {
     const start = Math.max(0, currentIndex - 2);
@@ -271,29 +296,24 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                       onLoadedData={() => setReadyIds((prev) => ({ ...prev, [article.id]: true }))}
                       onCanPlay={() => setReadyIds((prev) => ({ ...prev, [article.id]: true }))}
                     />
-                  ) : id && isActive ? (
+                  ) : id && Math.abs(idx - currentIndex) <= 1 ? (
                     <iframe
-                      ref={isActive ? activeIframeRef : undefined}
-                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=0&enablejsapi=1&loop=1&playlist=${id}&controls=1&modestbranding=1&rel=0&playsinline=1&vq=hd1080`}
+                      ref={(el) => { iframeRefsMap.current[article.id] = el; }}
+                      src={`https://www.youtube.com/embed/${id}?autoplay=${idx === initialIndex ? 1 : 0}&mute=${idx === initialIndex ? 0 : 1}&enablejsapi=1&loop=1&playlist=${id}&controls=0&modestbranding=1&iv_load_policy=3&rel=0&playsinline=1&vq=hd1080`}
                       className="absolute inset-0 h-full w-full bg-black border-0 block scale-[1.02]"
                       allow="autoplay; encrypted-media; accelerometer; clipboard-write; gyroscope; picture-in-picture; web-share"
                       allowFullScreen
-                      title={article.title}
+                      title={stripHtml(article.title)}
                       onLoad={() => {
                         setReadyIds((prev) => ({ ...prev, [article.id]: true }));
                         try {
-                          activeIframeRef.current?.contentWindow?.postMessage(
-                            JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
-                            '*',
-                          );
-                          activeIframeRef.current?.contentWindow?.postMessage(
-                            JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
-                            '*',
-                          );
-                          activeIframeRef.current?.contentWindow?.postMessage(
-                            JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }),
-                            '*',
-                          );
+                          const win = iframeRefsMap.current[article.id]?.contentWindow;
+                          win?.postMessage(JSON.stringify({ event: 'listening' }), '*');
+                          if (isActive) {
+                            win?.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+                            win?.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+                            win?.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }), '*');
+                          }
                         } catch {
                           // ignore
                         }
@@ -301,19 +321,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                     />
                   ) : null}
 
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-black/40" />
-
-                  <div className="absolute bottom-6 left-4 right-20 z-30 pointer-events-none">
-                    <div className="pointer-events-auto mb-2 flex items-center gap-2">
-                      <span className="text-xs font-bold text-white drop-shadow-lg">{article.source.name}</span>
-                      <VerifiedBadge isAi={article.newsCategory === 'ai'} />
-                      <TrustScoreBadge score={displayTrustScore(article)} />
-                    </div>
-                    <h3 className="line-clamp-3 text-sm font-bold leading-snug text-white drop-shadow-lg">{article.title}</h3>
-                    {article.description && (
-                      <p className="mt-1 line-clamp-2 text-xs text-white/75 drop-shadow-md">{article.description}</p>
-                    )}
-                  </div>
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
 
                   {isActive && (
                     <div className="absolute bottom-6 right-3 z-30 flex flex-col items-center gap-4">

@@ -59,12 +59,20 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-rounded.png" />
     <link rel="apple-touch-icon" href="/favicon-rounded.png" />
     
-    <!-- Theme Color -->
-    <meta name="theme-color" content="#7c3aed" />
+    <!-- Mobile App / Shortcut Support & Theme Color -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Averia AI" />
+    <meta name="theme-color" content="#09090b" />
   </head>
 
-  <body>
-    <div id="root"></div>
+  <body style="background-color:#09090b;margin:0;">
+    <div id="root">
+      <div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;">
+        <img src="/favicon-rounded.png" alt="Averia AI" width="44" height="44" style="border-radius:12px;opacity:0.9;" />
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
     
     <!-- Register Service Worker for Push Notifications -->

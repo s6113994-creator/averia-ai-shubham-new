@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -12,24 +13,32 @@ import { SwitchVeil } from "@/components/SwitchVeil";
 import { AppShell } from "@/components/layout/AppShell";
 import { AppErrorBoundary } from "@/components/layout/AppErrorBoundary";
 import { BootLauncher } from "@/components/BootLauncher";
+import { AveriaLogo } from "@/components/AveriaLogo";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
 import News from "./pages/News";
-import Scanner from "./pages/Scanner";
-import Pricing from "./pages/Pricing";
-import Dashboard from "./pages/Dashboard";
-import DashboardSettings from "./pages/DashboardSettings";
-import PaymentSuccess from "./pages/PaymentSuccess";
-import AdminVault from "./pages/AdminVault";
-import Social from "./pages/Social";
-import Chat from "./pages/Chat";
 import AveriaAI from "./pages/AveriaAI";
-import Debunked from "./pages/Debunked";
-import ArticleDetail from "./pages/ArticleDetail";
-import JointDashboard from "./pages/JointDashboard";
-import Trade from "./pages/Trade";
-import Projects from "./pages/Projects";
-import NotFound from "./pages/NotFound";
+
+const Scanner = lazy(() => import("./pages/Scanner"));
+const Pricing = lazy(() => import("./pages/Pricing"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const DashboardSettings = lazy(() => import("./pages/DashboardSettings"));
+const PaymentSuccess = lazy(() => import("./pages/PaymentSuccess"));
+const AdminVault = lazy(() => import("./pages/AdminVault"));
+const Social = lazy(() => import("./pages/Social"));
+const Chat = lazy(() => import("./pages/Chat"));
+const Debunked = lazy(() => import("./pages/Debunked"));
+const ArticleDetail = lazy(() => import("./pages/ArticleDetail"));
+const JointDashboard = lazy(() => import("./pages/JointDashboard"));
+const Trade = lazy(() => import("./pages/Trade"));
+const Projects = lazy(() => import("./pages/Projects"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+
+const RouteFallback = () => (
+  <div className="min-h-[60dvh] w-full flex items-center justify-center bg-background">
+    <AveriaLogo size="md" animate />
+  </div>
+);
 
 const queryClient = new QueryClient();
 
@@ -48,6 +57,7 @@ const App = () => (
           <JointConnectionGuard />
           <AppErrorBoundary>
           <AppShell>
+          <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/index" element={<Index />} />
@@ -69,6 +79,7 @@ const App = () => (
             <Route path="/projects" element={<Projects />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
           </AppShell>
           </AppErrorBoundary>
           </WorkspaceProvider>

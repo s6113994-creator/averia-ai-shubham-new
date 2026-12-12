@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Search, RefreshCw, Plus, X, ChevronDown, Check } from 'lucide-react';
+import { Search, RefreshCw, Plus, X, ChevronDown, Check, History } from 'lucide-react';
 import { NewsAveriaChatDock } from '@/components/news/NewsAveriaChatDock';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -28,6 +28,8 @@ import {
   searchNewsItemsSupabaseFirst,
   seededShuffle,
 } from '@/lib/newsFeedClient';
+import { isArticlePlayable, subscribeBlockedVideos } from '@/lib/playableMedia';
+import { stripHtml } from '@/lib/text';
 
 const categories: { value: NewsCategory | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -42,6 +44,37 @@ const categories: { value: NewsCategory | 'all'; label: string }[] = [
 
 const LOCALSTORAGE_KEY = 'averia_news_cache';
 const LOCALSTORAGE_TTL = 10 * 60 * 1000; // 10 minutes
+const SEARCH_HISTORY_KEY = 'averia.news.searchHistory';
+const MAX_SEARCH_HISTORY = 10;
+
+function loadSearchHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, MAX_SEARCH_HISTORY) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSearchHistory(list: string[]) {
+  try {
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list.slice(0, MAX_SEARCH_HISTORY)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function normalizeDisplayArticle(article: MediaNewsArticle): MediaNewsArticle {
+  return {
+    ...article,
+    title: stripHtml(article.title),
+    description: article.description ? stripHtml(article.description) : null,
+    content: article.content ? stripHtml(article.content) : null,
+    source: { ...article.source, name: stripHtml(article.source?.name || 'Averia News') },
+  };
+}
 
 function loadFromLocalStorage(): MediaNewsArticle[] | null {
   try {
@@ -99,6 +132,10 @@ export default function News() {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [unifiedSearchItems, setUnifiedSearchItems] = useState<MediaNewsArticle[]>([]);
   const lastSyncedSearchRef = useRef<string>('');
+  const searchRequestIdRef = useRef<number>(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory());
+  const [searchFocused, setSearchFocused] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [liveSearching, setLiveSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -141,7 +178,48 @@ export default function News() {
   }, [location.state]);
 
   useEffect(() => {
-    if (!searchOpen) return;
+    const unsub = subscribeBlockedVideos(() => {
+      setRealNews((prev) => prev.filter(isArticlePlayable));
+      setAiNews((prev) => prev.filter(isArticlePlayable));
+      setUnifiedSearchItems((prev) => prev.filter(isArticlePlayable));
+    });
+    return unsub;
+  }, []);
+
+  const recordSearchHistory = useCallback((rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (!q) return;
+    setSearchHistory((prev) => {
+      const next = [q, ...prev.filter((item) => item.toLowerCase() !== q.toLowerCase())].slice(0, MAX_SEARCH_HISTORY);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const removeSearchHistoryItem = useCallback((item: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((x) => x.toLowerCase() !== item.toLowerCase());
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const submitSearchQuery = useCallback((rawQuery: string) => {
+    const q = rawQuery.trim();
+    if (q) recordSearchHistory(q);
+    lastSyncedSearchRef.current = '';
+    setSearchQuery(q);
+    setDebouncedSearchQuery(q);
+    if (q) setActiveMediaTab('all');
+    setSearchOpen(false);
+  }, [recordSearchHistory]);
+
+  useEffect(() => {
+    if (!searchOpen) {
+      setSearchFocused(false);
+      return;
+    }
+    setSearchFocused(true);
     const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [searchOpen]);
@@ -250,7 +328,10 @@ export default function News() {
 
   const applySupabasePage = useCallback(
     (category: NewsFeedCategory, articles: MediaNewsArticle[], replace: boolean) => {
-      const cleanArticles = articles.filter(isCleanHighSignalArticle);
+      const cleanArticles = articles
+        .map(normalizeDisplayArticle)
+        .filter(isCleanHighSignalArticle)
+        .filter(isArticlePlayable);
       if (category === 'ai') {
         const strictAi = cleanArticles.filter(isStrictAiArticle);
         setAiNews((prev) => (replace ? strictAi : strictMergeDedup(prev, strictAi)));
@@ -292,8 +373,31 @@ export default function News() {
   const runLiveSearch = useCallback(async (queryText: string, forceSync = false) => {
     const q = queryText.trim();
     if (!q) return;
+    const reqId = ++searchRequestIdRef.current;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     setLiveSearching(true);
     try {
+      // 1. Instant Supabase-first matches immediately so UI doesn't jump or show empty blank states
+      const initialDbMatches = (await searchNewsItemsSupabaseFirst({
+        query: q,
+        topic: selectedCategory === 'all' ? undefined : selectedCategory,
+        limit: 90,
+      }))
+        .map(normalizeDisplayArticle)
+        .filter(isCleanHighSignalArticle)
+        .filter(isArticlePlayable);
+
+      if (reqId !== searchRequestIdRef.current) return;
+      if (initialDbMatches.length > 0) {
+        setUnifiedSearchItems(initialDbMatches);
+        setRealNews(initialDbMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
+        setAiNews(initialDbMatches.filter(isStrictAiArticle));
+      }
+
+      // 2. Sync live APIs -> 10-rule verification -> Supabase `news_items` once per committed query
       const normalizedKey = q.toLowerCase();
       if (forceSync || lastSyncedSearchRef.current !== normalizedKey) {
         lastSyncedSearchRef.current = normalizedKey;
@@ -301,26 +405,27 @@ export default function News() {
           const syncResp = await fetch('/api/news/search-sync', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify({ query: q, maxItems: 25 }),
           });
           if (syncResp.ok) {
-            const syncData = await syncResp.json().catch(() => null);
-            if (syncData?.ok && (syncData.upsertedCount > 0 || syncData.verifiedCount > 0)) {
-              toast.success(`Verified & saved ${syncData.upsertedCount || syncData.verifiedCount} results for "${q}"`);
-            }
+            await syncResp.json().catch(() => null);
           }
         } catch {
           // Fallback cleanly to querying Supabase + client live APIs below
         }
       }
 
-      // Query/refresh directly from Supabase `news_items`
+      if (reqId !== searchRequestIdRef.current) return;
+
+      // 3. Re-query refreshed Supabase `news_items`
       const dbMatches = await searchNewsItemsSupabaseFirst({
         query: q,
         topic: selectedCategory === 'all' ? undefined : selectedCategory,
         limit: 90,
       });
 
+      if (reqId !== searchRequestIdRef.current) return;
       let finalMatches = dbMatches;
 
       // Fallback only if both /api/news/search-sync and Supabase returned zero rows
@@ -357,14 +462,22 @@ export default function News() {
         finalMatches = fallbackItems;
       }
 
-      const cleanMatches = finalMatches.filter(isCleanHighSignalArticle);
+      if (reqId !== searchRequestIdRef.current) return;
+      const cleanMatches = finalMatches
+        .map(normalizeDisplayArticle)
+        .filter(isCleanHighSignalArticle)
+        .filter(isArticlePlayable);
       setUnifiedSearchItems(cleanMatches);
       setRealNews(cleanMatches.filter((a) => !a.isDebunked && a.newsCategory !== 'ai'));
       setAiNews(cleanMatches.filter(isStrictAiArticle));
-    } catch {
-      toast.error('Search failed. Showing available Supabase results.');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && reqId === searchRequestIdRef.current) {
+        toast.error('Search failed. Showing available Supabase results.');
+      }
     } finally {
-      setLiveSearching(false);
+      if (reqId === searchRequestIdRef.current) {
+        setLiveSearching(false);
+      }
     }
   }, [selectedCategory]);
 
@@ -858,12 +971,14 @@ export default function News() {
     archiveOffset,
   ]);
 
+  // Debounce inline typing cleanly without firing partial searches while user is typing in the open modal
   useEffect(() => {
+    if (searchOpen) return;
     const timer = setTimeout(() => {
       setDebouncedSearchQuery(searchQuery);
-    }, 350);
+    }, 450);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, searchOpen]);
 
   useEffect(() => { fetchNews(); }, [fetchNews]);
 
@@ -1055,52 +1170,71 @@ export default function News() {
                   <input
                     ref={searchInputRef}
                     value={searchQuery}
+                    onFocus={() => setSearchFocused(true)}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') {
-                        setDebouncedSearchQuery(searchQuery);
-                        setActiveMediaTab('all');
+                        submitSearchQuery(searchQuery);
+                      } else if (event.key === 'Escape') {
                         setSearchOpen(false);
                       }
                     }}
                     placeholder="Search live + verified Supabase archive..."
                     className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
                   />
-                  {searchQuery && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => {
-                        lastSyncedSearchRef.current = '';
-                        setSearchQuery('');
-                        setDebouncedSearchQuery('');
-                        setUnifiedSearchItems([]);
-                      }}
-                      className="h-11 w-11 shrink-0"
-                      aria-label="Clear search"
-                    >
-                      <X className="h-5 w-5" />
-                    </Button>
-                  )}
                 </div>
                 <Button
                   variant="secondary"
-                  disabled={liveSearching || !searchQuery.trim()}
-                  onClick={() => {
-                    lastSyncedSearchRef.current = '';
-                    setDebouncedSearchQuery(searchQuery);
-                    setActiveMediaTab('all');
-                    setSearchOpen(false);
-                  }}
+                  disabled={liveSearching}
+                  onClick={() => submitSearchQuery(searchQuery)}
                   className="h-11 px-4 rounded-full shrink-0"
                 >
-                  {liveSearching ? 'Syncing...' : 'Search'}
+                  {liveSearching ? 'Searching...' : 'Search'}
                 </Button>
                 <Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} className="h-11 w-11 shrink-0" aria-label="Close search">
                   <X className="h-5 w-5" />
                 </Button>
               </div>
-              <div className="mt-6 flex flex-wrap gap-2">
+
+              {/* Search History shown on focus / open (even before typing) */}
+              {searchFocused && searchHistory.length > 0 && (
+                <div className="mt-4 rounded-2xl border border-white/[0.08] bg-card/80 p-3">
+                  <p className="px-1.5 pb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    Recent Searches
+                  </p>
+                  <div className="space-y-0.5">
+                    {searchHistory
+                      .filter((item) => !searchQuery.trim() || item.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+                      .map((item) => (
+                        <div
+                          key={item}
+                          className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 hover:bg-white/[0.06] transition"
+                        >
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={() => submitSearchQuery(item)}
+                            className="flex-1 min-w-0 flex items-center gap-2.5 text-left text-sm text-foreground"
+                          >
+                            <History className="h-4 w-4 text-muted-foreground shrink-0" />
+                            <span className="truncate">{item}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={() => removeSearchHistoryItem(item)}
+                            className="h-7 w-7 rounded-full hover:bg-white/[0.1] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+                            aria-label={`Remove ${item} from search history`}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-5 flex flex-wrap gap-2">
                 {categories.map((category) => (
                   <Button
                     key={category.value}

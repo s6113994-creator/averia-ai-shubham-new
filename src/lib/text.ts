@@ -1,17 +1,76 @@
-/** Strip raw HTML tags and entities so feeds never render <ul>/<li>/<p> literals. */
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  sbquo: '‚',
+  bdquo: '„',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+  middot: '·',
+  bull: '•',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  times: '×',
+  divide: '÷',
+  euro: '€',
+  pound: '£',
+  yen: '¥',
+  deg: '°',
+};
+
+/** Decode HTML named, decimal, and hex entities (including double-encoded entities). */
+export function decodeHtmlEntities(input?: string | null): string {
+  if (!input) return '';
+  let out = String(input);
+  for (let pass = 0; pass < 2; pass++) {
+    const next = out
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const code = Number(dec);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return _;
+        try {
+          return String.fromCodePoint(code);
+        } catch {
+          return _;
+        }
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+        const code = parseInt(hex, 16);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return _;
+        try {
+          return String.fromCodePoint(code);
+        } catch {
+          return _;
+        }
+      })
+      .replace(/&([a-zA-Z]+);/g, (full, name) => {
+        const mapped = NAMED_ENTITIES[name.toLowerCase()];
+        return mapped !== undefined ? mapped : full;
+      });
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/** Strip raw HTML tags and entities so feeds never render <ul>/<li>/<p> or &#39; literals. */
 export function stripHtml(input?: string | null): string {
   if (!input) return '';
-  return input
+  const withoutTags = String(input)
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|li|div|h\d)>/gi, '\n')
     .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+    .replace(/<[^>]+>/g, '');
+
+  return decodeHtmlEntities(withoutTags)
     .replace(/\[\+\d+\s*chars\]/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')

@@ -21,6 +21,14 @@ import {
   recordWatchDurationSignal,
 } from '@/lib/upNextRecommender';
 import { fetchNewsItemsPage, upgradeThumbnailQuality } from '@/lib/newsFeedClient';
+import {
+  ytIdOf,
+  isPlayableHtml5VideoUrl,
+  isArticlePlayable,
+  markVideoIdBlocked,
+  parseYouTubePostMessageError,
+  subscribeBlockedVideos,
+} from '@/lib/playableMedia';
 import type { MediaNewsArticle, MediaType } from '@/types/news-media';
 
 const SUBSECTIONS: { id: MediaType; label: string; icon: typeof Film }[] = [
@@ -46,28 +54,6 @@ interface NewsMediaContainerProps {
 
 function domainOf(url: string) {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
-}
-
-function extractYouTubeId(input?: string | null): string | undefined {
-  if (!input) return undefined;
-  const m = input.match(
-    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/,
-  );
-  return m?.[1];
-}
-
-function ytIdOf(a?: MediaNewsArticle): string | undefined {
-  if (!a) return undefined;
-  return a.videoId || extractYouTubeId(a.videoUrl) || extractYouTubeId(a.url);
-}
-
-function isPlayableHtml5VideoUrl(url?: string | null): boolean {
-  if (!url) return false;
-  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(url)) return false;
-  return (
-    /\.(mp4|webm|mov|m4v|ogg|m3u8)(?:$|[?#])/i.test(url) ||
-    /\/storage\/v1\/object\//i.test(url)
-  );
 }
 
 function formatClock(sec: number): string {
@@ -211,7 +197,7 @@ function InfoStrip({ article }: { article: MediaNewsArticle }) {
   const score = displayTrustScore(article);
   return (
     <div className="flex items-center gap-2 flex-wrap text-[12.5px] text-muted-foreground">
-      <span className="font-medium text-foreground/90">{article.source.name}</span>
+      <span className="font-medium text-foreground/90">{stripHtml(article.source.name)}</span>
       <span className="opacity-40">•</span>
       <VerificationBadge score={score} isAi={article.newsCategory === 'ai'} />
       <TrustScoreBadge score={score} />
@@ -425,7 +411,7 @@ function ReelHtml5Video({
         await el.play();
         if (!cancelled) onReady?.();
       } catch {
-        // Browsers block unmuted programmatic play after swipe — seamlessly fall back to muted autoplay so it never stalls at 0:00
+        // Fallback silently to muted autoplay if browser blocks unmuted programmatic swipe play
         if (!el.muted) {
           el.muted = true;
           onAutoMuted?.();
@@ -445,6 +431,13 @@ function ReelHtml5Video({
     };
   }, [active, muted, onAutoMuted, onReady]);
 
+  const togglePlay = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.paused) el.play().catch(() => {});
+    else el.pause();
+  };
+
   return (
     <video
       ref={ref}
@@ -456,12 +449,12 @@ function ReelHtml5Video({
       loop
       playsInline
       disablePictureInPicture
-      controls={active}
+      onClick={togglePlay}
       onLoadedData={onReady}
       onCanPlay={onReady}
       onPlaying={onReady}
-      aria-label={title}
-      className={`absolute inset-0 w-full h-full bg-black ${fullBleed ? 'object-cover' : 'object-contain'}`}
+      aria-label={stripHtml(title)}
+      className={`absolute inset-0 w-full h-full bg-black cursor-pointer ${fullBleed ? 'object-cover' : 'object-contain'}`}
     />
   );
 }
@@ -505,7 +498,8 @@ function ReelsFeed({
   loadingMoreReels?: boolean;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const iframeRefsMap = useRef<Record<string, HTMLIFrameElement | null>>({});
+  const initialStartIdRef = useRef<string>(startId);
   const [activeId, setActiveId] = useState(startId);
   const [ready, setReady] = useState<Record<string, boolean>>({});
   const [reelsMuted, setReelsMuted] = useState(false);
@@ -517,8 +511,8 @@ function ReelsFeed({
     return found >= 0 ? found : 0;
   }, [reels, activeId]);
 
-  const sendYtCommand = useCallback((func: string, args: unknown[] = []) => {
-    const win = activeIframeRef.current?.contentWindow;
+  const sendYtCommandToId = useCallback((reelId: string, func: string, args: unknown[] = []) => {
+    const win = iframeRefsMap.current[reelId]?.contentWindow;
     if (!win) return;
     try {
       win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
@@ -526,6 +520,56 @@ function ReelsFeed({
       // ignore cross-origin postMessage failure
     }
   }, []);
+
+  // Pre-warmed control: instantaneously play + unmute active slide & pause/mute adjacent slides with ZERO iframe reload
+  useEffect(() => {
+    reels.forEach((r, idx) => {
+      if (Math.abs(idx - activeIdx) > 2) return;
+      if (r.id === activeId) {
+        sendYtCommandToId(r.id, 'playVideo');
+        if (!reelsMuted) {
+          sendYtCommandToId(r.id, 'unMute');
+          sendYtCommandToId(r.id, 'setVolume', [100]);
+        }
+      } else {
+        sendYtCommandToId(r.id, 'mute');
+        sendYtCommandToId(r.id, 'pauseVideo');
+      }
+    });
+  }, [activeId, activeIdx, reels, reelsMuted, sendYtCommandToId]);
+
+  // Listen for YouTube embed-disabled / unplayable error codes (101, 150, 100) and auto-skip cleanly
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const parsed = parseYouTubePostMessageError(e.data);
+      if (!parsed) return;
+      const activeReel = reels[activeIdx];
+      const activeVid = ytIdOf(activeReel);
+      const blockedVid = parsed.videoId || activeVid;
+      if (blockedVid) {
+        markVideoIdBlocked(blockedVid);
+      }
+      if (activeReel && (!parsed.videoId || parsed.videoId === activeVid)) {
+        const nextReel = reels[activeIdx + 1] || reels[activeIdx - 1];
+        if (nextReel) {
+          const el = scrollerRef.current?.querySelector<HTMLElement>(`[data-reel-id="${nextReel.id}"]`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          setActiveId(nextReel.id);
+          onActiveChange(nextReel.id);
+        }
+        if (activeIdx >= reels.length - 5 && hasMoreReels !== false && !loadingMoreReels) {
+          onLoadMoreReels?.();
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [reels, activeIdx, onActiveChange, onLoadMoreReels, hasMoreReels, loadingMoreReels]);
+
+  // Clear summary overlay immediately when switching reels
+  useEffect(() => {
+    setSummaryReel(null);
+  }, [activeId]);
 
   // Warm YouTube & media origins once so iframe handshake & HD streams start immediately
   useEffect(() => {
@@ -546,12 +590,12 @@ function ReelsFeed({
     };
   }, []);
 
-  // Safety fallback: never allow poster overlay to linger and hide the playing reel if onLoad/onCanPlay delays
+  // Fast 650ms safety fallback so poster overlay never hides playing media
   useEffect(() => {
     if (!activeId || ready[activeId]) return;
     const timer = window.setTimeout(() => {
       setReady((prev) => (prev[activeId] ? prev : { ...prev, [activeId]: true }));
-    }, 900);
+    }, 650);
     return () => window.clearTimeout(timer);
   }, [activeId, ready]);
 
@@ -750,27 +794,43 @@ function ReelsFeed({
                   fullBleed
                   onReady={() => markReady(reel.id)}
                 />
-              ) : isActive && vid ? (
+              ) : isNearby && vid ? (
                 <iframe
-                  ref={isActive ? activeIframeRef : undefined}
+                  ref={(el) => { iframeRefsMap.current[reel.id] = el; }}
                   key={vid}
-                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=0&enablejsapi=1&playsinline=1&loop=1&playlist=${vid}&controls=1&rel=0&modestbranding=1&vq=hd1080`}
+                  src={`https://www.youtube.com/embed/${vid}?autoplay=${
+                    reel.id === initialStartIdRef.current ? 1 : 0
+                  }&mute=${
+                    reel.id === initialStartIdRef.current ? 0 : 1
+                  }&enablejsapi=1&playsinline=1&loop=1&playlist=${vid}&controls=0&rel=0&modestbranding=1&iv_load_policy=3&vq=hd1080`}
                   className="absolute inset-0 w-full h-full border-0 bg-black block scale-[1.02]"
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
-                  title={reel.title}
+                  title={stripHtml(reel.title)}
                   onLoad={() => {
                     markReady(reel.id);
-                    sendYtCommand('playVideo');
-                    sendYtCommand('unMute');
-                    sendYtCommand('setVolume', [100]);
+                    try {
+                      iframeRefsMap.current[reel.id]?.contentWindow?.postMessage(
+                        JSON.stringify({ event: 'listening' }),
+                        '*',
+                      );
+                    } catch {
+                      // ignore
+                    }
+                    if (isActive) {
+                      sendYtCommandToId(reel.id, 'playVideo');
+                      if (!reelsMuted) {
+                        sendYtCommandToId(reel.id, 'unMute');
+                        sendYtCommandToId(reel.id, 'setVolume', [100]);
+                      }
+                    }
                   }}
                 />
               ) : null}
             </>
           );
 
-          /* ------- MOBILE REEL SLIDE: single full-bleed viewport + zero overlapping text/badges ------- */
+          /* ------- MOBILE REEL SLIDE: single clean full-bleed viewport, zero overlaid title/badges/scrub clutter ------- */
           if (isMobile) {
             return (
               <div
@@ -781,7 +841,7 @@ function ReelsFeed({
                 }`}
               >
                 {/* Clean minimal top bar (no duplicate headline or sound pill) */}
-                <div className="h-11 shrink-0 px-3 flex items-center justify-between gap-2 bg-black z-20">
+                <div className="h-10 shrink-0 px-3 flex items-center justify-between gap-2 bg-black z-20">
                   <button
                     type="button"
                     data-compact-pill
@@ -797,29 +857,14 @@ function ReelsFeed({
                   </span>
                 </div>
 
-                {/* Single clean full-bleed video viewport (no nested card, no overlapping title/badges) */}
+                {/* Single unobstructed full-bleed video viewport (title/metadata cleared at 0.0001s; toggle via Summary icon) */}
                 <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden">
                   {mediaStage}
 
                   {/* Vertical right-edge action stack aligned cleanly without covering video center */}
-                  <div className="absolute right-2 bottom-2.5 z-20 flex flex-col items-center gap-2">
+                  <div className="absolute right-2 bottom-3 z-20 flex flex-col items-center gap-2">
                     {renderActions(reel, false)}
                   </div>
-                </div>
-
-                {/* Dedicated non-overlapping bottom title & badge bar below video frame */}
-                <div className="shrink-0 bg-black px-3.5 py-2 border-t border-white/[0.06] z-20">
-                  <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                    <span className="text-[11.5px] font-medium text-white/85 truncate max-w-[140px]">
-                      {reel.source.name}
-                    </span>
-                    <VerificationBadge score={score} isAi={reel.newsCategory === 'ai'} />
-                    <TrustScoreBadge score={score} />
-                    <span className="text-[11px] text-white/55 ml-auto">{formatNewsDate(reel.publishedAt)}</span>
-                  </div>
-                  <p className="text-[13.5px] font-medium leading-snug line-clamp-2 text-white">
-                    {stripHtml(reel.title)}
-                  </p>
                 </div>
               </div>
             );
@@ -845,7 +890,7 @@ function ReelsFeed({
                     {stripHtml(reel.title)}
                   </p>
                   <p className="text-[11.5px] text-white/65 mt-2 truncate">
-                    {reel.source.name} · {formatNewsDate(reel.publishedAt)}
+                    {stripHtml(reel.source.name)} · {formatNewsDate(reel.publishedAt)}
                   </p>
                 </div>
 
@@ -918,10 +963,14 @@ export function NewsMediaContainer({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reelChatOpen, setReelChatOpen] = useState(false);
   const [chatDockBottomOffset, setChatDockBottomOffset] = useState<number>(92);
+  const [blockedRev, setBlockedRev] = useState(0);
   const [supaRecommendations, setSupaRecommendations] = useState<MediaNewsArticle[]>([]);
   const idleTimer = useRef<number | null>(null);
   const watchStartRef = useRef<{ key: string; at: number } | null>(null);
   const drawerTouchStartY = useRef<number | null>(null);
+  const longVideoIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => subscribeBlockedVideos(() => setBlockedRev((r) => r + 1)), []);
 
   const currentId = stack[stack.length - 1];
   const current = articles.find((a) => a.id === currentId) || supaRecommendations.find((a) => a.id === currentId) || articles[0];
@@ -1074,15 +1123,17 @@ export function NewsMediaContainer({
     [likedItems, savedItems, watchHistory],
   );
 
-  // Ranked personalized Up Next recommendations (content similarity + user behavior signals)
+  // Ranked personalized Up Next recommendations (content similarity + user behavior signals, excluding blocked videos)
   const upNext = useMemo(() => {
     if (!current) return [];
+    void blockedRev;
     const seen = new Set<string>();
     const combined: MediaNewsArticle[] = [];
     for (const item of [...articles, ...supaRecommendations]) {
       if (!item?.id || seen.has(item.id)) continue;
       if (item.mediaType !== subsection) continue;
       if (mode === 'ai' && item.newsCategory !== 'ai') continue;
+      if (!isArticlePlayable(item)) continue;
       seen.add(item.id);
       combined.push(item);
     }
@@ -1092,9 +1143,32 @@ export function NewsMediaContainer({
       preferredMediaType: subsection,
       profile: userProfile,
     });
-  }, [articles, supaRecommendations, current, subsection, mode, userProfile]);
+  }, [articles, supaRecommendations, current, subsection, mode, userProfile, blockedRev]);
 
-  const reels = useMemo(() => articles.filter((a) => a.mediaType === 'short_video'), [articles]);
+  const reels = useMemo(() => {
+    void blockedRev;
+    return articles.filter((a) => a.mediaType === 'short_video' && isArticlePlayable(a));
+  }, [articles, blockedRev]);
+
+  // Auto-skip embed-disabled Long Videos seamlessly to the next playable item
+  useEffect(() => {
+    if (!current || current.mediaType !== 'long_video') return;
+    const curVid = ytIdOf(current);
+    const onMessage = (e: MessageEvent) => {
+      const parsed = parseYouTubePostMessageError(e.data);
+      if (!parsed) return;
+      const failedVid = parsed.videoId || curVid;
+      if (failedVid) markVideoIdBlocked(failedVid);
+      if (!parsed.videoId || parsed.videoId === curVid) {
+        const nextPlayable = upNext.find((item) => isArticlePlayable(item) && item.id !== current.id);
+        if (nextPlayable) {
+          replaceCurrent(nextPlayable.id);
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [current, upNext, replaceCurrent]);
 
   const onShare = useCallback((targetArticle?: MediaNewsArticle) => {
     const target = targetArticle || current;
@@ -1124,12 +1198,24 @@ export function NewsMediaContainer({
 
   const videoFrame = ytId ? (
     <iframe
+      ref={longVideoIframeRef}
       key={ytId}
-      src={`https://www.youtube.com/embed/${ytId}?autoplay=1&rel=0&modestbranding=1&controls=1&cc_load_policy=1`}
+      src={`https://www.youtube.com/embed/${ytId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&controls=1&cc_load_policy=1`}
       className="w-full h-full border-0 block"
       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
       allowFullScreen
-      title={current.title}
+      title={stripHtml(current.title)}
+      onLoad={() => {
+        try {
+          longVideoIframeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening' }), '*');
+          longVideoIframeRef.current?.contentWindow?.postMessage(
+            JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+            '*',
+          );
+        } catch {
+          // ignore
+        }
+      }}
     />
   ) : playableMp4Url ? (
     <CompactHtml5VideoPlayer src={playableMp4Url} poster={current.urlToImage} title={current.title} />

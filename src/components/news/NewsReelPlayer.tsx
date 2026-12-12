@@ -1,11 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence } from 'framer-motion';
 import { Play } from 'lucide-react';
-import { VerifiedBadge } from './VerifiedBadge';
 import { ReelsFullscreen } from './ReelsFullscreen';
 import { emitNewsDragStart, emitNewsDragEnd } from './NewsMediaCard';
 import type { MediaNewsArticle } from '@/types/news-media';
 import type { FeedTab } from './FeedSwitcherBar';
+import { stripHtml } from '@/lib/text';
 
 interface NewsReelPlayerProps {
   articles: MediaNewsArticle[];
@@ -18,13 +18,11 @@ interface NewsReelPlayerProps {
 
 function ReelThumbnail({ article, onClick }: { article: MediaNewsArticle; onClick: () => void }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.95 }}
-      animate={{ opacity: 1, scale: 1 }}
+    <div
       draggable
-      onDragStart={(e) => emitNewsDragStart(article, e as unknown as React.DragEvent)}
+      onDragStart={(e) => emitNewsDragStart(article, e)}
       onDragEnd={emitNewsDragEnd}
-      className="relative aspect-[9/16] rounded-xl overflow-hidden cursor-pointer group w-full"
+      className="relative aspect-[9/16] rounded-xl overflow-hidden cursor-pointer group w-full bg-black"
       onClick={onClick}
     >
       {/* Source indicator dot - MANDATORY */}
@@ -32,7 +30,7 @@ function ReelThumbnail({ article, onClick }: { article: MediaNewsArticle; onClic
       {article.urlToImage ? (
         <img
           src={article.urlToImage}
-          alt={article.title}
+          alt={stripHtml(article.title)}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           loading="lazy"
           onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
@@ -42,22 +40,18 @@ function ReelThumbnail({ article, onClick }: { article: MediaNewsArticle; onClic
           <Play className="h-10 w-10 text-muted-foreground" />
         </div>
       )}
-      <div className="absolute inset-0 bg-gradient-to-t from-background via-background/30 to-transparent" />
-      
+      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+
       <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
         <div className="h-12 w-12 rounded-full bg-primary/80 flex items-center justify-center backdrop-blur-sm glow-primary">
           <Play className="h-6 w-6 text-primary-foreground ml-0.5" />
         </div>
       </div>
 
-      <div className="absolute top-2.5 left-2.5 z-10">
-        <VerifiedBadge isAi={article.newsCategory === 'ai'} />
-      </div>
-
       <div className="absolute bottom-0 left-0 right-0 px-2.5 pb-2.5 pt-6">
-        <h4 className="text-[12.5px] leading-snug font-medium text-foreground line-clamp-2">{article.title}</h4>
+        <h4 className="text-[12px] leading-snug font-medium text-white line-clamp-2">{stripHtml(article.title)}</h4>
       </div>
-    </motion.div>
+    </div>
   );
 }
 

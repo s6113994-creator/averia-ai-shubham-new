@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence } from 'framer-motion';
 import { Play, Clock, Heart, Bookmark, Share2, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import type { MediaNewsArticle } from '@/types/news-media';
 import type { FeedTab } from './FeedSwitcherBar';
 import { formatNewsDate, displayTrustScore } from '@/lib/date';
+import { stripHtml } from '@/lib/text';
 
 interface NewsVideoPlayerProps {
   articles: MediaNewsArticle[];
@@ -30,13 +31,11 @@ function VideoCard({ article, onClick }: { article: MediaNewsArticle; onClick: (
 
   return (
     <>
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
+      <div
         draggable
-        onDragStart={(e) => emitNewsDragStart(article, e as unknown as React.DragEvent)}
+        onDragStart={(e) => emitNewsDragStart(article, e)}
         onDragEnd={emitNewsDragEnd}
-        className="glass-card rounded-xl overflow-hidden group cursor-pointer flex flex-col"
+        className="glass-card rounded-xl overflow-hidden group cursor-pointer flex flex-col min-w-0 w-full"
         onClick={onClick}
       >
         <div className="relative aspect-video bg-secondary">
@@ -73,16 +72,16 @@ function VideoCard({ article, onClick }: { article: MediaNewsArticle; onClick: (
 
         <div className="p-3 flex-1 flex flex-col">
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mb-1.5 flex-wrap">
-            <span className="font-medium text-primary truncate max-w-[110px]">{article.source.name}</span>
+            <span className="font-medium text-primary truncate max-w-[110px]">{stripHtml(article.source.name)}</span>
             <span>•</span>
             <span>{formatNewsDate(article.publishedAt)}</span>
             <VerifiedBadge isAi={article.newsCategory === 'ai'} />
             <TrustScoreBadge score={displayTrustScore(article)} />
           </div>
           <h3 className="font-heading font-semibold text-sm leading-snug line-clamp-2 mb-1 group-hover:text-primary transition-colors">
-            {article.title}
+            {stripHtml(article.title)}
           </h3>
-          <p className="text-xs text-muted-foreground line-clamp-1 mb-2.5">{article.description}</p>
+          <p className="text-xs text-muted-foreground line-clamp-1 mb-2.5">{stripHtml(article.description)}</p>
 
           <div className="flex items-center gap-1 mt-auto" onClick={(e) => e.stopPropagation()}>
             <button
@@ -138,7 +137,7 @@ function VideoCard({ article, onClick }: { article: MediaNewsArticle; onClick: (
             </button>
           </div>
         </div>
-      </motion.div>
+      </div>
 
       <AnimatePresence>
         {showEvidence && <EvidenceDeepDive article={article} onClose={() => setShowEvidence(false)} />}

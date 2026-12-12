@@ -14,6 +14,7 @@ import { NewsMediaCard } from './NewsMediaCard';
 import type { MediaNewsArticle, MediaType } from '@/types/news-media';
 import type { FeedTab } from './FeedSwitcherBar';
 import { FEED_PAGE_SIZE, isCleanHighSignalArticle, isStrictAiArticle } from '@/lib/newsFeedClient';
+import { isArticlePlayable, subscribeBlockedVideos } from '@/lib/playableMedia';
 
 const iconMap: Record<string, React.ReactNode> = {
   LayoutGrid: <LayoutGrid className="h-4 w-4" />,
@@ -197,7 +198,7 @@ function AllSectionContent({
             <Smartphone className="h-5 w-5 text-primary" /> Reels
           </h3>
           <NewsReelPlayer
-            key={`all-reels-${reels.length}`}
+            key="all-reels"
             articles={reels}
             onLoadMore={() => onLoadMoreVideos?.('short')}
             hasMore={hasMoreVideos?.short}
@@ -222,7 +223,7 @@ function AllSectionContent({
             )}
           </h3>
           <NewsVideoPlayer
-            key={`all-long-${displayLongVideos.length}`}
+            key="all-long"
             articles={displayLongVideos}
             onSwitchFeed={onSwitchFeed}
             onOpen={onOpen}
@@ -358,13 +359,13 @@ function SectionContent({
         {liveArticles.length > 0 && (
           <div>
             <DualContainerHeader isLive />
-            <NewsVideoPlayer key={`live-long-${liveArticles.length}`} articles={liveArticles} onLoadMore={onLoadMore} hasMore={hasMore} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
+            <NewsVideoPlayer key="live-long" articles={liveArticles} onLoadMore={onLoadMore} hasMore={hasMore} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
           </div>
         )}
         {archivedArticles.length > 0 && (
           <div>
             <DualContainerHeader isLive={false} />
-            <NewsVideoPlayer key={`archive-long-${archivedArticles.length}`} articles={archivedArticles} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
+            <NewsVideoPlayer key="archive-long" articles={archivedArticles} onSwitchFeed={onSwitchFeed} onOpen={onOpen} />
           </div>
         )}
         <div ref={sentinelRef} className="flex justify-center py-4">
@@ -553,9 +554,12 @@ export function NewsSectionGrid({
   const getArticlesByType = (articles: MediaNewsArticle[], type: MediaType) =>
     articles.filter((a) => a.mediaType === type);
 
+  const [blockedRev, setBlockedRev] = useState(0);
+  useEffect(() => subscribeBlockedVideos(() => setBlockedRev((r) => r + 1)), []);
+
   // Strict AI-Only guardrail: ONLY verified AI-generated / AI-focused items may enter `AI` tab
-  const strictAiArticles = aiNews.filter(isCleanHighSignalArticle).filter(isStrictAiArticle);
-  const nonAiArticles = realNews.filter(isCleanHighSignalArticle).filter((a) => !a.isDebunked && a.newsCategory !== 'ai');
+  const strictAiArticles = aiNews.filter(isCleanHighSignalArticle).filter(isStrictAiArticle).filter(isArticlePlayable);
+  const nonAiArticles = realNews.filter(isCleanHighSignalArticle).filter((a) => !a.isDebunked && a.newsCategory !== 'ai').filter(isArticlePlayable);
   const categoryArticles =
     activeView === 'non_ai'
       ? nonAiArticles
@@ -563,7 +567,8 @@ export function NewsSectionGrid({
 
   // During active search, preserve high-signal search matches (still strict AI-only inside AI view)
   const isSearchMode = activeSearchQuery.trim().length > 0;
-  const searchPool = (unifiedSearchItems || []).filter(isCleanHighSignalArticle);
+  const searchPool = (unifiedSearchItems || []).filter(isCleanHighSignalArticle).filter(isArticlePlayable);
+  void blockedRev;
   const currentArticles = isSearchMode
     ? activeView === 'ai'
       ? strictAiArticles
@@ -740,38 +745,22 @@ export function NewsSectionGrid({
       </div>
 
       {isSearchMode && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs">
+        <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs">
           <div className="min-w-0 flex items-center gap-2 text-muted-foreground">
             {searchingLive && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />}
             <span className="truncate">
               {searchingLive
-                ? `Verifying & syncing live results for "${activeSearchQuery}"...`
+                ? `Searching "${activeSearchQuery}"...`
                 : `Showing ${currentArticles.length} results for "${activeSearchQuery}"`}
             </span>
           </div>
-          <button
-            type="button"
-            data-compact-pill
-            onClick={() => {
-              onClearSearch?.();
-              onSearchChange?.('');
-            }}
-            className="h-7 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-foreground font-medium text-[11px] shrink-0 transition"
-          >
-            Clear
-          </button>
         </div>
       )}
 
-      {/* Content */}
-      <motion.div
-        key={activeTab + activeView}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.2 }}
-      >
+      {/* Stable Content Wrapper (no opacity-0 remount flash on filter or tab switches) */}
+      <div className="min-w-0">
         {renderContent()}
-      </motion.div>
+      </div>
 
       <CreateNewsModal
         open={createOpen}

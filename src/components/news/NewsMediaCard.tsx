@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence } from 'framer-motion';
 import {
   Bookmark, Heart, Share2,
   Image as ImageIcon, FileText, Headphones, Link as LinkIcon,
@@ -145,13 +145,11 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
 
 
   return (
-    <motion.article
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
+    <article
       draggable
-      onDragStart={(e) => emitNewsDragStart(article, e as unknown as React.DragEvent)}
+      onDragStart={(e) => emitNewsDragStart(article, e)}
       onDragEnd={emitNewsDragEnd}
-      className="glass-card rounded-xl overflow-hidden hover:bg-white/[0.08] transition-all group relative cursor-pointer flex flex-col min-w-0 w-full"
+      className="glass-card rounded-xl overflow-hidden hover:bg-white/[0.08] transition-colors group relative cursor-pointer flex flex-col min-w-0 w-full"
       onClick={handleCardClick}
     >
       {/* Source indicator dot - Green = today's data, Purple = historical */}
@@ -221,7 +219,7 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
       <div className="p-3.5 flex-1 flex flex-col">
         <div className="flex items-center gap-1.5 mb-2 flex-wrap text-[11px] text-muted-foreground">
           <MediaBadge type={article.mediaType} />
-          <span className="truncate max-w-[110px] font-medium text-foreground/80">{article.source.name}</span>
+          <span className="truncate max-w-[110px] font-medium text-foreground/80">{stripHtml(article.source.name)}</span>
           <span>•</span>
           <span>{formatNewsDate(article.publishedAt)}</span>
           <VerificationBadge score={displayTrustScore(article)} isAi={article.newsCategory === 'ai'} />
@@ -293,6 +291,6 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
           <EvidenceDeepDive article={article} onClose={() => setShowEvidence(false)} />
         )}
       </AnimatePresence>
-    </motion.article>
+    </article>
   );
 }

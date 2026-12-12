@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { stripHtml } from '@/lib/text';
 import type {
   MediaNewsArticle,
   MediaType,
@@ -113,14 +114,14 @@ export function mapNewsItemRow(row: any): MediaNewsArticle {
 
   return {
     id: row.id,
-    title: row.title,
-    description: row.description ?? row.summary ?? null,
+    title: stripHtml(row.title),
+    description: row.description ?? row.summary ? stripHtml(row.description ?? row.summary) : null,
     url: row.source_url || row.media_url || '#',
     urlToImage: hdImage,
     publishedAt,
-    source: { id: null, name: row.source_name || 'Averia News' },
-    author: row.author || null,
-    content: row.content || row.summary || row.description || null,
+    source: { id: null, name: stripHtml(row.source_name || 'Averia News') },
+    author: row.author ? stripHtml(row.author) : null,
+    content: row.content || row.summary || row.description ? stripHtml(row.content || row.summary || row.description) : null,
     category: row.topic || category,
     newsCategory: category,
     tier: confidenceScore >= 88 ? 'top' : confidenceScore >= 75 ? 'trending' : 'latest',

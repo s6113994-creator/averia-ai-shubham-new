@@ -114,6 +114,7 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
         order: 'relevance',
         relevanceLanguage: 'en',
         videoDuration: spec.duration,
+        videoEmbeddable: 'true',
         safeSearch: 'moderate',
         key: apiKey,
       });
@@ -137,10 +138,11 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
 
   const videoIds = Array.from(discovered.keys());
   const durationMap = new Map<string, number>();
+  const nonEmbeddableIds = new Set<string>();
   if (videoIds.length > 0) {
     try {
       const params = new URLSearchParams({
-        part: 'contentDetails',
+        part: 'contentDetails,status',
         id: videoIds.join(','),
         key: apiKey,
       });
@@ -148,7 +150,12 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
       if (res.ok) {
         const data = await res.json();
         for (const item of data.items || []) {
-          if (item?.id) durationMap.set(item.id, parseIsoDurationSeconds(item?.contentDetails?.duration || ''));
+          if (item?.id) {
+            durationMap.set(item.id, parseIsoDurationSeconds(item?.contentDetails?.duration || ''));
+            if (item?.status?.embeddable === false) {
+              nonEmbeddableIds.add(item.id);
+            }
+          }
         }
       }
     } catch {
@@ -158,6 +165,7 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
 
   const results: RawNewsCandidate[] = [];
   for (const [videoId, { snippet, expectedType }] of discovered.entries()) {
+    if (nonEmbeddableIds.has(videoId)) continue;
     const title = String(snippet.title || '').trim();
     if (!title) continue;
     const description = snippet.description ? String(snippet.description).slice(0, 400) : null;
