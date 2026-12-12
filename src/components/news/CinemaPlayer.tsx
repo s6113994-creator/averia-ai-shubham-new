@@ -164,18 +164,38 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
 
   const suggested = articles.filter((_, i) => i !== currentIndex);
 
-  const videoEmbed = videoId ? (
+  const ytId =
+    current?.videoId ||
+    current?.videoUrl?.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/)?.[1] ||
+    current?.url?.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/)?.[1];
+  const playableMp4Url =
+    !ytId &&
+    current?.videoUrl &&
+    !/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(current.videoUrl) &&
+    (/\.(mp4|webm|mov|m4v|ogg|m3u8)(?:$|[?#])/i.test(current.videoUrl) || /\/storage\/v1\/object\//i.test(current.videoUrl))
+      ? current.videoUrl
+      : undefined;
+
+  const videoEmbed = ytId ? (
     <iframe
-      key={videoId}
-      src={`https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1`}
-      className="absolute inset-0 w-full h-full border-0"
-      sandbox="allow-scripts allow-same-origin allow-presentation"
-      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+      key={ytId}
+      src={`https://www.youtube.com/embed/${ytId}?autoplay=1&rel=0&modestbranding=1&controls=1`}
+      className="w-full h-full border-0 block"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
       allowFullScreen
       title={current.title}
     />
+  ) : playableMp4Url ? (
+    <video
+      src={playableMp4Url}
+      poster={current.urlToImage || undefined}
+      autoPlay
+      controls
+      playsInline
+      className="w-full h-full object-contain bg-black block"
+    />
   ) : (
-    <div className="absolute inset-0 flex items-center justify-center text-muted-foreground">No video available</div>
+    <div className="w-full h-full flex items-center justify-center text-muted-foreground">No video available</div>
   );
 
   const infoBar = (
@@ -265,7 +285,7 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
           </div>
         </div>
 
-        <div className="relative w-full aspect-video bg-black shrink-0 overflow-hidden">
+        <div className="relative w-full aspect-video bg-black shrink-0 overflow-hidden block">
           {videoEmbed}
         </div>
 

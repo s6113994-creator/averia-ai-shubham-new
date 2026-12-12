@@ -48,10 +48,26 @@ function domainOf(url: string) {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
 }
 
-function ytIdOf(a?: MediaNewsArticle) {
+function extractYouTubeId(input?: string | null): string | undefined {
+  if (!input) return undefined;
+  const m = input.match(
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/,
+  );
+  return m?.[1];
+}
+
+function ytIdOf(a?: MediaNewsArticle): string | undefined {
   if (!a) return undefined;
-  return a.videoId
-    || a.url?.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]+)/)?.[1];
+  return a.videoId || extractYouTubeId(a.videoUrl) || extractYouTubeId(a.url);
+}
+
+function isPlayableHtml5VideoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(url)) return false;
+  return (
+    /\.(mp4|webm|mov|m4v|ogg|m3u8)(?:$|[?#])/i.test(url) ||
+    /\/storage\/v1\/object\//i.test(url)
+  );
 }
 
 function formatClock(sec: number): string {
@@ -102,7 +118,7 @@ function CompactHtml5VideoPlayer({ src, poster, title }: { src: string; poster?:
   };
 
   return (
-    <div ref={containerRef} className="relative w-full aspect-video lg:max-h-[72dvh] bg-black overflow-hidden group">
+    <div ref={containerRef} className="relative w-full aspect-video lg:max-h-[72dvh] bg-black overflow-hidden group block">
       <video
         ref={videoRef}
         src={src}
@@ -114,7 +130,7 @@ function CompactHtml5VideoPlayer({ src, poster, title }: { src: string; poster?:
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-        className="w-full h-full object-contain bg-black cursor-pointer"
+        className="w-full h-full object-contain bg-black cursor-pointer block"
         aria-label={title}
       />
 
@@ -725,7 +741,7 @@ function ReelsFeed({
           const isActive = reel.id === activeId;
           const isNearby = Math.abs(idx - activeIdx) <= 1;
           const vid = ytIdOf(reel);
-          const directVideo = reel.videoUrl || undefined;
+          const directVideo = !vid && isPlayableHtml5VideoUrl(reel.videoUrl) ? reel.videoUrl : undefined;
           const useDirectMp4 = Boolean(directVideo);
           const posterUrl = reelPosterOf(reel, vid);
           const score = displayTrustScore(reel);
@@ -739,9 +755,7 @@ function ReelsFeed({
                   src={posterUrl}
                   alt={stripHtml(reel.title)}
                   loading={Math.abs(idx - activeIdx) <= 2 ? 'eager' : 'lazy'}
-                  className={`absolute inset-0 w-full h-full bg-black pointer-events-none ${
-                    useDirectMp4 ? 'object-cover' : 'object-contain'
-                  }`}
+                  className="absolute inset-0 w-full h-full bg-black pointer-events-none object-cover"
                   onError={(e) => {
                     const img = e.target as HTMLImageElement;
                     if (vid && img.src.includes('hq720.jpg')) {
@@ -761,15 +775,15 @@ function ReelsFeed({
                   muted={reelsMuted}
                   onAutoMuted={() => setReelsMuted(true)}
                   title={reel.title}
-                  fullBleed={isMobile}
+                  fullBleed
                   onReady={() => markReady(reel.id)}
                 />
               ) : isActive && vid ? (
                 <iframe
                   ref={isActive ? activeIframeRef : undefined}
                   key={vid}
-                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1&loop=1&playlist=${vid}&vq=hd1080`}
-                  className="absolute inset-0 w-full h-full border-0 bg-black"
+                  src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=1&enablejsapi=1&playsinline=1&loop=1&playlist=${vid}&controls=1&rel=0&modestbranding=1&vq=hd1080`}
+                  className="absolute inset-0 w-full h-full border-0 bg-black block scale-[1.02]"
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
                   title={reel.title}
@@ -881,7 +895,7 @@ function ReelsFeed({
                 </div>
 
                 {/* Full top-to-bottom 9:16 Shorts card — ZERO text, ZERO badges, ZERO buttons inside */}
-                <div className="relative h-full min-h-0 max-h-[calc(100dvh-1.5rem)] aspect-[9/16] rounded-2xl overflow-hidden bg-black shadow-2xl shrink-0 border border-white/[0.08]">
+                <div className="relative h-[calc(100dvh-1.5rem)] min-h-0 aspect-[9/16] rounded-2xl overflow-hidden bg-black shadow-2xl shrink-0 border border-white/[0.08]">
                   {mediaStage}
                 </div>
 
@@ -951,6 +965,7 @@ export function NewsMediaContainer({
   const [supaRecommendations, setSupaRecommendations] = useState<MediaNewsArticle[]>([]);
   const idleTimer = useRef<number | null>(null);
   const watchStartRef = useRef<{ key: string; at: number } | null>(null);
+  const drawerTouchStartY = useRef<number | null>(null);
 
   const currentId = stack[stack.length - 1];
   const current = articles.find((a) => a.id === currentId) || supaRecommendations.find((a) => a.id === currentId) || articles[0];
@@ -1120,42 +1135,36 @@ export function NewsMediaContainer({
   if (!current) return null;
 
   const ytId = ytIdOf(current);
+  const playableMp4Url = !ytId && isPlayableHtml5VideoUrl(current.videoUrl) ? current.videoUrl : undefined;
 
   const videoFrame = ytId ? (
     <iframe
       key={ytId}
       src={`https://www.youtube.com/embed/${ytId}?autoplay=1&rel=0&modestbranding=1&controls=1&cc_load_policy=1`}
-      className="absolute inset-0 w-full h-full border-0"
-      sandbox="allow-scripts allow-same-origin allow-presentation"
-      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+      className="w-full h-full border-0 block"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
       allowFullScreen
       title={current.title}
     />
-  ) : current.videoUrl ? (
-    <CompactHtml5VideoPlayer src={current.videoUrl} poster={current.urlToImage} title={current.title} />
+  ) : playableMp4Url ? (
+    <CompactHtml5VideoPlayer src={playableMp4Url} poster={current.urlToImage} title={current.title} />
   ) : (
-    <div className="absolute inset-0 flex items-center justify-center text-muted-foreground text-sm">Media unavailable</div>
+    <div className="w-full h-full flex items-center justify-center text-muted-foreground text-sm">Media unavailable</div>
   );
 
   /* ---------------- per-subsection media stage ---------------- */
   const renderStage = () => {
     switch (current.mediaType) {
       case 'long_video':
-        return ytId ? (
-          <div className="w-full bg-black lg:bg-transparent lg:px-6 lg:pt-4">
-            <div className="relative w-full aspect-video lg:max-h-[72dvh] lg:rounded-2xl bg-black overflow-hidden">
-              {videoFrame}
-            </div>
-          </div>
-        ) : current.videoUrl ? (
-          <div className="w-full bg-black lg:bg-transparent lg:px-6 lg:pt-4">
-            <div className="w-full lg:rounded-2xl overflow-hidden bg-black">
+        return playableMp4Url ? (
+          <div className="w-full bg-black lg:bg-transparent lg:px-6 lg:pt-4 block">
+            <div className="w-full lg:rounded-2xl overflow-hidden bg-black block">
               {videoFrame}
             </div>
           </div>
         ) : (
-          <div className="w-full lg:px-6 lg:pt-4">
-            <div className="relative w-full aspect-video lg:max-h-[72dvh] lg:rounded-2xl bg-black overflow-hidden">
+          <div className="w-full bg-black lg:bg-transparent lg:px-6 lg:pt-4 block">
+            <div className="relative w-full aspect-video lg:max-h-[72dvh] lg:rounded-2xl bg-black overflow-hidden block">
               {videoFrame}
             </div>
           </div>
@@ -1345,29 +1354,43 @@ export function NewsMediaContainer({
 
         {/* Sticky full-bleed 16:9 YouTube-grade player for Long Video so playback stays large & unobstructed */}
         {current.mediaType === 'long_video' && (
-          <div className="shrink-0 w-full bg-black border-b border-white/[0.06]">{renderStage()}</div>
+          <div className="shrink-0 w-full bg-black border-b border-white/[0.06] block">{renderStage()}</div>
         )}
 
         <div
           className="flex-1 min-w-0 min-h-0 overflow-y-auto"
-          style={{ paddingBottom: drawerOpen ? 'calc(44dvh + 190px)' : '190px' }}
+          style={{ paddingBottom: drawerOpen ? 'calc(44dvh + 170px)' : '170px' }}
         >
           {current.mediaType !== 'long_video' && renderStage()}
           {watchDetails}
         </div>
 
-        {/* Restored Bottom Swipe-Up "Up Next" Button/Drawer for Long Video, Image & Text (NOT Reels), cleanly above bottom chat dock (including Context chip height) */}
+        {/* Restored Bottom Swipe-Up "Up Next" Button/Drawer for Long Video, Image & Text (NOT Reels), cleanly above bottom chat dock */}
         <motion.div
           initial={{ height: 46 }}
           animate={{ height: drawerOpen ? '44dvh' : 46 }}
           transition={{ type: 'spring', stiffness: 320, damping: 34 }}
           drag="y"
           dragConstraints={{ top: 0, bottom: 0 }}
+          dragElastic={0.2}
           onDragEnd={(_, info) => {
             if (info.offset.y > 40) setDrawerOpen(false);
             if (info.offset.y < -40) setDrawerOpen(true);
           }}
-          className="fixed inset-x-2.5 bottom-[calc(max(0.625rem,env(safe-area-inset-bottom))+112px)] z-[136] rounded-2xl border border-white/[0.18] bg-[#14141d]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
+          onTouchStart={(e) => {
+            drawerTouchStartY.current = e.touches[0]?.clientY ?? null;
+          }}
+          onTouchEnd={(e) => {
+            if (drawerTouchStartY.current === null) return;
+            const endY = e.changedTouches[0]?.clientY;
+            if (typeof endY === 'number') {
+              const delta = drawerTouchStartY.current - endY;
+              if (delta > 28) setDrawerOpen(true);
+              else if (delta < -28) setDrawerOpen(false);
+            }
+            drawerTouchStartY.current = null;
+          }}
+          className="fixed inset-x-2.5 bottom-[calc(max(0.625rem,env(safe-area-inset-bottom))+96px)] z-[136] rounded-2xl border border-white/[0.18] bg-[#14141d]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
         >
           <button
             type="button"
@@ -1377,7 +1400,7 @@ export function NewsMediaContainer({
             onClick={() => setDrawerOpen((o) => !o)}
             className={`w-full h-[46px] shrink-0 px-4 flex items-center justify-between gap-2 transition ${
               drawerOpen
-                ? '!bg-white !text-black font-semibold'
+                ? 'bg-white text-black font-semibold !bg-white !text-black'
                 : 'bg-[#1c1c28]/95 text-white hover:bg-[#242434]'
             }`}
             aria-label="Toggle up next"

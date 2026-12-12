@@ -603,9 +603,9 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
 
         {/* Context & Attachment Chips */}
         {(effectiveContextNews || attachments.length > 0) && (
-          <div className="px-3.5 pt-2.5 flex flex-wrap gap-1.5">
+          <div className="px-3 pt-1.5 sm:px-3.5 sm:pt-2 flex flex-wrap gap-1.5">
             {effectiveContextNews && (
-              <div className="inline-flex items-center gap-1.5 max-w-[260px] rounded-full bg-white/[0.08] border border-white/[0.1] pl-2.5 pr-1.5 py-1 text-[11px] text-foreground">
+              <div className="inline-flex items-center gap-1.5 max-w-[260px] rounded-full bg-white/[0.08] border border-white/[0.1] pl-2.5 pr-1.5 py-0.5 text-[10.5px] text-foreground">
                 <Newspaper className="h-3 w-3 shrink-0 text-cyan-400" />
                 <span className="truncate font-medium">
                   {droppedNews ? effectiveContextNews.title : `Context: ${effectiveContextNews.title}`}
@@ -656,8 +656,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
           </div>
         )}
 
-        {/* Composer Input Row — Comfortable Gemini-grade height */}
-        <div className="flex items-end gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-3 min-h-[58px] sm:min-h-[68px]">
+        {/* Composer Input Row — Compact on mobile so bottom-[96px] Up Next stays clear above */}
+        <div className="flex items-end gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2.5 min-h-[52px] sm:min-h-[64px]">
           <button
             type="button"
             data-compact-pill

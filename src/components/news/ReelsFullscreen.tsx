@@ -26,9 +26,21 @@ const SNAP_RELEASE_MS = 420;
 const SCROLL_SETTLE_MS = 120;
 const WHEEL_THRESHOLD = 24;
 
-function extractYouTubeId(url: string): string | null {
-  const match = url.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]+)/);
+function extractYouTubeId(input?: string | null): string | null {
+  if (!input) return null;
+  const match = input.match(
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/,
+  );
   return match ? match[1] : null;
+}
+
+function isPlayableHtml5VideoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(url)) return false;
+  return (
+    /\.(mp4|webm|mov|m4v|ogg|m3u8)(?:$|[?#])/i.test(url) ||
+    /\/storage\/v1\/object\//i.test(url)
+  );
 }
 
 function getViewportHeight() {
@@ -47,7 +59,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
   const currentIndexRef = useRef(initialIndex);
 
   const current = articles[currentIndex];
-  const ytId = current?.videoId || (current ? extractYouTubeId(current.url) : null);
+  const ytId = current?.videoId || extractYouTubeId(current?.videoUrl) || extractYouTubeId(current?.url);
   const [readyIds, setReadyIds] = useState<Record<string, boolean>>({});
   const [muted, setMuted] = useState(true);
   const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -245,7 +257,8 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
         }}
       >
         {articles.map((article, idx) => {
-          const id = article.videoId || extractYouTubeId(article.url);
+          const id = article.videoId || extractYouTubeId(article.videoUrl) || extractYouTubeId(article.url);
+          const directMp4 = !id && isPlayableHtml5VideoUrl(article.videoUrl) ? article.videoUrl : undefined;
           const isActive = idx === currentIndex;
 
           return (
@@ -256,23 +269,35 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
             >
               <div className="absolute inset-0 flex items-center justify-center bg-black">
                 <div
-                  className="relative overflow-hidden bg-black w-full h-full md:w-auto md:h-[calc(100dvh-20px)] md:max-h-[860px] md:aspect-[9/16] md:rounded-2xl"
+                  className="relative overflow-hidden bg-black w-full h-full md:w-auto md:h-[calc(100dvh-1.5rem)] md:aspect-[9/16] md:rounded-2xl"
                 >
                   {!readyIds[article.id] && (article.urlToImage || id) && (
                     <img
                       src={article.urlToImage || `https://i.ytimg.com/vi/${id}/hq720.jpg`}
                       alt={article.title}
-                      className="absolute inset-0 h-full w-full object-contain bg-black"
+                      className="absolute inset-0 h-full w-full object-cover bg-black"
                       loading={Math.abs(idx - currentIndex) <= 2 ? 'eager' : 'lazy'}
                     />
                   )}
 
-                  {id && isActive && (
+                  {directMp4 && Math.abs(idx - currentIndex) <= 1 ? (
+                    <video
+                      src={directMp4}
+                      poster={article.urlToImage || undefined}
+                      autoPlay={isActive}
+                      muted={muted}
+                      loop
+                      playsInline
+                      preload="auto"
+                      className="absolute inset-0 h-full w-full object-cover bg-black"
+                      onLoadedData={() => setReadyIds((prev) => ({ ...prev, [article.id]: true }))}
+                      onCanPlay={() => setReadyIds((prev) => ({ ...prev, [article.id]: true }))}
+                    />
+                  ) : id && isActive ? (
                     <iframe
                       ref={isActive ? activeIframeRef : undefined}
-                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=1&enablejsapi=1&loop=1&playlist=${id}&controls=0&modestbranding=1&rel=0&playsinline=1&showinfo=0&vq=hd1080`}
-                      className="absolute inset-0 h-full w-full bg-black"
-                      style={{ border: 'none' }}
+                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=1&enablejsapi=1&loop=1&playlist=${id}&controls=1&modestbranding=1&rel=0&playsinline=1&vq=hd1080`}
+                      className="absolute inset-0 h-full w-full bg-black border-0 block scale-[1.02]"
                       allow="autoplay; encrypted-media; accelerometer; clipboard-write; gyroscope; picture-in-picture; web-share"
                       allowFullScreen
                       title={article.title}
@@ -288,7 +313,7 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                         }
                       }}
                     />
-                  )}
+                  ) : null}
 
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-black/40" />
 
