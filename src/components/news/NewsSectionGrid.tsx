@@ -107,7 +107,7 @@ function InfiniteScrollGrid({
 
   return (
     <div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 min-w-0">
         {articles.map((article) => (
           <NewsMediaCard
             key={article.id}
@@ -236,7 +236,7 @@ function AllSectionContent({
           <h3 className="font-heading font-semibold text-lg mb-3 flex items-center gap-2">
             <FileText className="h-5 w-5 text-primary" /> Articles
           </h3>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 min-w-0">
             {otherArticles.map((article) => (
               <NewsMediaCard
                 key={article.id}
@@ -380,7 +380,7 @@ function SectionContent({
       {liveArticles.length > 0 && (
         <div>
           <DualContainerHeader isLive />
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 min-w-0">
             {liveArticles.map((article) => (
               <NewsMediaCard
                 key={article.id}
@@ -398,7 +398,7 @@ function SectionContent({
       {archivedArticles.length > 0 && (
         <div>
           <DualContainerHeader isLive={false} />
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 min-w-0">
             {archivedArticles.map((article) => (
               <NewsMediaCard
                 key={article.id}
@@ -427,7 +427,7 @@ function ContentSkeletonLoader() {
         <Loader2 className="h-5 w-5 animate-spin text-primary" />
         <span className="text-sm text-muted-foreground font-medium animate-pulse">Fetching latest news...</span>
       </div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 min-w-0">
         {[...Array(6)].map((_, i) => (
           <div key={i} className="glass-card rounded-xl overflow-hidden">
             <Skeleton className="h-48 w-full rounded-none" />
@@ -703,7 +703,7 @@ export function NewsSectionGrid({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 min-w-0">
       {/* ---------- Slim sticky horizontal subsection strip ---------- */}
       <div
         ref={tabsRef}

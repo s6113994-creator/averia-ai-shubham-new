@@ -920,9 +920,9 @@ export default function News() {
           style={{ width: `${scrollProgress}%` }}
         />
       </div>
-      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-28">
+      <div className="container mx-auto px-3 sm:px-4 pt-0 pb-32 min-w-0 max-w-full overflow-x-clip">
         {/* ROW 1 — unified compact YouTube-style header aligned with mobile sidebar trigger */}
-        <div className="sticky top-0 z-40 flex h-14 max-h-14 flex-row items-center justify-between gap-2 bg-background/95 pl-12 pr-0 backdrop-blur-xl md:pl-1">
+        <div className="sticky top-0 z-40 flex h-14 max-h-14 flex-row items-center justify-between gap-2 bg-background/95 pl-14 pr-0 backdrop-blur-xl md:pl-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <h1 className="font-heading text-base md:text-lg font-semibold leading-none whitespace-nowrap">News</h1>
             <button

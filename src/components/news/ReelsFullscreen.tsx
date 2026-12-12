@@ -226,22 +226,18 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
                 <div
                   className="relative overflow-hidden bg-black w-full h-full md:w-auto md:h-[calc(100dvh-20px)] md:max-h-[860px] md:aspect-[9/16] md:rounded-2xl"
                 >
-                  {(article.urlToImage || id) ? (
+                  {!readyIds[article.id] && (article.urlToImage || id) && (
                     <img
-                      src={article.urlToImage || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`}
+                      src={article.urlToImage || `https://i.ytimg.com/vi/${id}/hq720.jpg`}
                       alt={article.title}
-                      className="absolute inset-0 h-full w-full object-cover"
+                      className="absolute inset-0 h-full w-full object-contain bg-black"
                       loading={Math.abs(idx - currentIndex) <= 2 ? 'eager' : 'lazy'}
                     />
-                  ) : (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <Play className="h-16 w-16 text-white/40" />
-                    </div>
                   )}
 
                   {id && isActive && (
                     <iframe
-                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=0&loop=1&playlist=${id}&controls=0&modestbranding=1&rel=0&playsinline=1&showinfo=0`}
+                      src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=0&loop=1&playlist=${id}&controls=0&modestbranding=1&rel=0&playsinline=1&showinfo=0&vq=hd1080`}
                       className={`absolute inset-0 h-full w-full transition-opacity duration-150 ${readyIds[article.id] ? 'opacity-100' : 'opacity-0'}`}
                       style={{ border: 'none' }}
                       sandbox="allow-scripts allow-same-origin allow-presentation"

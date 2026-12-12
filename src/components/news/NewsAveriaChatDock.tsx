@@ -500,7 +500,9 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
 
   return (
     <div
-      className={`fixed bottom-[max(0.625rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[135] w-[calc(100%-1.25rem)] max-w-2xl pointer-events-none transition-[left] duration-200 ${
+      className={`fixed bottom-[max(0.625rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 ${
+        popupOpen ? 'z-[145]' : 'z-[135]'
+      } w-[calc(100%-1rem)] sm:w-[calc(100%-1.5rem)] max-w-2xl pointer-events-none transition-[left] duration-200 ${
         mediaViewerOpen ? 'lg:left-[calc(50%-165px)] xl:left-[calc(50%-180px)]' : ''
       }`}
     >
@@ -655,12 +657,12 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
         )}
 
         {/* Composer Input Row — Comfortable Gemini-grade height */}
-        <div className="flex items-end gap-2 px-4 py-3 min-h-[68px]">
+        <div className="flex items-end gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-3 min-h-[58px] sm:min-h-[68px]">
           <button
             type="button"
             data-compact-pill
             onClick={() => fileInputRef.current?.click()}
-            className="h-10 w-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
+            className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
             title="Attach image, video, audio, or document"
             aria-label="Attach files"
           >
@@ -690,8 +692,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
               }
             }}
             rows={1}
-            placeholder="Ask Averia AI, drop a news card, or attach media..."
-            className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2.5 px-1.5 text-[15px] leading-relaxed min-h-[44px] max-h-32 overflow-y-auto thin-scroll placeholder:text-muted-foreground"
+            placeholder="Ask Averia AI, drop news, or attach..."
+            className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2 px-1.5 text-[14.5px] sm:text-[15px] leading-relaxed min-h-[40px] sm:min-h-[44px] max-h-32 overflow-y-auto thin-scroll placeholder:text-muted-foreground"
           />
 
           {/* Intelligence Model Selector Pill */}

@@ -84,6 +84,17 @@ export function seededShuffle<T>(items: T[], seed: number): T[] {
   return copy;
 }
 
+export function upgradeThumbnailQuality(url: string | null | undefined, videoId?: string | null): string | null {
+  const clean = (url || '').trim();
+  if (clean && /i\.ytimg\.com\/vi\/([a-zA-Z0-9_-]+)\/(?:default|mqdefault|hqdefault)\.jpg/i.test(clean)) {
+    return clean.replace(/\/(default|mqdefault|hqdefault)\.jpg/i, '/hq720.jpg');
+  }
+  if (!clean && videoId) {
+    return `https://i.ytimg.com/vi/${videoId}/hq720.jpg`;
+  }
+  return clean || null;
+}
+
 export function mapNewsItemRow(row: any): MediaNewsArticle {
   const rawCategory = String(row.category || 'verified').toLowerCase();
   const category: NewsFeedCategory = rawCategory === 'ai' ? 'ai' : 'non_ai';
@@ -93,13 +104,19 @@ export function mapNewsItemRow(row: any): MediaNewsArticle {
   const rawScore = typeof row.confidence_score === 'number' ? row.confidence_score : 86;
   const confidenceScore = Math.max(60, Math.min(99, Math.round(rawScore)));
   const verificationMetadata = (row.verification_metadata || null) as NewsVerificationMetadata | null;
+  const rawImage = row.image_url || (mediaType === 'image' ? row.media_url : null) || null;
+  const hdImage = upgradeThumbnailQuality(rawImage, row.video_id);
+  const directVideoUrl =
+    row.video_url ||
+    (mediaType === 'long_video' || mediaType === 'short_video' ? row.media_url : undefined) ||
+    undefined;
 
   return {
     id: row.id,
     title: row.title,
     description: row.description ?? row.summary ?? null,
     url: row.source_url || row.media_url || '#',
-    urlToImage: row.image_url || (mediaType === 'image' ? row.media_url : null) || null,
+    urlToImage: hdImage,
     publishedAt,
     source: { id: null, name: row.source_name || 'Averia News' },
     author: row.author || null,
@@ -109,7 +126,7 @@ export function mapNewsItemRow(row: any): MediaNewsArticle {
     tier: confidenceScore >= 88 ? 'top' : confidenceScore >= 75 ? 'trending' : 'latest',
     mediaType,
     videoId: row.video_id || undefined,
-    videoUrl: row.video_url || (mediaType === 'long_video' || mediaType === 'short_video' ? row.media_url : undefined) || undefined,
+    videoUrl: directVideoUrl,
     isDebunked: false,
     verdict: 'real',
     confidenceScore,

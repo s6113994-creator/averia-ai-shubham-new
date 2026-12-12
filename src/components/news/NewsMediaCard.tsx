@@ -151,7 +151,7 @@ export function NewsMediaCard({ article, onSave, isSaved: savedOverride, onOpen,
       draggable
       onDragStart={(e) => emitNewsDragStart(article, e as unknown as React.DragEvent)}
       onDragEnd={emitNewsDragEnd}
-      className="glass-card rounded-xl overflow-hidden hover:bg-white/[0.08] transition-all group relative cursor-pointer flex flex-col"
+      className="glass-card rounded-xl overflow-hidden hover:bg-white/[0.08] transition-all group relative cursor-pointer flex flex-col min-w-0 w-full"
       onClick={handleCardClick}
     >
       {/* Source indicator dot - Green = today's data, Purple = historical */}
