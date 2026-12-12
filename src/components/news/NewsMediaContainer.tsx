@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, Play, Pause, Search, Share2, Globe,
   Film, Smartphone, Image as ImageIcon, FileText,
-  Heart, Bookmark, Volume2, VolumeX, Loader2, Sparkles, Maximize2, Subtitles, X,
+  Heart, Bookmark, Volume2, VolumeX, Loader2, Maximize2, Subtitles, X, MessageSquare,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { VerificationBadge } from './VerificationBadge';
@@ -102,7 +102,7 @@ function CompactHtml5VideoPlayer({ src, poster, title }: { src: string; poster?:
   };
 
   return (
-    <div ref={containerRef} className="relative w-full aspect-video lg:max-h-[42dvh] bg-black overflow-hidden group">
+    <div ref={containerRef} className="relative w-full aspect-video lg:max-h-[72dvh] bg-black overflow-hidden group">
       <video
         ref={videoRef}
         src={src}
@@ -281,8 +281,8 @@ function ExecutiveSummary({ article }: { article: MediaNewsArticle }) {
   return (
     <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-4">
       <div className="flex items-center gap-2 mb-2.5 flex-wrap">
-        <Sparkles className="h-4 w-4 text-cyan-400 shrink-0" />
-        <p className="text-[13px] font-semibold">Averia Agentic AI Executive Summary</p>
+        <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+        <p className="text-[13px] font-semibold">Averia Executive Summary</p>
         {enriching && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
         <span className="ml-auto">
           <VerificationBadge score={displayTrustScore(article)} isAi={article.newsCategory === 'ai'} />
@@ -365,10 +365,50 @@ function AudioPlayer({ article }: { article: MediaNewsArticle }) {
   );
 }
 
-/* ============ Instagram-style vertical snap reel feed ============ */
+function reelPosterOf(reel: MediaNewsArticle, vid?: string): string {
+  if (reel.urlToImage && !reel.urlToImage.includes('placeholder')) return reel.urlToImage;
+  if (vid) return `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+  return '/placeholder.svg';
+}
+
+function ReelHtml5Video({ src, poster, active, title }: { src: string; poster: string; active: boolean; title: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (active) {
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+      if (el.currentTime > 0) el.currentTime = 0;
+    }
+  }, [active]);
+
+  return (
+    <video
+      ref={ref}
+      src={src}
+      poster={poster}
+      preload="auto"
+      autoPlay={active}
+      loop
+      playsInline
+      controls={active}
+      aria-label={title}
+      className="absolute inset-0 w-full h-full object-contain bg-black"
+    />
+  );
+}
+
+/* ============ YouTube Shorts-style vertical snap reel feed ============ */
 function ReelsFeed({
   reels,
   startId,
+  mode,
+  chatDockOpen,
+  onToggleChatDock,
+  onClose,
   onActiveChange,
   isLiked,
   isSaved,
@@ -382,6 +422,10 @@ function ReelsFeed({
 }: {
   reels: MediaNewsArticle[];
   startId: string;
+  mode: 'non_ai' | 'ai';
+  chatDockOpen: boolean;
+  onToggleChatDock: () => void;
+  onClose: () => void;
   onActiveChange: (id: string) => void;
   isLiked: (a: MediaNewsArticle) => boolean;
   isSaved: (a: MediaNewsArticle) => boolean;
@@ -399,6 +443,45 @@ function ReelsFeed({
   const [summaryReel, setSummaryReel] = useState<MediaNewsArticle | null>(null);
   const initialScrolledRef = useRef(false);
 
+  const activeIdx = useMemo(() => {
+    const found = reels.findIndex((r) => r.id === activeId);
+    return found >= 0 ? found : 0;
+  }, [reels, activeId]);
+
+  // Warm YouTube origins once so iframe handshake starts immediately
+  useEffect(() => {
+    const hosts = ['https://www.youtube.com', 'https://i.ytimg.com'];
+    const links: HTMLLinkElement[] = [];
+    for (const href of hosts) {
+      if (!document.head.querySelector(`link[rel="preconnect"][href="${href}"]`)) {
+        const link = document.createElement('link');
+        link.rel = 'preconnect';
+        link.href = href;
+        link.crossOrigin = 'anonymous';
+        document.head.appendChild(link);
+        links.push(link);
+      }
+    }
+    return () => {
+      links.forEach((l) => l.remove());
+    };
+  }, []);
+
+  // Prefetch poster frames for adjacent reels so swipes display crisp visuals immediately
+  useEffect(() => {
+    const start = Math.max(0, activeIdx - 2);
+    const end = Math.min(reels.length, activeIdx + 6);
+    for (let i = start; i < end; i++) {
+      const candidate = reels[i];
+      if (!candidate) continue;
+      const url = reelPosterOf(candidate, ytIdOf(candidate));
+      if (url && url !== '/placeholder.svg') {
+        const img = new window.Image();
+        img.src = url;
+      }
+    }
+  }, [activeIdx, reels]);
+
   // Land once on the reel the user tapped without snapping backwards during infinite pagination
   useEffect(() => {
     if (initialScrolledRef.current) return;
@@ -415,7 +498,7 @@ function ReelsFeed({
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.75) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.72) {
             const id = (entry.target as HTMLElement).dataset.reelId!;
             setActiveId(id);
             onActiveChange(id);
@@ -426,145 +509,194 @@ function ReelsFeed({
           }
         }
       },
-      { root, threshold: [0.75] },
+      { root, threshold: [0.72] },
     );
     root.querySelectorAll('[data-reel-id]').forEach((el) => observer.observe(el));
     return () => observer.disconnect();
   }, [reels, onActiveChange, onLoadMoreReels, hasMoreReels, loadingMoreReels]);
 
   return (
-    <div className="relative h-full w-full">
+    <div className="relative h-full w-full bg-black">
+      {/* Minimal floating Back + category pill (no extra top header bar eating vertical height) */}
+      <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] left-3 z-30 flex items-center gap-2 pointer-events-none">
+        <button
+          type="button"
+          data-compact-pill
+          data-preserve-global-button
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          className="pointer-events-auto h-9 w-9 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md flex items-center justify-center text-white transition active:scale-95"
+          aria-label="Back to feed"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-white/90">
+          {mode === 'ai' ? 'AI Reels' : 'Reels'}
+        </span>
+      </div>
+
       <div
         ref={scrollerRef}
         className="h-full w-full overflow-y-auto snap-y snap-mandatory scrollbar-hide overscroll-contain"
       >
         {reels.map((reel, idx) => {
           const isActive = reel.id === activeId;
+          const isNearby = Math.abs(idx - activeIdx) <= 1;
           const vid = ytIdOf(reel);
           const directVideo = !vid ? reel.videoUrl : undefined;
+          const posterUrl = reelPosterOf(reel, vid);
           const score = displayTrustScore(reel);
+          const iframeReady = Boolean(ready[reel.id]);
 
           return (
             <div
               key={reel.id}
               data-reel-id={reel.id}
-              className="relative h-full w-full snap-start snap-always bg-black overflow-hidden"
+              className="relative h-full w-full snap-start snap-always bg-black flex items-center justify-center overflow-hidden"
             >
-              {isActive && vid ? (
-                <>
-                  {!ready[reel.id] && (
-                    <div className="absolute inset-0 z-10 flex items-center justify-center">
-                      <Loader2 className="h-7 w-7 animate-spin text-white/70" />
-                    </div>
-                  )}
+              <div className="relative w-full h-full md:h-[calc(100%-20px)] md:max-h-[860px] md:w-auto md:aspect-[9/16] md:rounded-2xl bg-black overflow-hidden">
+                {/* Instant full-bleed poster underneath so frame 0 never flashes black or text-before-video */}
+                <img
+                  src={posterUrl}
+                  alt={stripHtml(reel.title)}
+                  loading={Math.abs(idx - activeIdx) <= 2 ? 'eager' : 'lazy'}
+                  className="absolute inset-0 w-full h-full object-cover bg-black"
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement;
+                    if (vid && !img.src.includes('hqdefault.jpg')) {
+                      img.src = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+                    } else {
+                      img.src = '/placeholder.svg';
+                    }
+                  }}
+                />
+
+                {isActive && vid && (
                   <iframe
                     key={vid}
                     src={`https://www.youtube.com/embed/${vid}?autoplay=1&mute=0&playsinline=1&rel=0&modestbranding=1&loop=1&playlist=${vid}`}
-                    className="absolute inset-0 w-full h-full border-0"
+                    className={`absolute inset-0 w-full h-full border-0 transition-opacity duration-150 ${
+                      iframeReady ? 'opacity-100' : 'opacity-0'
+                    }`}
                     sandbox="allow-scripts allow-same-origin allow-presentation"
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen
                     title={reel.title}
                     onLoad={() => setReady((r) => ({ ...r, [reel.id]: true }))}
                   />
-                </>
-              ) : isActive && directVideo ? (
-                <video
-                  src={directVideo}
-                  autoPlay
-                  loop
-                  playsInline
-                  controls
-                  className="absolute inset-0 w-full h-full object-contain bg-black"
-                />
-              ) : (
-                <img
-                  src={reel.urlToImage || '/placeholder.svg'}
-                  alt=""
-                  loading="lazy"
-                  className="absolute inset-0 w-full h-full object-cover opacity-80"
-                  onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
-                />
-              )}
+                )}
 
-              {/* floating right action bar — zero overlap with captions or bottom bars */}
-              <div className="absolute right-3 bottom-44 md:bottom-28 z-20 flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  data-compact-pill
-                  data-preserve-global-button
-                  onClick={() => onLike(reel)}
-                  title={isLiked(reel) ? 'Unlike' : 'Like'}
-                  className={`h-10 w-10 rounded-full backdrop-blur-md flex items-center justify-center transition ${
-                    isLiked(reel) ? 'bg-rose-500/80 text-white' : 'bg-black/50 text-white hover:bg-black/70'
+                {directVideo && isNearby && (
+                  <ReelHtml5Video
+                    src={directVideo}
+                    poster={posterUrl}
+                    active={isActive}
+                    title={reel.title}
+                  />
+                )}
+
+                {/* Floating right-hand action stack — includes Chat Bar toggle; shifts smoothly when chat bar is toggled open */}
+                <div
+                  className={`absolute right-2.5 z-20 flex flex-col items-center gap-2.5 transition-[bottom] duration-200 ${
+                    chatDockOpen ? 'bottom-24' : 'bottom-[max(1.25rem,env(safe-area-inset-bottom))]'
                   }`}
                 >
-                  <Heart className={`h-4 w-4 ${isLiked(reel) ? 'fill-current' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  data-compact-pill
-                  data-preserve-global-button
-                  onClick={() => onSave(reel)}
-                  title={isSaved(reel) ? 'Saved' : 'Save'}
-                  className={`h-10 w-10 rounded-full backdrop-blur-md flex items-center justify-center transition ${
-                    isSaved(reel) ? 'bg-white text-black' : 'bg-black/50 text-white hover:bg-black/70'
-                  }`}
-                >
-                  <Bookmark className={`h-4 w-4 ${isSaved(reel) ? 'fill-current' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  data-compact-pill
-                  data-preserve-global-button
-                  onClick={() => onShare(reel)}
-                  title="Share"
-                  className="h-10 w-10 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white transition"
-                >
-                  <Share2 className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  data-compact-pill
-                  data-preserve-global-button
-                  onClick={() => setSummaryReel(reel)}
-                  title="Read 150-250 word AI Summary"
-                  className="h-10 w-10 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white transition"
-                >
-                  <Sparkles className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  data-compact-pill
-                  data-preserve-global-button
-                  onClick={onEvidence}
-                  title="View AI Evidence"
-                  className="h-10 w-10 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white transition"
-                >
-                  <Search className="h-4 w-4" />
-                </button>
-              </div>
-
-              {/* bottom caption overlay — spaced cleanly clear of right actions & bottom docks */}
-              <div className="absolute inset-x-0 bottom-0 z-10 pt-14 pb-36 md:pb-24 pl-4 pr-16 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none">
-                <div className="flex items-center gap-1.5 mb-1.5 flex-wrap">
-                  <VerificationBadge score={score} isAi={reel.newsCategory === 'ai'} />
-                  <TrustScoreBadge score={score} />
-                  <span className="text-[11px] text-white/65 ml-1 tabular-nums">
-                    {idx + 1} / {reels.length}
-                  </span>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-preserve-global-button
+                    onClick={() => onLike(reel)}
+                    title={isLiked(reel) ? 'Unlike' : 'Like'}
+                    className={`h-10 w-10 rounded-full backdrop-blur-md flex items-center justify-center transition ${
+                      isLiked(reel) ? 'bg-rose-500/85 text-white' : 'bg-black/55 text-white hover:bg-black/75'
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${isLiked(reel) ? 'fill-current' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-preserve-global-button
+                    onClick={() => onSave(reel)}
+                    title={isSaved(reel) ? 'Saved' : 'Save'}
+                    className={`h-10 w-10 rounded-full backdrop-blur-md flex items-center justify-center transition ${
+                      isSaved(reel) ? '!bg-white !text-black' : 'bg-black/55 text-white hover:bg-black/75'
+                    }`}
+                  >
+                    <Bookmark className={`h-4 w-4 ${isSaved(reel) ? 'fill-current' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-preserve-global-button
+                    onClick={() => onShare(reel)}
+                    title="Share"
+                    className="h-10 w-10 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md flex items-center justify-center text-white transition"
+                  >
+                    <Share2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-preserve-global-button
+                    aria-pressed={chatDockOpen}
+                    onClick={onToggleChatDock}
+                    title={chatDockOpen ? 'Hide Averia Chat' : 'Ask Averia AI'}
+                    className={`h-10 w-10 rounded-full backdrop-blur-md flex items-center justify-center transition ${
+                      chatDockOpen
+                        ? '!bg-white !text-black shadow-sm'
+                        : 'bg-black/55 text-white hover:bg-black/75'
+                    }`}
+                  >
+                    <MessageSquare className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-preserve-global-button
+                    onClick={() => setSummaryReel(reel)}
+                    title="Read Executive Summary"
+                    className="h-10 w-10 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md flex items-center justify-center text-white transition"
+                  >
+                    <FileText className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-compact-pill
+                    data-preserve-global-button
+                    onClick={onEvidence}
+                    title="View AI Evidence"
+                    className="h-10 w-10 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md flex items-center justify-center text-white transition"
+                  >
+                    <Search className="h-4 w-4" />
+                  </button>
                 </div>
-                <p className="text-[14.5px] font-medium leading-snug line-clamp-2 text-white">{stripHtml(reel.title)}</p>
-                <p className="text-[11.5px] text-white/70 mt-1 truncate">{reel.source.name} · {formatNewsDate(reel.publishedAt)}</p>
+
+                {/* Minimal bottom caption overlay — clear of right action stack and closed chat bar by default */}
+                <div
+                  className={`absolute inset-x-0 bottom-0 z-10 pt-14 pl-3.5 pr-16 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none transition-[padding] duration-200 ${
+                    chatDockOpen ? 'pb-24' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 mb-1.5 flex-wrap">
+                    <VerificationBadge score={score} isAi={reel.newsCategory === 'ai'} />
+                    <TrustScoreBadge score={score} />
+                  </div>
+                  <p className="text-[14px] font-medium leading-snug line-clamp-2 text-white drop-shadow">
+                    {stripHtml(reel.title)}
+                  </p>
+                  <p className="text-[11.5px] text-white/75 mt-1 truncate">
+                    {reel.source.name} · {formatNewsDate(reel.publishedAt)}
+                  </p>
+                </div>
               </div>
             </div>
           );
         })}
 
         {hasMoreReels !== false && (
-          <div className="h-24 flex items-center justify-center bg-black text-white/70 text-xs gap-2 snap-none">
-            <Loader2 className="h-5 w-5 animate-spin" />
-            <span>Loading more Reels from Supabase...</span>
+          <div className="h-20 flex items-center justify-center bg-black text-white/70 text-xs gap-2 snap-none">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>Loading more Reels...</span>
           </div>
         )}
       </div>
@@ -576,7 +708,7 @@ function ReelsFeed({
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
-            className="absolute inset-x-3 bottom-36 md:bottom-6 md:max-w-lg md:mx-auto z-30 rounded-2xl border border-white/15 bg-background/95 backdrop-blur-2xl p-4 shadow-2xl max-h-[55dvh] overflow-y-auto"
+            className="absolute inset-x-3 bottom-24 md:bottom-6 md:max-w-lg md:mx-auto z-30 rounded-2xl border border-white/15 bg-background/95 backdrop-blur-2xl p-4 shadow-2xl max-h-[55dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-xs font-semibold truncate">{stripHtml(summaryReel.title)}</span>
@@ -613,7 +745,7 @@ export function NewsMediaContainer({
   const [stack, setStack] = useState<string[]>([initialId]);
   const [showEvidence, setShowEvidence] = useState(false);
   const [backVisible, setBackVisible] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [reelChatOpen, setReelChatOpen] = useState(false);
   const [supaRecommendations, setSupaRecommendations] = useState<MediaNewsArticle[]>([]);
   const idleTimer = useRef<number | null>(null);
   const watchStartRef = useRef<{ key: string; at: number } | null>(null);
@@ -638,19 +770,43 @@ export function NewsMediaContainer({
     };
   }, [current, recordWatch, onActiveArticleChange]);
 
+  const isReel = current?.mediaType === 'short_video';
+
   /* --- immersive chrome lockdown & auto-collapse global sidebar --- */
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
-    window.dispatchEvent(new CustomEvent('averia:media-viewer-state', { detail: { open: true } }));
     document.body.classList.add('averia-immersive');
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      window.dispatchEvent(new CustomEvent('averia:media-viewer-state', { detail: { open: false } }));
+      window.dispatchEvent(
+        new CustomEvent('averia:media-viewer-state', {
+          detail: { open: false, isReel: false, chatDockOpen: true },
+        }),
+      );
       document.body.classList.remove('averia-immersive');
       document.body.style.overflow = prev;
     };
   }, []);
+
+  // Collapse the chat bar whenever entering Reels so the vertical frame starts 100% full-height and unobstructed
+  useEffect(() => {
+    if (isReel) {
+      setReelChatOpen(false);
+    }
+  }, [isReel]);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('averia:media-viewer-state', {
+        detail: {
+          open: true,
+          isReel,
+          chatDockOpen: isReel ? reelChatOpen : true,
+        },
+      }),
+    );
+  }, [isReel, reelChatOpen]);
 
   // Supplement Up Next directly from Supabase `news_items` so personalized recommendations always have rich candidates
   useEffect(() => {
@@ -703,7 +859,6 @@ export function NewsMediaContainer({
 
   const openArticle = useCallback((id: string) => {
     setStack((prev) => [...prev, id]);
-    setDrawerOpen(false);
     pingActivity();
   }, [pingActivity]);
 
@@ -746,13 +901,6 @@ export function NewsMediaContainer({
   }, [current]);
 
   /* Drawer horizontal scroll boundary → home infinite pagination */
-  const drawerScrollRef = useRef<HTMLDivElement>(null);
-  const handleDrawerScroll = useCallback(() => {
-    const el = drawerScrollRef.current;
-    if (!el || !onLoadMore || loadingMore) return;
-    if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 120) onLoadMore(subsection);
-  }, [onLoadMore, loadingMore, subsection]);
-
   const handleSidebarScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     if (!onLoadMore || loadingMore) return;
@@ -779,61 +927,71 @@ export function NewsMediaContainer({
     <div className="absolute inset-0 flex items-center justify-center text-muted-foreground text-sm">Media unavailable</div>
   );
 
-  const isReel = current.mediaType === 'short_video';
-
   /* ---------------- per-subsection media stage ---------------- */
   const renderStage = () => {
     switch (current.mediaType) {
       case 'long_video':
         return ytId ? (
-          <div className="w-full bg-black flex justify-center border-b border-white/[0.06]">
-            <div className="relative w-full aspect-video lg:max-h-[42dvh] bg-black overflow-hidden">
+          <div className="w-full bg-black lg:bg-transparent lg:px-6 lg:pt-4">
+            <div className="relative w-full aspect-video lg:max-h-[72dvh] lg:rounded-2xl bg-black overflow-hidden">
               {videoFrame}
             </div>
           </div>
         ) : current.videoUrl ? (
-          <div className="w-full bg-black flex justify-center border-b border-white/[0.06]">
-            {videoFrame}
+          <div className="w-full bg-black lg:bg-transparent lg:px-6 lg:pt-4">
+            <div className="w-full lg:rounded-2xl overflow-hidden bg-black">
+              {videoFrame}
+            </div>
           </div>
         ) : (
-          <div className="relative w-full aspect-video lg:max-h-[42dvh] bg-black overflow-hidden">{videoFrame}</div>
+          <div className="w-full lg:px-6 lg:pt-4">
+            <div className="relative w-full aspect-video lg:max-h-[72dvh] lg:rounded-2xl bg-black overflow-hidden">
+              {videoFrame}
+            </div>
+          </div>
         );
 
       case 'image':
         return (
-          <div className="w-full overflow-hidden bg-black flex justify-center border-b border-white/[0.06]">
+          <div className="w-full overflow-hidden bg-black flex justify-center lg:px-6 lg:pt-4">
             <img
               src={current.urlToImage || '/placeholder.svg'}
               alt={current.title}
-              className="w-full max-h-[44dvh] object-contain bg-black"
+              className="w-full max-h-[56dvh] lg:rounded-2xl object-contain bg-black"
               onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
             />
           </div>
         );
 
       case 'audio':
-        return <AudioPlayer article={current} />;
+        return (
+          <div className="px-4 lg:px-6 pt-4">
+            <AudioPlayer article={current} />
+          </div>
+        );
 
       case 'url':
         return (
-          <div className="rounded-2xl bg-white/[0.04] p-5 space-y-4">
-            <div className="flex items-center gap-3">
-              <img
-                src={`https://www.google.com/s2/favicons?domain=${domainOf(current.url)}&sz=64`}
-                alt=""
-                className="h-10 w-10 rounded-lg bg-white/[0.06]"
-              />
-              <div className="min-w-0">
-                <p className="text-[15px] font-medium truncate">{domainOf(current.url)}</p>
-                <p className="text-[13px] text-muted-foreground truncate">{current.url}</p>
+          <div className="px-4 lg:px-6 pt-4">
+            <div className="rounded-2xl bg-white/[0.04] p-5 space-y-4">
+              <div className="flex items-center gap-3">
+                <img
+                  src={`https://www.google.com/s2/favicons?domain=${domainOf(current.url)}&sz=64`}
+                  alt=""
+                  className="h-10 w-10 rounded-lg bg-white/[0.06]"
+                />
+                <div className="min-w-0">
+                  <p className="text-[15px] font-medium truncate">{domainOf(current.url)}</p>
+                  <p className="text-[13px] text-muted-foreground truncate">{current.url}</p>
+                </div>
               </div>
+              <button
+                onClick={() => onShare(current)}
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-full bg-foreground text-background text-[13px] font-medium"
+              >
+                <Globe className="h-4 w-4" /> Open Original Source
+              </button>
             </div>
-            <button
-              onClick={() => onShare(current)}
-              className="inline-flex items-center gap-2 h-10 px-4 rounded-full bg-foreground text-background text-[13px] font-medium"
-            >
-              <Globe className="h-4 w-4" /> Open Original Source
-            </button>
           </div>
         );
 
@@ -845,27 +1003,26 @@ export function NewsMediaContainer({
 
   const bodyText = stripHtml(current.content || current.description);
 
-  const body = (
-    <div>
-      {renderStage()}
-      <div className="space-y-3.5 px-4 lg:px-8 pt-3.5 pb-10">
-        <InfoStrip article={current} />
-        <h1 className="font-heading font-semibold text-[19px] lg:text-[23px] leading-snug">{stripHtml(current.title)}</h1>
-        <ActionPills
-          liked={isLiked(current)}
-          saved={isSaved(current)}
-          onLike={() => toggleLike(current)}
-          onSave={() => toggleSave(current)}
-          onShare={() => onShare(current)}
-          onEvidence={() => setShowEvidence(true)}
-        />
-        <ExecutiveSummary article={current} />
-        {(current.mediaType === 'image' || current.mediaType === 'text' || current.mediaType === 'audio') && bodyText && (
-          <div className="pt-1">
-            <p className="text-[15px] leading-relaxed text-foreground/85 whitespace-pre-line">{bodyText}</p>
-          </div>
-        )}
-      </div>
+  const watchDetails = (
+    <div className="space-y-3.5 px-3.5 sm:px-5 lg:px-6 pt-3.5 pb-6">
+      <h1 className="font-heading font-semibold text-[18px] sm:text-[21px] lg:text-[23px] leading-snug tracking-tight">
+        {stripHtml(current.title)}
+      </h1>
+      <InfoStrip article={current} />
+      <ActionPills
+        liked={isLiked(current)}
+        saved={isSaved(current)}
+        onLike={() => toggleLike(current)}
+        onSave={() => toggleSave(current)}
+        onShare={() => onShare(current)}
+        onEvidence={() => setShowEvidence(true)}
+      />
+      <ExecutiveSummary article={current} />
+      {(current.mediaType === 'image' || current.mediaType === 'text' || current.mediaType === 'audio') && bodyText && (
+        <div className="pt-1">
+          <p className="text-[15px] leading-relaxed text-foreground/85 whitespace-pre-line">{bodyText}</p>
+        </div>
+      )}
     </div>
   );
 
@@ -895,18 +1052,27 @@ export function NewsMediaContainer({
     </div>
   );
 
+  const watchLabel =
+    current.mediaType === 'long_video'
+      ? 'Watch'
+      : current.mediaType === 'image'
+        ? 'Image'
+        : current.mediaType === 'audio'
+          ? 'Audio'
+          : 'Article';
+
   const playerHeader = (
-    <header className="h-12 shrink-0 flex items-center gap-3 px-3 border-b border-white/[0.06] bg-background/95 backdrop-blur-xl z-20">
-      <button
-        type="button"
-        onClick={(e) => { e.stopPropagation(); onClose(); }}
-        className={`h-8 w-8 shrink-0 rounded-full bg-white/[0.08] hover:bg-white/[0.15] active:scale-95 flex items-center justify-center text-foreground transition ${backVisible ? 'opacity-100' : 'opacity-70'}`}
-        aria-label="Close player"
-      >
-        <ArrowLeft className="h-4 w-4" />
-      </button>
-      <div className="min-w-0 flex-1 flex items-center gap-2">
-        <span className="text-[13px] font-medium truncate">{stripHtml(current.title)}</span>
+    <header className="h-11 shrink-0 flex items-center justify-between gap-3 px-3 border-b border-white/[0.06] bg-background/95 backdrop-blur-xl z-20">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          className={`h-8 w-8 shrink-0 rounded-full bg-white/[0.08] hover:bg-white/[0.15] active:scale-95 flex items-center justify-center text-foreground transition ${backVisible ? 'opacity-100' : 'opacity-70'}`}
+          aria-label="Close player"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <span className="text-[13px] font-medium text-muted-foreground">{watchLabel}</span>
       </div>
       <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.08] text-foreground/80 shrink-0">
         {mode === 'ai' ? 'AI' : 'Non-AI'}
@@ -918,6 +1084,10 @@ export function NewsMediaContainer({
     <ReelsFeed
       reels={reels}
       startId={current.id}
+      mode={mode}
+      chatDockOpen={reelChatOpen}
+      onToggleChatDock={() => setReelChatOpen((v) => !v)}
+      onClose={onClose}
       onActiveChange={replaceCurrent}
       isLiked={isLiked}
       isSaved={isSaved}
@@ -933,6 +1103,24 @@ export function NewsMediaContainer({
 
   /* ======================= MOBILE ======================= */
   if (isMobile) {
+    if (stage) {
+      return (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          className="fixed inset-0 z-[120] bg-black flex flex-col w-full h-[100dvh] overflow-hidden"
+          onClick={pingActivity}
+          onTouchStart={pingActivity}
+        >
+          <div className="relative flex-1 min-w-0 min-h-0 overflow-hidden">{stage}</div>
+          <AnimatePresence>
+            {showEvidence && <EvidenceDeepDive article={current} onClose={() => setShowEvidence(false)} />}
+          </AnimatePresence>
+        </motion.div>
+      );
+    }
+
     return (
       <motion.div
         initial={{ opacity: 0 }}
@@ -944,62 +1132,33 @@ export function NewsMediaContainer({
       >
         {playerHeader}
 
-        <div className="relative flex-1 min-w-0 min-h-0 overflow-hidden">
-          {stage ? (
-            <div className="absolute inset-0">{stage}</div>
-          ) : (
-            <div
-              className="h-full overflow-y-auto"
-              style={{ paddingBottom: drawerOpen ? 'calc(48dvh + 104px)' : '152px' }}
-            >
-              {body}
-            </div>
-          )}
+        {/* Sticky 16:9 YouTube-grade player for Long Video so scrolling details & Up Next stays smooth */}
+        {current.mediaType === 'long_video' && (
+          <div className="shrink-0 w-full bg-black border-b border-white/[0.06]">{renderStage()}</div>
+        )}
 
-          {/* Bottom Up-Next drawer — sits cleanly above bottom-center Averia AI dock without overlap */}
-          <motion.div
-            initial={{ height: 48 }}
-            animate={{ height: drawerOpen ? '48dvh' : 48 }}
-            transition={{ type: 'spring', stiffness: 320, damping: 34 }}
-            drag="y"
-            dragConstraints={{ top: 0, bottom: 0 }}
-            onDragEnd={(_, info) => { if (info.offset.y > 40) setDrawerOpen(false); if (info.offset.y < -40) setDrawerOpen(true); }}
-            className="absolute inset-x-2.5 bottom-[88px] z-[125] rounded-2xl border border-white/[0.1] bg-background/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
-          >
-            <button
-              type="button"
-              data-compact-pill
-              onClick={() => setDrawerOpen((o) => !o)}
-              className="w-full h-12 shrink-0 px-4 flex flex-col items-center justify-center gap-1"
-              aria-label="Toggle up next"
-            >
-              <span className="h-1 w-10 rounded-full bg-white/30" />
-              <span className="text-[11px] font-medium text-muted-foreground">
-                {drawerOpen ? 'Swipe down to minimize' : `Up Next (${upNext.length}) · Swipe up`}
-              </span>
-            </button>
-            {drawerOpen && (
-              <>
-                <div className="px-4 pb-2 shrink-0">{subsectionPills}</div>
-                <div
-                  ref={drawerScrollRef}
-                  onScroll={handleDrawerScroll}
-                  className="flex-1 min-h-0 px-4 pb-4 pt-1 flex gap-3 overflow-x-auto scrollbar-hide items-start"
-                >
-                  {upNext.map((a) => (
-                    <div key={a.id} className="w-72 shrink-0">
-                      <NewsMediaCard article={a} onOpen={() => openArticle(a.id)} />
-                    </div>
-                  ))}
-                  <div className="flex items-center justify-center w-16 h-32 shrink-0">
-                    {(loadingMore || upNext.length > 0) && (
-                      <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                    )}
-                  </div>
-                </div>
-              </>
+        <div className="flex-1 min-w-0 min-h-0 overflow-y-auto pb-32" onScroll={handleSidebarScroll}>
+          {current.mediaType !== 'long_video' && renderStage()}
+          {watchDetails}
+
+          {/* Clean inline YouTube-style Up Next list (no floating swipe banner overlapping chat bar) */}
+          <div className="px-3.5 sm:px-5 pt-4 mt-2 border-t border-white/[0.06] space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-[13.5px] font-semibold">Up Next · {mode === 'ai' ? 'AI' : 'Non-AI'}</p>
+              <span className="text-[11px] text-muted-foreground">For You</span>
+            </div>
+            {subsectionPills}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              {upNext.map((a) => (
+                <NewsMediaCard key={a.id} article={a} onOpen={() => openArticle(a.id)} />
+              ))}
+            </div>
+            {(loadingMore || upNext.length > 0) && (
+              <div className="flex justify-center py-4">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
             )}
-          </motion.div>
+          </div>
         </div>
 
         <AnimatePresence>
@@ -1015,17 +1174,24 @@ export function NewsMediaContainer({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[120] bg-background flex flex-col w-full h-[100dvh] overflow-hidden"
+      className={`fixed inset-0 z-[120] flex flex-col w-full h-[100dvh] overflow-hidden ${stage ? 'bg-black' : 'bg-background'}`}
       onMouseMove={pingActivity}
     >
-      {playerHeader}
+      {!stage && playerHeader}
 
       <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 overflow-hidden">
-          {stage ? stage : <div className="h-full overflow-y-auto pb-28">{body}</div>}
+          {stage ? (
+            stage
+          ) : (
+            <div className="h-full overflow-y-auto pb-32">
+              {renderStage()}
+              {watchDetails}
+            </div>
+          )}
         </div>
 
-        <aside className="hidden lg:flex flex-col shrink-0 border-l border-white/[0.06] bg-white/[0.02] min-h-0 w-[330px] xl:w-[360px]">
+        <aside className="hidden lg:flex flex-col shrink-0 border-l border-white/[0.06] bg-background/95 min-h-0 w-[330px] xl:w-[360px]">
           <div className="px-3 pt-3 pb-2.5 bg-background/85 backdrop-blur-xl z-10 space-y-2.5 shrink-0 border-b border-white/[0.05]">
             <div className="flex items-center justify-between px-1">
               <p className="text-[13px] font-semibold">

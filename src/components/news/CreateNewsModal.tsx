@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Film, Image as ImageIcon, FileText, Smartphone, Upload,
-  CheckCircle2, Loader2, ShieldCheck, Sparkles, X,
+  CheckCircle2, Loader2, ShieldCheck, Cpu, X,
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -323,7 +323,7 @@ export function CreateNewsModal({ open, onOpenChange, onCreated }: CreateNewsMod
 
           <div className="flex items-center justify-between rounded-xl bg-white/[0.04] px-3.5 py-2.5">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-sky-400" />
+              <Cpu className="h-4 w-4 text-sky-400" />
               <Label htmlFor="ai-hint-switch" className="text-xs font-medium cursor-pointer">
                 AI-generated media or AI technology topic
               </Label>

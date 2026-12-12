@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Bot, Send, X, Loader2, Sparkles } from 'lucide-react';
+import { Bot, Send, X, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { streamAveria } from '@/lib/averiaChat';
@@ -60,7 +60,7 @@ export function ChatAIAssistant({ context }: { context?: string }) {
             className="fixed bottom-40 right-4 md:bottom-24 md:right-6 z-[130] w-[min(92vw,340px)] h-[min(60vh,420px)] rounded-2xl border border-cyan-300/25 bg-background/80 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
           >
             <div className="px-3 py-2 border-b border-cyan-300/20 flex items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+              <Bot className="h-3.5 w-3.5 text-cyan-300" />
               <p className="text-xs font-semibold">Averia in-chat assistant</p>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-3 py-2 space-y-2">

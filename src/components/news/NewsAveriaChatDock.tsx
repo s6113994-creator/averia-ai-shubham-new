@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Plus, Send, X, Sparkles, Newspaper, FileText, Image as ImageIcon,
+  Plus, Send, X, Newspaper, FileText, Image as ImageIcon,
   Video, Music, File as FileIcon, Loader2, ArrowUpRight, ChevronDown, Check,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -100,6 +100,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   const [messages, setMessages] = useState<DockMessage[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
   const [mediaViewerOpen, setMediaViewerOpen] = useState(false);
+  const [dockVisible, setDockVisible] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -108,7 +109,13 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   useEffect(() => {
     const onViewerState = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      setMediaViewerOpen(Boolean(detail?.open));
+      const isOpen = Boolean(detail?.open);
+      setMediaViewerOpen(isOpen);
+      if (isOpen && detail?.isReel) {
+        setDockVisible(Boolean(detail?.chatDockOpen));
+      } else {
+        setDockVisible(true);
+      }
     };
     window.addEventListener('averia:media-viewer-state', onViewerState);
     return () => window.removeEventListener('averia:media-viewer-state', onViewerState);
@@ -489,6 +496,8 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
   const activeModelMeta = MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
   const hasPayload = Boolean(input.trim() || effectiveContextNews || attachments.length > 0);
 
+  if (!dockVisible) return null;
+
   return (
     <div
       className={`fixed bottom-[max(0.625rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[135] w-[calc(100%-1.25rem)] max-w-2xl pointer-events-none transition-[left] duration-200 ${
@@ -507,7 +516,7 @@ export function NewsAveriaChatDock({ activeArticleContext }: NewsAveriaChatDockP
           >
             <div className="h-11 px-4 flex items-center justify-between gap-2 border-b border-white/[0.07] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="h-4 w-4 text-cyan-400 shrink-0" />
+                <span className={`h-2.5 w-2.5 rounded-full ${activeModelMeta.dot} shrink-0`} />
                 <span className="text-xs font-semibold truncate">Averia {activeModelMeta.label}</span>
                 {isStreaming && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
               </div>

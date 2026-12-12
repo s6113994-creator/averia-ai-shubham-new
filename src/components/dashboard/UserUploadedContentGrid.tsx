@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Film, Smartphone, Image as ImageIcon, FileText, Plus, Trash2,
-  ExternalLink, Sparkles, ShieldCheck, Loader2, Upload,
+  ExternalLink, Cpu, ShieldCheck, Loader2, Upload,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { CreateNewsModal } from '@/components/news/CreateNewsModal';
@@ -276,7 +276,7 @@ export function UserUploadedContentGrid({
                                     : 'bg-emerald-600/85 text-white'
                                 }`}
                               >
-                                {isAi ? <Sparkles className="h-2.5 w-2.5" /> : <ShieldCheck className="h-2.5 w-2.5" />}
+                                {isAi ? <Cpu className="h-2.5 w-2.5" /> : <ShieldCheck className="h-2.5 w-2.5" />}
                                 {isAi ? 'AI' : 'Non-AI'}
                               </span>
                             </div>
@@ -293,7 +293,7 @@ export function UserUploadedContentGrid({
                                         : 'bg-emerald-500/20 text-emerald-300'
                                     }`}
                                   >
-                                    {isAi ? <Sparkles className="h-2.5 w-2.5" /> : <ShieldCheck className="h-2.5 w-2.5" />}
+                                    {isAi ? <Cpu className="h-2.5 w-2.5" /> : <ShieldCheck className="h-2.5 w-2.5" />}
                                     {isAi ? 'AI' : 'Non-AI'}
                                   </span>
                                   <span className="text-[11px] text-muted-foreground">{item.trustScore}%</span>

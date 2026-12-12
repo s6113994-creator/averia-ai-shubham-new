@@ -48,6 +48,22 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
 
   const current = articles[currentIndex];
   const ytId = current?.videoId || (current ? extractYouTubeId(current.url) : null);
+  const [readyIds, setReadyIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const start = Math.max(0, currentIndex - 2);
+    const end = Math.min(articles.length, currentIndex + 6);
+    for (let i = start; i < end; i++) {
+      const a = articles[i];
+      if (!a) continue;
+      const vid = a.videoId || extractYouTubeId(a.url);
+      const poster = a.urlToImage || (vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : '');
+      if (poster) {
+        const img = new Image();
+        img.src = poster;
+      }
+    }
+  }, [currentIndex, articles]);
 
   useEffect(() => {
     currentIndexRef.current = currentIndex;
@@ -203,30 +219,37 @@ export function ReelsFullscreen({ articles, initialIndex, onClose, onLoadMore, h
           return (
             <div
               key={article.id}
-              className="relative w-full"
-              style={{ height: '100vh', scrollSnapAlign: 'start', scrollSnapStop: 'always' }}
+              className="relative w-full h-[100dvh]"
+              style={{ scrollSnapAlign: 'start', scrollSnapStop: 'always' }}
             >
               <div className="absolute inset-0 flex items-center justify-center bg-black">
                 <div
-                  className="relative overflow-hidden bg-black"
-                  style={{ width: 'min(100vw, calc(100vh * 9 / 16))', aspectRatio: '9 / 16' }}
+                  className="relative overflow-hidden bg-black w-full h-full md:w-auto md:h-[calc(100dvh-20px)] md:max-h-[860px] md:aspect-[9/16] md:rounded-2xl"
                 >
-                  {id && isActive ? (
+                  {(article.urlToImage || id) ? (
+                    <img
+                      src={article.urlToImage || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`}
+                      alt={article.title}
+                      className="absolute inset-0 h-full w-full object-cover"
+                      loading={Math.abs(idx - currentIndex) <= 2 ? 'eager' : 'lazy'}
+                    />
+                  ) : (
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      <Play className="h-16 w-16 text-white/40" />
+                    </div>
+                  )}
+
+                  {id && isActive && (
                     <iframe
                       src={`https://www.youtube.com/embed/${id}?autoplay=1&mute=0&loop=1&playlist=${id}&controls=0&modestbranding=1&rel=0&playsinline=1&showinfo=0`}
-                      className="absolute inset-0 h-full w-full"
+                      className={`absolute inset-0 h-full w-full transition-opacity duration-150 ${readyIds[article.id] ? 'opacity-100' : 'opacity-0'}`}
                       style={{ border: 'none' }}
                       sandbox="allow-scripts allow-same-origin allow-presentation"
                       allow="autoplay; encrypted-media; accelerometer; clipboard-write; gyroscope; picture-in-picture"
                       allowFullScreen
                       title={article.title}
+                      onLoad={() => setReadyIds((prev) => ({ ...prev, [article.id]: true }))}
                     />
-                  ) : article.urlToImage ? (
-                    <img src={article.urlToImage} alt={article.title} className="absolute inset-0 h-full w-full object-cover" loading="lazy" />
-                  ) : (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <Play className="h-16 w-16 text-white/40" />
-                    </div>
                   )}
 
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-black/40" />

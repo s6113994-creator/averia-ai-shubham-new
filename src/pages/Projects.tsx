@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FolderOpen, Search, Sparkles } from 'lucide-react';
+import { FolderOpen, Search, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Layout } from '@/components/layout/Layout';
@@ -75,7 +75,7 @@ export default function Projects() {
               <p className="mb-2 text-sm text-muted-foreground">Averia AI</p>
               <h1 className="flex items-center gap-3 text-3xl font-semibold"><FolderOpen className="h-7 w-7" /> All Projects</h1>
             </div>
-            <Button onClick={() => navigate('/averia-ai')} className="gap-2"><Sparkles className="h-4 w-4" /> New project</Button>
+            <Button onClick={() => navigate('/averia-ai')} className="gap-2"><Plus className="h-4 w-4" /> New project</Button>
           </header>
 
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

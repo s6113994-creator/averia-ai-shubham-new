@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import type { User } from '@supabase/supabase-js';
 import {
   Plus, Search, Image as ImageIcon, TrendingUp, MessageSquare, Globe,
-  MoreVertical, Copy, Sparkles, LogOut, Crown, PanelLeftClose, PanelLeft, FolderOpen,
+  MoreVertical, Copy, Bookmark, LogOut, Crown, PanelLeftClose, PanelLeft, FolderOpen,
   Settings,
 } from 'lucide-react';
 import { AveriaLogo } from '@/components/AveriaLogo';
@@ -525,7 +525,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                             <Copy className="h-4 w-4 mr-2" /> Copy
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => highlight(c)}>
-                            <Sparkles className="h-4 w-4 mr-2" /> Highlight
+                            <Bookmark className="h-4 w-4 mr-2" /> Highlight
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -596,7 +596,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-primary" /> Thread highlights
+              <Bookmark className="h-4 w-4 text-primary" /> Thread highlights
             </DialogTitle>
             <DialogDescription className="truncate">{highlightConv?.title}</DialogDescription>
           </DialogHeader>

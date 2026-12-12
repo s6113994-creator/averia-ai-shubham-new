@@ -1184,7 +1184,7 @@ function bundleZeroCORSHtml(htmlContent: string, allFiles: ParsedProjectFile[] =
     clock: 'fa-clock',
     creditcard: 'fa-credit-card',
     dollarsign: 'fa-dollar-sign',
-    sparkles: 'fa-wand-magic-sparkles',
+    sparkles: 'fa-microchip',
     zap: 'fa-bolt',
     alertcircle: 'fa-circle-exclamation',
     info: 'fa-circle-info',
@@ -2344,7 +2344,7 @@ function SwarmAgentLiveBanner({ model, isRunning, content }: { model: string; is
     synthesis: [
       { name: 'Prompt Architect', icon: '🎨' },
       { name: 'Visual Renderer', icon: '🖼️' },
-      { name: 'Detail Enhancer', icon: '✨' },
+      { name: 'Detail Enhancer', icon: '🔎' },
     ],
     intelligence: [
       { name: 'Pixel & Sensor Forensics', icon: '🔬' },

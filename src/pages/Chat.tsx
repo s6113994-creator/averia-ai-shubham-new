@@ -4,8 +4,8 @@ import {
   Send, ArrowLeft, Search, Plus, Image as ImageIcon, FileText, Mic, ShieldCheck,
   Lock, MoreVertical, Paperclip, X, CheckCheck, Check, Pin, Square, Loader2, Reply,
   MessageSquarePlus, Users, Flame, Radio, BellOff, Archive, Bookmark, Clock,
-  PenLine, Languages, CalendarPlus, Smile, Sparkles, MonitorPlay, MapPin, Download,
-  Megaphone, ShieldAlert, FileDown, Wand2,
+  PenLine, Languages, CalendarPlus, Smile, Bot, MonitorPlay, MapPin, Download,
+  Megaphone, ShieldAlert, FileDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -739,7 +739,7 @@ export default function Chat() {
                       <button title="Mute" onClick={(e) => { e.stopPropagation(); setRowFlag(c.userId, { muted: !c.row?.muted }); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><BellOff className="h-3 w-3" /></button>
                       <button title="Archive" onClick={(e) => { e.stopPropagation(); setRowFlag(c.userId, { archived: !c.row?.archived }); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><Archive className="h-3 w-3" /></button>
                       {c.unread > 0 && (
-                        <button title="AI summary" onClick={(e) => { e.stopPropagation(); summarize(c); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><Sparkles className="h-3 w-3 text-cyan-300" /></button>
+                        <button title="AI summary" onClick={(e) => { e.stopPropagation(); summarize(c); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><Bot className="h-3 w-3 text-cyan-300" /></button>
                       )}
                     </div>
                   </div>
@@ -899,7 +899,7 @@ export default function Chat() {
                               ))}
                               <button onClick={() => setReplyTo(m)} title="Reply" className="px-0.5"><Reply className="h-3 w-3" /></button>
                               <button onClick={() => addBookmark(m)} title="Pin as sticky note" className="px-0.5"><Bookmark className="h-3 w-3" /></button>
-                              {m.content && <button onClick={() => rephrase(m)} title="AI rephrase" className="px-0.5"><Wand2 className="h-3 w-3 text-cyan-400" /></button>}
+                              {m.content && <button onClick={() => rephrase(m)} title="AI rephrase" className="px-0.5"><PenLine className="h-3 w-3 text-cyan-400" /></button>}
                             </div>
 
                             {parent && (
@@ -1033,7 +1033,7 @@ export default function Chat() {
                   <div className="flex items-center gap-1.5 mb-1.5 overflow-x-auto no-scrollbar">
                     <button onClick={suggestReplies} disabled={aiBusy}
                       className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-full text-[10px] border border-cyan-300/40 bg-cyan-400/10 text-cyan-200">
-                      {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />} Smart replies
+                      {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Bot className="h-3 w-3" />} Smart replies
                     </button>
                     {(quickReplies.length ? quickReplies : ['Got it!', 'Verify link']).map((q) => (
                       <button key={q} onClick={() => setText(q)}
@@ -1207,7 +1207,7 @@ export default function Chat() {
       <Dialog open={!!summary} onOpenChange={(v) => !v && setSummary(null)}>
         <DialogContent className="glass-card max-w-md">
           <DialogHeader>
-            <DialogTitle className="text-sm flex items-center gap-2"><Sparkles className="h-4 w-4 text-cyan-300" /> Priority summary — {summary?.name}</DialogTitle>
+            <DialogTitle className="text-sm flex items-center gap-2"><Bot className="h-4 w-4 text-cyan-300" /> Priority summary — {summary?.name}</DialogTitle>
           </DialogHeader>
           <div className="text-[12px] whitespace-pre-wrap max-h-[60vh] overflow-y-auto thin-scroll">{summary?.text}</div>
         </DialogContent>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Users, Sparkles } from 'lucide-react';
+import { Users } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
@@ -66,7 +66,7 @@ export function GenerateJointAccountModal({ open, onOpenChange }: Props) {
         <DialogContent className="glass-card border-primary/20 max-w-lg">
           <DialogHeader>
             <DialogTitle className="font-heading flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-primary" />
+              <Users className="h-5 w-5 text-primary" />
               Generate Joint Intelligence Account
             </DialogTitle>
             <DialogDescription>

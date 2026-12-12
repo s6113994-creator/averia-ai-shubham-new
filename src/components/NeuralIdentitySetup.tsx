@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Sparkles, Fingerprint, Copy, Check } from 'lucide-react';
+import { Fingerprint, Copy, Check } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -71,7 +71,7 @@ export function NeuralIdentitySetup() {
       >
         <DialogHeader>
           <DialogTitle className="font-heading flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-primary" /> Create Your Neural Identity
+            <Fingerprint className="h-5 w-5 text-primary" /> Create Your Neural Identity
           </DialogTitle>
           <DialogDescription>
             Pick a unique name. Your permanent Averia ID is bound to it forever.

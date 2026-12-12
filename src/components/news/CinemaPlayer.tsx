@@ -265,7 +265,7 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
           </div>
         </div>
 
-        <div className="relative w-full bg-card shrink-0" style={{ height: '35vh' }}>
+        <div className="relative w-full aspect-video bg-black shrink-0 overflow-hidden">
           {videoEmbed}
         </div>
 
@@ -313,8 +313,10 @@ export function CinemaPlayer({ articles, initialIndex, onClose, onLoadMore, hasM
       <div className="flex-1 flex flex-row overflow-hidden" style={{ minHeight: 0, paddingBottom: '52px' }}>
         {/* LEFT 70% */}
         <div className="flex flex-col overflow-y-auto" style={{ width: '70%', minHeight: 0 }}>
-          <div className="relative w-full aspect-video max-h-[42dvh] bg-black shrink-0 overflow-hidden">
-            {videoEmbed}
+          <div className="p-4 pb-0">
+            <div className="relative w-full aspect-video max-h-[72dvh] rounded-xl bg-black shrink-0 overflow-hidden">
+              {videoEmbed}
+            </div>
           </div>
           {infoBar}
         </div>
