@@ -8,7 +8,8 @@ import type {
 } from '@/types/news-media';
 
 export const FEED_PAGE_SIZE = 30;
-export const SEARCH_BATCH_SIZE = 25;
+export const SEARCH_BATCH_SIZE = 30;
+export const SEARCH_FETCH_TARGET = 100;
 
 const SEARCH_STOPWORDS = new Set([
   'the', 'a', 'an', 'in', 'on', 'at', 'of', 'for', 'to', 'by', 'with', 'and', 'or', 'is', 'are',
@@ -373,7 +374,7 @@ export async function fetchUserUploadedNews(params?: {
 
 /**
  * Supabase-First Targeted Search across `news_items` + `user_data` using strict relevance
- * matching across title, description, tags, and content, returning top 25 relevant items.
+ * matching across title, description, tags, and content, returning up to 100 relevant items.
  */
 export async function searchNewsItemsSupabaseFirst(params: {
   query: string;
@@ -387,8 +388,8 @@ export async function searchNewsItemsSupabaseFirst(params: {
 
   const sanitized = clean.replace(/[,%()]/g, ' ').trim();
   const { tokens } = extractSearchTerms(sanitized);
-  const limit = params.limit ?? SEARCH_BATCH_SIZE;
-  const fetchWindow = Math.max(80, limit * 3);
+  const limit = params.limit ?? SEARCH_FETCH_TARGET;
+  const fetchWindow = Math.max(160, limit * 2);
 
   const orClauses: string[] = [
     `title.ilike.%${sanitized}%`,

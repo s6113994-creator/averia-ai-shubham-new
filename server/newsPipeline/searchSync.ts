@@ -1,9 +1,11 @@
 import { assessAiContentSignals } from './aiClassifier.js';
+import { buildYouTubeRssUrl, getAllCuratedChannels } from './curatedChannels.js';
 import { getAdminSupabaseClient, loadPipelineKeys } from './envKeys.js';
 import { upsertVerifiedNewsItems } from './runDailySync.js';
 import type { NewsMediaType, RawNewsCandidate, VerifiedNewsItem } from './types.js';
 import { verifyCandidatesWithGenesis10 } from './verificationEngine.js';
 
+export const SEARCH_FETCH_TARGET = 100;
 const SEARCH_TIMEOUT_MS = 5_000;
 
 async function fetchTimed(url: string, init: RequestInit = {}, ms = SEARCH_TIMEOUT_MS): Promise<Response> {
@@ -74,24 +76,34 @@ function scoreCandidateRelevance(candidate: RawNewsCandidate, query: string): nu
   return hits === 0 && score === 0 ? 0 : score;
 }
 
-async function fetchLiveNewsApiSearch(query: string, keys: string[], errors: string[]): Promise<RawNewsCandidate[]> {
-  if (keys.length === 0) return [];
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
+async function fetchNewsApiQueryWithKeys(
+  searchQuery: string,
+  keys: string[],
+  startIndex: number,
+  errors: string[],
+  maxImages = 20,
+): Promise<{ items: RawNewsCandidate[]; nextKeyIndex: number }> {
+  if (keys.length === 0) return { items: [], nextKeyIndex: 0 };
+  for (let offset = 0; offset < keys.length; offset++) {
+    const idx = (startIndex + offset) % keys.length;
+    const key = keys[idx];
     try {
-      const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(query)}&sortBy=relevancy&language=en&pageSize=25`;
+      const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(searchQuery)}&sortBy=relevancy&pageSize=50`;
       const res = await fetchTimed(url, { headers: { 'X-Api-Key': key, Accept: 'application/json' } });
       if (!res.ok) {
         if ([401, 403, 426, 429, 500, 502, 503].includes(res.status)) continue;
-        return [];
+        return { items: [], nextKeyIndex: (idx + 1) % keys.length };
       }
       const data = await res.json();
       const articles = Array.isArray(data.articles) ? data.articles : [];
       const results: RawNewsCandidate[] = [];
+      let imageCount = 0;
       for (const a of articles) {
         if (!isValidHttpUrl(a?.url) || !a?.title || a.title === '[Removed]') continue;
         const hasImg = isValidHttpUrl(a?.urlToImage);
-        const mediaType: NewsMediaType = hasImg && results.filter((r) => r.mediaType === 'image').length < 8 ? 'image' : 'text';
+        const useImage = hasImg && imageCount < maxImages;
+        if (useImage) imageCount += 1;
+        const mediaType: NewsMediaType = useImage ? 'image' : 'text';
         const aiCheck = assessAiContentSignals({
           title: a.title,
           description: a.description,
@@ -117,12 +129,20 @@ async function fetchLiveNewsApiSearch(query: string, keys: string[], errors: str
           aiHint: aiCheck.qualifiesForAiTab,
         });
       }
-      return results;
+      return { items: results, nextKeyIndex: (idx + 1) % keys.length };
     } catch (err) {
-      errors.push(`Search NewsAPI key #${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(`Search NewsAPI key #${idx + 1}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  return [];
+  return { items: [], nextKeyIndex: startIndex };
+}
+
+async function fetchLiveNewsApiSearch(query: string, keys: string[], errors: string[]): Promise<RawNewsCandidate[]> {
+  if (keys.length === 0) return [];
+  const primary = await fetchNewsApiQueryWithKeys(query, keys, 0, errors, 14);
+  const indiaQuery = `(${query}) AND (India OR Hindi OR Bharat)`;
+  const india = await fetchNewsApiQueryWithKeys(indiaQuery, keys, primary.nextKeyIndex, errors, 10);
+  return [...primary.items, ...india.items];
 }
 
 async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: string[]): Promise<RawNewsCandidate[]> {
@@ -136,9 +156,10 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
     maxResults: number;
     lang: string;
   }> = [
-    { q: query, duration: 'medium', expectedType: 'long_video', maxResults: 10, lang: hasHindiScript ? 'hi' : 'en' },
-    { q: `${query} #shorts`, duration: 'short', expectedType: 'short_video', maxResults: 8, lang: hasHindiScript ? 'hi' : 'en' },
-    { q: `${query} Hindi India news`, duration: 'medium', expectedType: 'long_video', maxResults: 7, lang: 'hi' },
+    { q: query, duration: 'medium', expectedType: 'long_video', maxResults: 20, lang: hasHindiScript ? 'hi' : 'en' },
+    { q: `${query} #shorts`, duration: 'short', expectedType: 'short_video', maxResults: 15, lang: hasHindiScript ? 'hi' : 'en' },
+    { q: `${query} Hindi India news`, duration: 'medium', expectedType: 'long_video', maxResults: 15, lang: 'hi' },
+    { q: `${query} India Hindi #shorts`, duration: 'short', expectedType: 'short_video', maxResults: 10, lang: 'hi' },
   ];
 
   for (const spec of specs) {
@@ -177,11 +198,12 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
   const videoIds = Array.from(discovered.keys());
   const durationMap = new Map<string, number>();
   const nonEmbeddableIds = new Set<string>();
-  if (videoIds.length > 0) {
+  for (let i = 0; i < videoIds.length; i += 50) {
+    const batch = videoIds.slice(i, i + 50);
     try {
       const params = new URLSearchParams({
         part: 'contentDetails,status',
-        id: videoIds.join(','),
+        id: batch.join(','),
         key: apiKey,
       });
       const res = await fetchTimed(`https://www.googleapis.com/youtube/v3/videos?${params.toString()}`);
@@ -241,6 +263,65 @@ async function fetchLiveYouTubeSearch(query: string, apiKey: string, errors: str
   return results;
 }
 
+async function fetchCuratedYouTubeRssSearch(query: string, extraIds: string[]): Promise<RawNewsCandidate[]> {
+  const channels = getAllCuratedChannels(extraIds);
+  const results: RawNewsCandidate[] = [];
+  const CONCURRENCY = 10;
+
+  for (let i = 0; i < channels.length; i += CONCURRENCY) {
+    const batch = channels.slice(i, i + CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map(async (ch) => {
+        const res = await fetchTimed(buildYouTubeRssUrl(ch.channelId), { headers: { Accept: 'application/xml, text/xml' } }, 3_500);
+        if (!res.ok) return [];
+        const xml = await res.text();
+        const entries = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
+        const matched: RawNewsCandidate[] = [];
+        for (const entry of entries) {
+          const videoId = stripCdataAndTags(entry.match(/<yt:videoId>([\s\S]*?)<\/yt:videoId>/i)?.[1] || '');
+          const title = stripCdataAndTags(entry.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '');
+          const description = stripCdataAndTags(entry.match(/<media:description>([\s\S]*?)<\/media:description>/i)?.[1] || '');
+          const publishedAtRaw = stripCdataAndTags(entry.match(/<published>([\s\S]*?)<\/published>/i)?.[1] || '');
+          const hrefMatch = entry.match(/<link[^>]*href="([^"]+)"/i)?.[1] || '';
+          if (!videoId || !title) continue;
+
+          const isShort = hrefMatch.includes('/shorts/') || /#shorts\b/i.test(`${title} ${description}`);
+          const sourceUrl = isShort
+            ? `https://www.youtube.com/shorts/${videoId}`
+            : `https://www.youtube.com/watch?v=${videoId}`;
+          const candidate: RawNewsCandidate = {
+            sourceUrl,
+            title,
+            description: description ? description.slice(0, 400) : null,
+            content: description ? description.slice(0, 1000) : null,
+            imageUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            videoId,
+            videoUrl: sourceUrl,
+            sourceName: ch.name,
+            author: ch.name,
+            topic: ch.aiFocused ? 'ai' : 'search',
+            mediaType: isShort ? 'short_video' : 'long_video',
+            ingestionBase: 'youtube_rss',
+            publishedAt: publishedAtRaw && !Number.isNaN(Date.parse(publishedAtRaw))
+              ? new Date(publishedAtRaw).toISOString()
+              : new Date().toISOString(),
+            aiHint: Boolean(ch.aiFocused),
+            channelId: ch.channelId,
+          };
+          if (scoreCandidateRelevance(candidate, query) > 0) {
+            matched.push(candidate);
+          }
+        }
+        return matched;
+      }),
+    );
+    for (const s of settled) {
+      if (s.status === 'fulfilled') results.push(...s.value);
+    }
+  }
+  return results;
+}
+
 async function fetchGoogleNewsRssLocale(query: string, hl: string, gl: string, ceid: string): Promise<RawNewsCandidate[]> {
   try {
     const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
@@ -250,7 +331,7 @@ async function fetchGoogleNewsRssLocale(query: string, hl: string, gl: string, c
     const entries = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
     const items: RawNewsCandidate[] = [];
 
-    for (const entry of entries.slice(0, 12)) {
+    for (const entry of entries.slice(0, 25)) {
       const title = stripCdataAndTags(entry.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '');
       const link = stripCdataAndTags(entry.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '');
       const desc = stripCdataAndTags(entry.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || '');
@@ -303,7 +384,7 @@ export interface SearchSyncResult {
   errors: string[];
 }
 
-export async function runLiveSearchSync(rawQuery: string, maxItems = 25): Promise<SearchSyncResult> {
+export async function runLiveSearchSync(rawQuery: string, maxItems = SEARCH_FETCH_TARGET): Promise<SearchSyncResult> {
   const query = rawQuery.trim();
   const errors: string[] = [];
   if (!query) {
@@ -313,34 +394,38 @@ export async function runLiveSearchSync(rawQuery: string, maxItems = 25): Promis
   const supabase = getAdminSupabaseClient();
   const keys = await loadPipelineKeys(supabase);
 
-  const [newsItems, ytItems] = await Promise.all([
+  const [newsItems, ytItems, curatedRssItems] = await Promise.all([
     fetchLiveNewsApiSearch(query, keys.newsApiKeys, errors),
     fetchLiveYouTubeSearch(query, keys.youtubeApiKey, errors),
+    fetchCuratedYouTubeRssSearch(query, keys.extraYtChannelIds),
   ]);
 
-  let combined = [...ytItems, ...newsItems];
+  let combined = [...ytItems, ...curatedRssItems, ...newsItems];
   if (combined.length < maxItems) {
     const rssItems = await fetchGoogleNewsRssFallback(query);
     combined = [...combined, ...rssItems];
   }
 
-  // Filter strictly for query relevance, deduplicate by sourceUrl, and limit to 25 items
+  // Filter strictly for query relevance, deduplicate by sourceUrl/videoId, and limit up to maxItems (100)
   const scoredCandidates = combined
     .map((c) => ({ c, score: scoreCandidateRelevance(c, query) }))
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score);
 
-  const seen = new Set<string>();
+  const seenUrls = new Set<string>();
+  const seenVideos = new Set<string>();
   const deduped: RawNewsCandidate[] = [];
   for (const { c } of scoredCandidates) {
-    if (seen.has(c.sourceUrl)) continue;
-    seen.add(c.sourceUrl);
+    if (seenUrls.has(c.sourceUrl)) continue;
+    if (c.videoId && seenVideos.has(c.videoId)) continue;
+    seenUrls.add(c.sourceUrl);
+    if (c.videoId) seenVideos.add(c.videoId);
     deduped.push(c);
     if (deduped.length >= maxItems) break;
   }
 
   const verifiedItems = await verifyCandidatesWithGenesis10(deduped, keys, {
-    timeBudgetMs: 22_000,
+    timeBudgetMs: 42_000,
     maxAiItemsPerRun: maxItems,
   });
 

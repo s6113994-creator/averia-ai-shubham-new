@@ -27,7 +27,7 @@ export default async function handler(req: any, res: any) {
       return;
     }
     const maxItemsRaw = body.maxItems ?? req.query?.maxItems;
-    const maxItems = maxItemsRaw ? Math.max(5, Math.min(35, Number(maxItemsRaw))) : 25;
+    const maxItems = maxItemsRaw ? Math.max(10, Math.min(100, Number(maxItemsRaw))) : 100;
 
     const result = await runLiveSearchSync(query, maxItems);
     res.status(200).json(result);

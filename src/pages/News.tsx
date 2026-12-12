@@ -22,6 +22,7 @@ import { dualSyncHeadlinesToYouTube, fetchTrendingVideos, registerSeen, areAllKe
 import {
   FEED_PAGE_SIZE,
   SEARCH_BATCH_SIZE,
+  SEARCH_FETCH_TARGET,
   createFeedSeed,
   fetchNewsItemsPage,
   fetchUserUploadedNews,
@@ -145,6 +146,9 @@ export default function News() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('');
   const [searchPageResults, setSearchPageResults] = useState<MediaNewsArticle[]>([]);
+  const [searchVisibleCount, setSearchVisibleCount] = useState<number>(SEARCH_BATCH_SIZE);
+  const searchScrollContainerRef = useRef<HTMLDivElement>(null);
+  const searchSentinelRef = useRef<HTMLDivElement>(null);
   const lastSyncedSearchRef = useRef<string>('');
   const searchRequestIdRef = useRef<number>(0);
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -232,6 +236,22 @@ export default function News() {
     return () => window.removeEventListener('averia:open-news-search', onOpenSearchEvent);
   }, [openFreshSearchModal]);
 
+  useEffect(() => {
+    if (!searchOpen || searchVisibleCount >= searchPageResults.length) return;
+    const sentinel = searchSentinelRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setSearchVisibleCount((prev) => Math.min(searchPageResults.length, prev + SEARCH_BATCH_SIZE));
+        }
+      },
+      { root: searchScrollContainerRef.current, rootMargin: '280px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [searchOpen, searchVisibleCount, searchPageResults.length]);
+
   const runLiveSearch = useCallback(async (queryText: string, forceSync = false) => {
     const q = queryText.trim();
     if (!q) return;
@@ -240,16 +260,17 @@ export default function News() {
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
-    // Dedicated Search Page 25-item batch flow (does NOT pollute News home feed)
+    // Dedicated Search Page 100-item fetch rendered in 30 -> 60 -> 90... batches (does NOT pollute News home feed)
     setSearchSubmittedQuery(q);
     setSearchPageResults([]);
+    setSearchVisibleCount(SEARCH_BATCH_SIZE);
     setLiveSearching(true);
     try {
-      // 1. Search Supabase first across Trusted & AI Assist stores
+      // 1. Search Supabase first across Trusted & AI Assist stores (up to 100 items)
       const initialDbMatches = (await searchNewsItemsSupabaseFirst({
         query: q,
         category: 'all',
-        limit: SEARCH_BATCH_SIZE,
+        limit: SEARCH_FETCH_TARGET,
       }))
         .map(normalizeDisplayArticle)
         .filter(isCleanHighSignalArticle)
@@ -260,17 +281,17 @@ export default function News() {
         setSearchPageResults(initialDbMatches);
       }
 
-      // 2–4. When Supabase lacks enough targeted matches (<12), fetch via YouTube/Base 3 -> Genesis 10 subagents/10 rules -> store by category in Supabase
+      // 2–4. When Supabase lacks enough targeted matches (<30), fetch up to 100 items across active bases -> Genesis 10 subagents/10 rules -> store by category in Supabase
       const normalizedKey = q.toLowerCase();
       let syncedFallbackItems: MediaNewsArticle[] = [];
-      if (initialDbMatches.length < 12 || forceSync || lastSyncedSearchRef.current !== normalizedKey) {
+      if (initialDbMatches.length < SEARCH_BATCH_SIZE || forceSync || lastSyncedSearchRef.current !== normalizedKey) {
         lastSyncedSearchRef.current = normalizedKey;
         try {
           const syncResp = await fetch('/api/news/search-sync', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: controller.signal,
-            body: JSON.stringify({ query: q, maxItems: SEARCH_BATCH_SIZE }),
+            body: JSON.stringify({ query: q, maxItems: SEARCH_FETCH_TARGET }),
           });
           if (syncResp.ok) {
             const syncPayload = await syncResp.json().catch(() => null);
@@ -289,11 +310,11 @@ export default function News() {
 
       if (reqId !== searchRequestIdRef.current) return;
 
-      // 5. Re-query refreshed Supabase store for final clean 25-item Search batch
+      // 5. Re-query refreshed Supabase store for up to 100 verified Search results (rendered 30 -> 60 -> 90...)
       const dbMatches = await searchNewsItemsSupabaseFirst({
         query: q,
         category: 'all',
-        limit: SEARCH_BATCH_SIZE,
+        limit: SEARCH_FETCH_TARGET,
       });
 
       if (reqId !== searchRequestIdRef.current) return;
@@ -310,8 +331,8 @@ export default function News() {
               bypassCache: true,
             },
           }),
-          fetchTrendingVideos('long', 10, null, `${q} news`),
-          fetchTrendingVideos('short', 8, null, `${q} shorts`),
+          fetchTrendingVideos('long', 15, null, `${q} news`),
+          fetchTrendingVideos('short', 12, null, `${q} shorts`),
         ]);
         const fallbackItems: MediaNewsArticle[] = [];
         const nowISO = new Date().toISOString();
@@ -337,7 +358,7 @@ export default function News() {
         .map(normalizeDisplayArticle)
         .filter(isCleanHighSignalArticle)
         .filter(isArticlePlayable)
-        .slice(0, SEARCH_BATCH_SIZE);
+        .slice(0, SEARCH_FETCH_TARGET);
       setSearchPageResults(cleanMatches);
     } catch (err: any) {
       if (err?.name !== 'AbortError' && reqId === searchRequestIdRef.current) {
@@ -1183,7 +1204,7 @@ export default function News() {
           />
 
         {searchOpen && (
-          <div className="fixed inset-0 z-[150] bg-background/95 backdrop-blur-2xl flex flex-col overflow-y-auto" role="dialog" aria-modal="true" aria-label="Channi news search">
+          <div ref={searchScrollContainerRef} className="fixed inset-0 z-[150] bg-background/95 backdrop-blur-2xl flex flex-col overflow-y-auto" role="dialog" aria-modal="true" aria-label="Channi news search">
             {/* Professional Search Header Bar — aligned cleanly with mobile sidebar trigger & desktop sidebar */}
             <header className="sticky top-0 z-10 border-b border-white/[0.08] bg-background/95 backdrop-blur-xl px-3 pl-14 md:pl-6 py-2.5">
               <div className="mx-auto flex w-full max-w-6xl items-center gap-2">
@@ -1327,17 +1348,25 @@ export default function News() {
                       ))}
                     </div>
                   ) : searchPageResults.length > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 min-w-0">
-                      {searchPageResults.map((article) => (
-                        <NewsMediaCard
-                          key={article.id}
-                          article={article}
-                          onVerify={() => handleVerifyArticle(article)}
-                          isVerifying={verifyingId === article.id}
-                          onOpen={() => handleOpenSearchCard(article)}
-                        />
-                      ))}
-                    </div>
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 min-w-0">
+                        {searchPageResults.slice(0, searchVisibleCount).map((article) => (
+                          <NewsMediaCard
+                            key={article.id}
+                            article={article}
+                            onVerify={() => handleVerifyArticle(article)}
+                            isVerifying={verifyingId === article.id}
+                            onOpen={() => handleOpenSearchCard(article)}
+                          />
+                        ))}
+                      </div>
+                      {searchVisibleCount < searchPageResults.length && (
+                        <div ref={searchSentinelRef} className="flex items-center justify-center py-6 text-xs text-muted-foreground gap-2">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                          <span>Loading more verified results...</span>
+                        </div>
+                      )}
+                    </>
                   ) : (
                     !liveSearching && (
                       <div className="glass-card rounded-2xl p-8 text-center text-sm text-muted-foreground">
