@@ -1002,10 +1002,12 @@ async function fetchGeminiStreamWithFailover({
   model,
   apiKey,
   requestPayload,
+  signal,
 }: {
   model: string;
   apiKey: string;
   requestPayload: any;
+  signal?: AbortSignal;
 }): Promise<Response> {
   const proxyBody = JSON.stringify({
     model,
@@ -1021,6 +1023,7 @@ async function fetchGeminiStreamWithFailover({
         'x-goog-api-key': apiKey,
       },
       body: proxyBody,
+      signal,
     });
 
     // If 404 (local Vite dev without vercel edge) or 502/504, failover to Supabase Edge
@@ -1030,6 +1033,7 @@ async function fetchGeminiStreamWithFailover({
       return vercelResp;
     }
   } catch (vErr: any) {
+    if (vErr?.name === 'AbortError' || signal?.aborted) throw vErr;
     console.warn('[Genesis Dual-Proxy] /api/gemini-stream unreachable. Failing over to Supabase Edge proxy...', vErr.message);
   }
 
@@ -1052,6 +1056,7 @@ async function fetchGeminiStreamWithFailover({
       method: 'POST',
       headers: sbHeaders,
       body: proxyBody,
+      signal,
     });
 
     if (sbResp.status === 404) {
@@ -1060,6 +1065,7 @@ async function fetchGeminiStreamWithFailover({
       return sbResp;
     }
   } catch (sbErr: any) {
+    if (sbErr?.name === 'AbortError' || signal?.aborted) throw sbErr;
     console.warn('[Genesis Dual-Proxy] Supabase gemini-stream unreachable. Failing over to direct Google Gemini API...', sbErr.message);
   }
 
@@ -1072,6 +1078,7 @@ async function fetchGeminiStreamWithFailover({
       'x-goog-api-key': apiKey,
     },
     body: JSON.stringify(requestPayload),
+    signal,
   });
 }
 
@@ -1152,6 +1159,7 @@ export async function streamGeminiRoleDirect({
           model,
           apiKey,
           requestPayload,
+          signal,
         });
 
         // 404 Model Not Found -> Cascade to next model on same key
@@ -1607,12 +1615,14 @@ export async function streamConversationalDirect({
   availableKeys,
   onChunk,
   systemInstruction,
+  signal,
 }: {
   userPrompt: string;
   conversationHistory?: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
   availableKeys: string[];
   onChunk: (delta: string) => void;
   systemInstruction?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   if (!availableKeys || availableKeys.length === 0) {
     throw new Error('No Gemini API keys available for conversational chat.');
@@ -1662,6 +1672,7 @@ export async function streamConversationalDirect({
           model,
           apiKey,
           requestPayload,
+          signal,
         });
 
         if (response.status === 404) {
@@ -1718,7 +1729,10 @@ export async function streamConversationalDirect({
         if (accumulated.trim().length > 0) {
           return accumulated;
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || signal?.aborted) {
+          throw err;
+        }
         lastError = err;
       }
     }
@@ -3442,6 +3456,7 @@ Every file must be complete, 100% production-ready, matching existing architectu
           model,
           apiKey,
           requestPayload,
+          signal,
         });
 
         if (response.status === 404 || response.status === 429 || response.status === 400 || response.status === 403) {

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key } from 'lucide-react';
+import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -2602,29 +2602,29 @@ function GenesisSwarmConsole({
       <div className="space-y-0.5">
         <div
           onClick={() => setExpanded(!expanded)}
-          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/90 transition-colors"
+          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/90 transition-colors min-w-0"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0 overflow-x-hidden">
             {isAllWorkersDone ? (
-              <span className="text-emerald-400 font-bold text-xs">✓</span>
+              <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
             ) : isActive ? (
-              <span className="text-sky-400 animate-spin text-xs">◌</span>
+              <span className="text-sky-400 animate-spin text-xs shrink-0">◌</span>
             ) : (
-              <span className="text-muted-foreground/40 text-xs">○</span>
+              <span className="text-muted-foreground/40 text-xs shrink-0">○</span>
             )}
-            <span className="font-medium">Parallel 10-Subagent Swarm Synthesis</span>
-            <span className="text-[10px] text-muted-foreground">({doneCount}/${activeWorkers.length})</span>
+            <span className="font-medium truncate">Parallel 10-Subagent Swarm Synthesis</span>
+            <span className="text-[10px] text-muted-foreground shrink-0">({doneCount}/${activeWorkers.length})</span>
           </div>
-          <span className="text-[10px] text-muted-foreground/60 transition-transform duration-150">
+          <span className="text-[10px] text-muted-foreground/60 transition-transform duration-150 shrink-0 ml-1">
             {expanded ? '▼' : '▶'}
           </span>
         </div>
 
         {expanded && (
-          <div className="pl-4 space-y-0.5 border-l border-border/20 ml-1.5 py-0.5">
+          <div className="pl-4 space-y-0.5 border-l border-border/20 ml-1.5 py-0.5 overflow-x-hidden">
             {activeWorkers.map((w) => (
-              <div key={w.role} className="flex items-center justify-between py-0.5 text-[11px]">
-                <div className="flex items-center gap-2 min-w-0">
+              <div key={w.role} className="flex items-center justify-between py-0.5 text-[11px] min-w-0 gap-2">
+                <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
                   <span className="w-3 text-center shrink-0">
                     {w.status === 'done' ? (
                       <span className="text-emerald-400">✓</span>
@@ -2636,9 +2636,9 @@ function GenesisSwarmConsole({
                       <span className="text-muted-foreground/30">○</span>
                     )}
                   </span>
-                  <span className="text-foreground/80 font-medium truncate">{w.name}</span>
-                  <span className="text-muted-foreground/40">·</span>
-                  <span className="text-muted-foreground/80 truncate">
+                  <span className="text-foreground/80 font-medium truncate shrink-0">{w.name}</span>
+                  <span className="text-muted-foreground/40 shrink-0">·</span>
+                  <span className="text-muted-foreground/80 truncate min-w-0 flex-1">
                     {w.currentAction || w.targetFile}
                   </span>
                 </div>
@@ -2757,13 +2757,9 @@ export default function AveriaAI() {
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const [selectedFileCode, setSelectedFileCode] = useState<string | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
-  const [mobilePlaceholderIdx, setMobilePlaceholderIdx] = useState(0);
-  useEffect(() => {
-    if (!isMobile) return;
-    const id = window.setInterval(() => setMobilePlaceholderIdx((i) => (i + 1) % 3), 7000);
-    return () => window.clearInterval(id);
-  }, [isMobile]);
-  const mobilePlaceholders = ['Ask Averia', 'Attach media', 'Drop files'];
+  const [copiedPromptIdx, setCopiedPromptIdx] = useState<number | null>(null);
+  const activeAbortCtrlRef = useRef<AbortController | null>(null);
+  const activeGeneratingConvIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -3302,13 +3298,48 @@ export default function AveriaAI() {
   };
 
 
+  const stopActiveGeneration = useCallback((reasonMsg = 'You stopped this response.') => {
+    const generatingConvId = activeGeneratingConvIdRef.current;
+    if (activeAbortCtrlRef.current) {
+      try {
+        activeAbortCtrlRef.current.abort();
+      } catch {}
+      activeAbortCtrlRef.current = null;
+    }
+    activeGeneratingConvIdRef.current = null;
+    setIsLoading(false);
+    setIsGeneratingApp(false);
+    setIsStreaming(false);
+    setGenesisStage(null);
+
+    if (generatingConvId) {
+      setMessages(prev => {
+        const last = prev[prev.length - 1];
+        if (last && last.role === 'assistant') {
+          const currentContent = typeof last.content === 'string' ? last.content.trim() : '';
+          const stoppedContent = currentContent
+            ? `${currentContent}\n\n*${reasonMsg}*`
+            : reasonMsg;
+          return prev.map((m, i) => i === prev.length - 1 ? { ...m, content: stoppedContent } : m);
+        }
+        return [...prev, { role: 'assistant', content: reasonMsg, intent: 'chat' }];
+      });
+    }
+  }, []);
+
   const handleNewChat = () => {
     if (mirrorPeer) { toast.info('Read-only mirror — cannot create new threads'); return; }
     if (scope.isJoint) { toast.info('Joint Brain is locked to one shared thread'); return; }
+    if (isLoadingRef.current) {
+      stopActiveGeneration('You stopped this response.');
+    }
     setActiveConvId(null);
     setMessages([]);
     setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null);
     setInput('');
+    if (inputRef.current) {
+      inputRef.current.style.height = 'auto';
+    }
     setPreviewError(null);
     setMobileView('chat');
     // Clear local folder on new chat so old folder never persists across sessions
@@ -3322,6 +3353,9 @@ export default function AveriaAI() {
   };
 
   const selectConversation = async (convId: string) => {
+    if (activeConvId !== convId && isLoadingRef.current) {
+      stopActiveGeneration('You stopped this response.');
+    }
     setActiveConvId(convId);
     setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null);
     setSelectedFileCode(null); setSelectedFileName(null);
@@ -3805,6 +3839,10 @@ export default function AveriaAI() {
       if (!convId) return;
     }
 
+    const abortController = new AbortController();
+    activeAbortCtrlRef.current = abortController;
+    activeGeneratingConvIdRef.current = convId;
+
     const currentAttachments = customPrompt ? [] : attachments;
     let intent = classifyUserIntent(textContent, currentAttachments);
 
@@ -3822,6 +3860,9 @@ export default function AveriaAI() {
     setMessages(newMessages);
     if (!customPrompt) {
       setInput('');
+      if (inputRef.current) {
+        inputRef.current.style.height = 'auto';
+      }
       setAttachments([]);
     }
     setIsLoading(true);
@@ -3915,6 +3956,7 @@ export default function AveriaAI() {
             conversationHistory,
             availableKeys,
             systemInstruction: roleInstructions[selectedModel] || roleInstructions.ignite,
+            signal: abortController.signal,
             onChunk: (delta) => {
               assistantText += delta;
               setMessages(prev => {
@@ -4843,10 +4885,16 @@ export default function AveriaAI() {
       }
 
     } catch (err: any) {
+      if (err?.name === 'AbortError' || activeAbortCtrlRef.current?.signal.aborted) {
+        // Handled cleanly by stopActiveGeneration
+        return;
+      }
       toast.error(err.message || 'Failed to get response');
       setPreviewError(err.message || 'Generation failed');
       setMessages(prev => prev.filter(m => m.role !== 'assistant' || m.content));
     } finally {
+      activeAbortCtrlRef.current = null;
+      activeGeneratingConvIdRef.current = null;
       setIsLoading(false);
       setIsGeneratingApp(false);
       setGenesisStage(null);
@@ -5013,9 +5061,9 @@ export default function AveriaAI() {
                       key={i}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      className={`group/msg relative flex gap-3 min-w-0 max-w-full ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      <div className={`max-w-[70%] sm:max-w-[80%] break-words overflow-hidden rounded-2xl px-4 py-3 bg-transparent text-foreground ${
+                      <div className={`relative min-w-0 max-w-[85%] sm:max-w-[80%] break-words overflow-x-hidden rounded-2xl px-4 py-3 bg-transparent text-foreground ${
                         msg.role === 'user' ? 'rounded-br-sm' : 'rounded-bl-sm'
                       }`}>
                         {msg.role === 'assistant' ? (() => {
@@ -5024,7 +5072,7 @@ export default function AveriaAI() {
                           const hasCodeBlocks = msg.content.includes('```');
                           const cleanedProse = hasCodeBlocks ? cleanProseFromCode(msg.content) : msg.content;
                           return (
-                            <div className="prose dark:prose-invert max-w-none text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
+                            <div className="prose dark:prose-invert max-w-none min-w-0 break-words overflow-x-hidden text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
                               {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && (
                                 <SwarmAgentLiveBanner
                                   model={
@@ -5142,7 +5190,45 @@ export default function AveriaAI() {
                                 ))}
                               </div>
                             )}
-                            <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
+                            <p className="text-sm whitespace-pre-wrap min-w-0 break-words">{msg.content}</p>
+                            {/* Hover Action Buttons for Sent User Prompts (Compact, Icon-only) */}
+                            <div className="flex items-center justify-end gap-1 mt-1 opacity-0 group-hover/msg:opacity-100 transition-opacity">
+                              <button
+                                type="button"
+                                data-compact-pill
+                                onClick={() => {
+                                  navigator.clipboard.writeText(msg.content || '');
+                                  setCopiedPromptIdx(i);
+                                  setTimeout(() => setCopiedPromptIdx(null), 1800);
+                                }}
+                                className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                                title="Copy prompt"
+                                aria-label="Copy prompt"
+                              >
+                                {copiedPromptIdx === i ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                data-compact-pill
+                                onClick={() => {
+                                  setInput(msg.content || '');
+                                  if (inputRef.current) {
+                                    inputRef.current.focus();
+                                    inputRef.current.style.height = 'auto';
+                                    inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 208)}px`;
+                                  }
+                                }}
+                                className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                                title="Edit prompt"
+                                aria-label="Edit prompt"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </>
                         )}
                       </div>
@@ -5323,13 +5409,7 @@ export default function AveriaAI() {
                         }}
                         onKeyDown={handleKeyDown}
                         onPaste={handlePaste}
-                        placeholder={
-                          mirrorPeer
-                            ? 'Ask Averia Lock — read-only'
-                            : isMobile
-                              ? mobilePlaceholders[mobilePlaceholderIdx]
-                              : 'Ask Averia or attach media for forensic analysis...'
-                        }
+                        placeholder={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Ask Averia'}
                         rows={1}
                         disabled={mirrorPeer}
                         className="w-full bg-transparent border-0 outline-none resize-none py-1 px-0.5 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
@@ -5506,22 +5586,35 @@ export default function AveriaAI() {
                             <Mic className="h-[17px] w-[17px]" />
                           </button>
 
-                          <button
-                            type="button"
-                            data-compact-pill
-                            data-active={!mirrorPeer && (input.trim() || attachments.length > 0) && !isLoading ? 'true' : undefined}
-                            onClick={() => sendMessage()}
-                            disabled={mirrorPeer || (!input.trim() && attachments.length === 0) || isLoading}
-                            className={`rounded-full h-9 w-9 shrink-0 flex items-center justify-center transition active:scale-95 ${
-                              !mirrorPeer && (input.trim() || attachments.length > 0) && !isLoading
-                                ? '!bg-white !text-black shadow-sm hover:opacity-95'
-                                : 'bg-white/[0.06] text-muted-foreground opacity-60'
-                            }`}
-                            title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
-                            aria-label="Send"
-                          >
-                            <ArrowUp className="h-[17px] w-[17px] stroke-[2.25]" />
-                          </button>
+                          {isLoading ? (
+                            <button
+                              type="button"
+                              data-compact-pill
+                              onClick={() => stopActiveGeneration('You stopped this response.')}
+                              className="rounded-full h-9 w-9 shrink-0 flex items-center justify-center bg-white text-black hover:bg-white/90 active:scale-95 transition shadow-sm"
+                              title="Stop response"
+                              aria-label="Stop response"
+                            >
+                              <Square className="h-3.5 w-3.5 fill-black" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              data-compact-pill
+                              data-active={!mirrorPeer && (input.trim() || attachments.length > 0) ? 'true' : undefined}
+                              onClick={() => sendMessage()}
+                              disabled={mirrorPeer || (!input.trim() && attachments.length === 0)}
+                              className={`rounded-full h-9 w-9 shrink-0 flex items-center justify-center transition active:scale-95 ${
+                                !mirrorPeer && (input.trim() || attachments.length > 0)
+                                  ? '!bg-white !text-black shadow-sm hover:opacity-95'
+                                  : 'bg-white/[0.06] text-muted-foreground opacity-60'
+                              }`}
+                              title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
+                              aria-label="Send"
+                            >
+                              <ArrowUp className="h-[17px] w-[17px] stroke-[2.25]" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
