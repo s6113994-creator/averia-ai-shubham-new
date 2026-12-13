@@ -4954,6 +4954,12 @@ export default function AveriaAI() {
                 />
               </div>
 
+              {/* Mobile top gradient fade shadow under the collapsible sidebar toggle button */}
+              <div
+                aria-hidden="true"
+                className="md:hidden pointer-events-none absolute inset-x-0 top-0 z-20 h-20 bg-gradient-to-b from-background via-background/85 to-transparent"
+              />
+
               {/* Inner page header removed — global chrome ([☰] + [DP]) owns the top bar. */}
               {mirrorPeer && (
                 <div className="relative z-10 h-12 flex items-center justify-end px-3 shrink-0">
@@ -4994,11 +5000,6 @@ export default function AveriaAI() {
                       animate={{ opacity: 1, y: 0 }}
                       className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      {msg.role === 'assistant' && (
-                        <div className="w-7 h-7 md:w-8 md:h-8 shrink-0 mt-1 flex items-center justify-center">
-                          <AveriaLogo size="sm" />
-                        </div>
-                      )}
                       <div className={`max-w-[70%] sm:max-w-[80%] break-words overflow-hidden rounded-2xl px-4 py-3 bg-transparent text-foreground ${
                         msg.role === 'user' ? 'rounded-br-sm' : 'rounded-bl-sm'
                       }`}>
@@ -5135,9 +5136,33 @@ export default function AveriaAI() {
 
                   {isLoading && (
                     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-3">
-                      <div className="w-7 h-7 md:w-8 md:h-8 shrink-0 flex items-center justify-center">
-                        <AveriaLogo size="sm" animate />
-                      </div>
+                      <motion.div
+                        className="w-7 h-7 md:w-8 md:h-8 shrink-0 flex items-center justify-center will-change-transform"
+                        animate={{
+                          rotate: [0, 360],
+                          scaleX: [1, 1.16, 0.86, 1.1, 1],
+                          scaleY: [1, 0.88, 1.15, 0.92, 1],
+                          skewX: [0, 6, -5, 4, 0],
+                          skewY: [0, -4, 5, -3, 0],
+                          filter: [
+                            'hue-rotate(0deg) saturate(1.05) brightness(1)',
+                            'hue-rotate(38deg) saturate(1.3) brightness(1.12)',
+                            'hue-rotate(-28deg) saturate(1.25) brightness(1.06)',
+                            'hue-rotate(18deg) saturate(1.15) brightness(1.08)',
+                            'hue-rotate(0deg) saturate(1.05) brightness(1)',
+                          ],
+                        }}
+                        transition={{
+                          rotate: { duration: 2.2, repeat: Infinity, ease: 'linear' },
+                          scaleX: { duration: 2.6, repeat: Infinity, ease: 'easeInOut' },
+                          scaleY: { duration: 2.6, repeat: Infinity, ease: 'easeInOut' },
+                          skewX: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                          skewY: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                          filter: { duration: 3.2, repeat: Infinity, ease: 'easeInOut' },
+                        }}
+                      >
+                        <AveriaLogo size="sm" />
+                      </motion.div>
                       <div className="bg-transparent rounded-2xl rounded-bl-sm px-4 py-3 flex-1 max-w-[85%]">
                         {selectedModel !== 'ignite' && activeIntent !== 'chat' && (
                           <SwarmAgentLiveBanner
