@@ -4928,10 +4928,35 @@ export default function AveriaAI() {
 
           {/* Chat Area */}
           {showChat && (
-            <div className={`flex-1 flex flex-col min-w-0 ${!isMobile && hasCanvas ? 'max-w-[50%]' : ''}`}>
+            <div className={`relative flex-1 flex flex-col min-w-0 overflow-hidden ${!isMobile && hasCanvas ? 'max-w-[50%]' : ''}`}>
+              {/* Subtle violet-purple radial ambient glow derived from Averia AI logo */}
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 z-0 transition-opacity duration-500 ${
+                  messages.length === 0 ? 'opacity-100' : 'opacity-60'
+                }`}
+              >
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background:
+                      messages.length === 0
+                        ? 'radial-gradient(62% 48% at 50% 45%, rgba(139, 61, 255, 0.16) 0%, rgba(147, 51, 234, 0.06) 46%, transparent 76%)'
+                        : 'radial-gradient(58% 36% at 50% 0%, rgba(139, 61, 255, 0.11) 0%, rgba(147, 51, 234, 0.03) 50%, transparent 78%)',
+                  }}
+                />
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background:
+                      'radial-gradient(46% 32% at 50% 92%, rgba(139, 61, 255, 0.08) 0%, transparent 72%)',
+                  }}
+                />
+              </div>
+
               {/* Inner page header removed — global chrome ([☰] + [DP]) owns the top bar. */}
               {mirrorPeer && (
-                <div className="h-12 flex items-center justify-end px-3 shrink-0">
+                <div className="relative z-10 h-12 flex items-center justify-end px-3 shrink-0">
                   <button
                     onClick={() => setSidebarOpen(true)}
                     className="w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-700 flex items-center justify-center transition"
@@ -4943,41 +4968,24 @@ export default function AveriaAI() {
                 </div>
               )}
 
-
-              {/* Messages */}
-              <ScrollArea className="flex-1">
-                <div className="container mx-auto px-3 sm:px-4 pt-12 pb-6 md:py-6 space-y-6">
-                  <div className="max-w-3xl mx-auto space-y-6">
-                  {messages.length === 0 && (
-                    <div className="flex flex-col items-center justify-center h-[50vh] text-center px-4">
-                      <motion.div initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="mb-6">
-                        <div className="w-20 h-20 flex items-center justify-center mb-4 mx-auto">
-                          <AveriaLogo size="xl" />
-                        </div>
-                        <h2 className="font-heading text-2xl md:text-3xl font-bold mb-2 gradient-text">Command the Network, {userFirstName}</h2>
-                        <p className="text-muted-foreground text-sm max-w-md">
-                          Aapka intelligent agent — websites banao, images generate karo, news verify karo. Ask me anything!
-                        </p>
-
-                      </motion.div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg w-full">
-                        {[
-                          "Build me a professional portfolio website",
-                          "Generate an image of a futuristic AI lab",
-                          "Verify: Is AI replacing jobs in India?",
-                          "Create a landing page for my startup",
-                        ].map((prompt) => (
-                          <button
-                            key={prompt}
-                            onClick={() => setInput(prompt)}
-                            className="p-3 text-left text-xs rounded-xl border border-border hover:bg-secondary/50 transition-colors text-muted-foreground hover:text-foreground"
-                          >
-                            {prompt}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+              {/* Empty-chat hero header OR Messages scroll area */}
+              {messages.length === 0 ? (
+                <div className="relative z-10 flex-1 min-h-[3.5rem] flex flex-col justify-end items-center text-center px-4 pb-5">
+                  <motion.div
+                    initial={{ scale: 0.96, opacity: 0, y: 8 }}
+                    animate={{ scale: 1, opacity: 1, y: 0 }}
+                    transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+                    className="max-w-2xl mx-auto"
+                  >
+                    <h2 className="font-heading text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight bg-gradient-to-b from-white via-white to-purple-200/90 bg-clip-text text-transparent">
+                      Command the Network, {userFirstName}
+                    </h2>
+                  </motion.div>
+                </div>
+              ) : (
+                <ScrollArea className="relative z-10 flex-1 min-h-0">
+                  <div className="container mx-auto px-3 sm:px-4 pt-12 pb-6 md:py-6 space-y-6">
+                    <div className="max-w-3xl mx-auto space-y-6">
 
                   {messages.map((msg, i) => (
                     <motion.div
@@ -5174,13 +5182,22 @@ export default function AveriaAI() {
                       </div>
                     </motion.div>
                   )}
-                  <div ref={messagesEndRef} />
+                    <div ref={messagesEndRef} />
+                    </div>
                   </div>
-                </div>
-              </ScrollArea>
+                </ScrollArea>
+              )}
 
-              {/* Input — Gemini-style unified composer matching News bottom-center dock */}
-              <div className="shrink-0 backdrop-blur-sm shadow-none pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+1rem))] sm:pb-6 pt-2">
+              {/* Input — Centered on empty chat, smoothly glides to bottom dock once chat starts */}
+              <motion.div
+                layout="position"
+                transition={{ type: 'spring', stiffness: 310, damping: 32, mass: 0.85 }}
+                className={`relative z-20 shrink-0 shadow-none ${
+                  messages.length === 0
+                    ? 'py-1.5'
+                    : 'pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+1rem))] sm:pb-6 pt-2'
+                }`}
+              >
                 <div className="container mx-auto px-5 sm:px-4">
                 <div className="w-full max-w-2xl mx-auto">
                   {/* Folder pill — Antigravity style, above input box */}
@@ -5243,7 +5260,7 @@ export default function AveriaAI() {
                       ))}
                     </div>
                   )}
-                  <div className="rounded-[28px] border border-white/[0.12] bg-[#13131b]/95 backdrop-blur-2xl shadow-2xl transition-all">
+                  <div className="rounded-[28px] border border-[#9333ea]/30 focus-within:border-[#9333ea]/55 bg-[#12101c]/95 backdrop-blur-2xl shadow-[0_12px_42px_-14px_rgba(139,61,255,0.28)] ring-1 ring-[#8b5cf6]/10 transition-all">
                     <div className="flex items-end gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2.5 sm:py-3 min-h-[60px] sm:min-h-[68px]">
                       {/* Plus / attach menu (Camera, Browse Media, Folder, API Keys) */}
                       <div className="relative shrink-0">
@@ -5534,7 +5551,34 @@ export default function AveriaAI() {
 
                 </div>
                 </div>
-              </div>
+              </motion.div>
+
+              {/* Empty-chat bottom spacer + quick-start suggestions to keep hero & chatbox vertically centered */}
+              {messages.length === 0 && (
+                <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-5 sm:px-4 pt-4 pb-6">
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.35, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-2xl w-full mx-auto"
+                  >
+                    {[
+                      "Build me a professional portfolio website",
+                      "Generate an image of a futuristic AI lab",
+                      "Verify: Is AI replacing jobs in India?",
+                      "Create a landing page for my startup",
+                    ].map((prompt) => (
+                      <button
+                        key={prompt}
+                        onClick={() => setInput(prompt)}
+                        className="p-3 text-left text-xs rounded-xl border border-[#9333ea]/20 bg-[#141122]/65 hover:border-[#9333ea]/45 hover:bg-[#8b5cf6]/[0.1] transition-colors text-muted-foreground hover:text-foreground"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </motion.div>
+                </div>
+              )}
             </div>
           )}
 
