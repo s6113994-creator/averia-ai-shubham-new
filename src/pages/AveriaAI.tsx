@@ -39,18 +39,20 @@ import {
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
 
-// 4 distinct structural vector silhouettes for the Thinking indicator (20 matched M/L vertices, violet #8B3DFF, rotate: 0)
+// 5 distinct structural vector silhouettes for the Thinking indicator (20 matched M/L vertices, violet #8B3DFF, rotate: 0)
 const THINKING_LOGO_SHAPES = [
-  // 1. Compact apex
-  'M 12 3.5 L 14.5 7.5 L 16.5 11 L 18 14 L 19.5 17 L 21 19.5 L 16.5 20 L 14.5 17.5 L 12 16.5 L 9.5 17.5 L 7.5 20 L 3 19.5 L 4.5 17 L 6 14 L 7.5 11 L 9.5 7.5 Z M 12 9.5 L 14.5 14 L 12 13.4 L 9.5 14 Z',
-  // 2. Tall narrow spire
-  'M 12 1 L 13 4.5 L 13.8 9 L 14.4 13.5 L 15 18 L 15.8 22.5 L 13.8 23 L 13 21.5 L 12 20 L 11 21.5 L 10.2 23 L 8.2 22.5 L 9 18 L 9.6 13.5 L 10.2 9 L 11 4.5 Z M 12 6.5 L 12.8 14 L 12 16.5 L 11.2 14 Z',
-  // 3. Wide low bridge span
+  // 1. Compact Apex (low-profile stance & curved inner arch)
+  'M 12 4.5 L 14.4 8 L 16.4 11.2 L 18 14.2 L 19.6 16.8 L 21 19.2 L 16.8 19.6 L 14.5 17.2 L 12 16 L 9.5 17.2 L 7.2 19.6 L 3 19.2 L 4.4 16.8 L 6 14.2 L 7.6 11.2 L 9.6 8 Z M 12 10 L 14.5 14.2 L 12 13.2 L 9.5 14.2 Z',
+  // 2. Tall Needle Spire (elongated vertical spire & narrow base)
+  'M 12 1 L 13 4.5 L 13.7 9 L 14.3 13.5 L 14.9 18 L 15.6 22.5 L 13.8 23 L 13 21.5 L 12 20 L 11 21.5 L 10.2 23 L 8.4 22.5 L 9.1 18 L 9.7 13.5 L 10.3 9 L 11 4.5 Z M 12 6.5 L 12.8 14 L 12 16.5 L 11.2 14 Z',
+  // 3. Broad Bridge Span (wide horizontal bridge/arch span)
   'M 12 8 L 16 8.5 L 20 9.5 L 23 10.5 L 23 13.5 L 20.5 16.5 L 17.5 16.5 L 15 13.8 L 12 13 L 9 13.8 L 6.5 16.5 L 3.5 16.5 L 1 13.5 L 1 10.5 L 4 9.5 L 8 8.5 Z M 12 9.6 L 16.5 10.8 L 12 11.6 L 7.5 10.8 Z',
-  // 4. Twin-column stepped tower
+  // 4. Twin-Column Stepped Tower (open twin-column stepped arch)
   'M 12 14.5 L 14.5 14.5 L 14.5 3 L 18 3 L 18 8.5 L 21.5 8.5 L 21.5 21 L 15 21 L 12 18.5 L 9 21 L 2.5 21 L 2.5 8.5 L 6 8.5 L 6 3 L 9.5 3 L 9.5 14.5 Z M 12 15.8 L 13.4 17 L 12 18.1 L 10.6 17 Z',
-  // Seamless return to compact apex
-  'M 12 3.5 L 14.5 7.5 L 16.5 11 L 18 14 L 19.5 17 L 21 19.5 L 16.5 20 L 14.5 17.5 L 12 16.5 L 9.5 17.5 L 7.5 20 L 3 19.5 L 4.5 17 L 6 14 L 7.5 11 L 9.5 7.5 Z M 12 9.5 L 14.5 14 L 12 13.4 L 9.5 14 Z',
+  // 5. Original Averia AI Logo (curved swooping legs, pointed apex & inner triangular opening)
+  'M 12.2 2.2 L 13.4 6.2 L 15.2 10 L 17.4 13.6 L 19.8 16.4 L 19.6 17.8 L 16.6 17.9 L 13.8 16.6 L 11.4 16.2 L 8.8 17.1 L 6.4 19.2 L 4.2 21.2 L 4.6 18.6 L 6.4 14.6 L 8.8 10.2 L 10.8 5.8 Z M 12.1 9.4 L 14.3 13.7 L 12 13.3 L 9.8 14 Z',
+  // Seamless loop back to State 1 (Compact Apex)
+  'M 12 4.5 L 14.4 8 L 16.4 11.2 L 18 14.2 L 19.6 16.8 L 21 19.2 L 16.8 19.6 L 14.5 17.2 L 12 16 L 9.5 17.2 L 7.2 19.6 L 3 19.2 L 4.4 16.8 L 6 14.2 L 7.6 11.2 L 9.6 8 Z M 12 10 L 14.5 14.2 L 12 13.2 L 9.5 14.2 Z',
 ];
 
 interface Attachment {
@@ -5166,10 +5168,10 @@ export default function AveriaAI() {
                               initial={{ d: THINKING_LOGO_SHAPES[0] }}
                               animate={{ d: THINKING_LOGO_SHAPES, rotate: 0 }}
                               transition={{
-                                duration: 3.6,
+                                duration: 4.5,
                                 repeat: Infinity,
                                 ease: 'easeInOut',
-                                times: [0, 0.25, 0.5, 0.75, 1],
+                                times: [0, 0.2, 0.4, 0.6, 0.8, 1],
                               }}
                             />
                           </svg>
@@ -5292,101 +5294,8 @@ export default function AveriaAI() {
                       ))}
                     </div>
                   )}
-                  <div className="rounded-[28px] border border-[#9333ea]/30 focus-within:border-[#9333ea]/55 bg-[#12101c]/95 backdrop-blur-2xl shadow-[0_12px_42px_-14px_rgba(139,61,255,0.28)] ring-1 ring-[#8b5cf6]/10 transition-all">
-                    <div className="flex items-end gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2.5 sm:py-3 min-h-[60px] sm:min-h-[68px]">
-                      {/* Plus / attach menu (Camera, Browse Media, Folder, API Keys) */}
-                      <div className="relative shrink-0">
-                        <button
-                          type="button"
-                          data-compact-pill
-                          onClick={() => setShowPlusMenu(v => !v)}
-                          className="h-10 w-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
-                          aria-label="Attach media & tools"
-                        >
-                          <Plus className={`h-[18px] w-[18px] transition-transform ${showPlusMenu ? 'rotate-45' : ''}`} />
-                        </button>
-                        <AnimatePresence>
-                          {showPlusMenu && (
-                            <>
-                              <div className="fixed inset-0 z-40" onClick={() => setShowPlusMenu(false)} />
-                              <motion.div
-                                initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                                transition={{ duration: 0.15 }}
-                                className="absolute bottom-12 left-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] shadow-2xl backdrop-blur-xl p-1.5"
-                              >
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => { cameraInputRef.current?.click(); setShowPlusMenu(false); }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Camera className="h-4 w-4 text-primary" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Camera</div>
-                                    <div className="text-[10.5px] text-muted-foreground">Capture photo / video</div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => { fileInputRef.current?.click(); setShowPlusMenu(false); }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Paperclip className="h-4 w-4 text-amber-400" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Browse Media</div>
-                                    <div className="text-[10.5px] text-muted-foreground">Video, Image, Audio, Text, URL</div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => { handleOpenFolder(); setShowPlusMenu(false); }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <FolderOpen className="h-4 w-4 text-sky-400" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Local Folder</div>
-                                    <div className="text-[10.5px] text-muted-foreground truncate">
-                                      {localFolderName ? `Connected: ${localFolderName}` : 'Write generated files to disk'}
-                                    </div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => {
-                                    setCustomKeysInput(getCustomGeminiKeys().join('\n'));
-                                    setShowApiKeysModal(true);
-                                    setShowPlusMenu(false);
-                                  }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Key className={`h-4 w-4 ${detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Gemini API Keys</div>
-                                    <div className="text-[10.5px] text-muted-foreground">{detectedKeysCount} active keys configured</div>
-                                  </div>
-                                </button>
-                                <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
-                                  Tip: Paste (Ctrl+V) images or drop files directly
-                                </div>
-                              </motion.div>
-                            </>
-                          )}
-                        </AnimatePresence>
-                      </div>
-
+                  <div className="rounded-[26px] border border-[#9333ea]/30 focus-within:border-[#9333ea]/55 bg-[#12101c]/95 backdrop-blur-2xl shadow-[0_12px_42px_-14px_rgba(139,61,255,0.28)] ring-1 ring-[#8b5cf6]/10 transition-all">
+                    <div className="flex flex-col gap-2 px-4 sm:px-5 pt-3.5 pb-2.5">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -5407,7 +5316,11 @@ export default function AveriaAI() {
                       <textarea
                         ref={inputRef}
                         value={input}
-                        onChange={(e) => setInput(e.target.value)}
+                        onChange={(e) => {
+                          setInput(e.target.value);
+                          e.target.style.height = 'auto';
+                          e.target.style.height = `${Math.min(e.target.scrollHeight, 208)}px`;
+                        }}
                         onKeyDown={handleKeyDown}
                         onPaste={handlePaste}
                         placeholder={
@@ -5419,104 +5332,198 @@ export default function AveriaAI() {
                         }
                         rows={1}
                         disabled={mirrorPeer}
-                        className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2 px-1.5 text-[14.5px] sm:text-[15px] leading-relaxed min-h-[42px] sm:min-h-[44px] max-h-40 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="w-full bg-transparent border-0 outline-none resize-none py-1 px-0.5 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
                       />
 
-                      {/* Model Swarm Switcher — Right side next to Mic & Send */}
-                      <div className="relative shrink-0">
-                        <button
-                          type="button"
-                          data-compact-pill
-                          onClick={() => setShowModelMenu(v => !v)}
-                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-foreground transition"
-                          aria-label="Select Averia model"
-                        >
-                          <span className={`w-2 h-2 rounded-full ${
-                            selectedModel === 'ignite' ? 'bg-yellow-400' :
-                            selectedModel === 'synthesis' ? 'bg-purple-400' :
-                            selectedModel === 'intelligence' ? 'bg-cyan-400' :
-                            'bg-green-400'
-                          }`} />
-                          <span className="hidden sm:inline">{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
-                          <ChevronDown className="h-3 w-3 opacity-70" />
-                        </button>
-                        <AnimatePresence>
-                          {showModelMenu && (
-                            <>
-                              <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
-                              <motion.div
-                                initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                                transition={{ duration: 0.15 }}
-                                className="absolute bottom-12 right-0 z-50 w-72 rounded-2xl border border-white/[0.12] bg-[#16161f]/95 backdrop-blur-xl shadow-2xl p-1.5 overflow-hidden"
-                              >
-                                <div className="px-3 py-1.5 mb-1 border-b border-white/[0.06]">
-                                  <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Select Model</p>
-                                </div>
-                                {[
-                                  { id: 'ignite', label: 'Ignite', emoji: '⚡', desc: 'Fast daily chat & instant help', dotColor: 'bg-yellow-400' },
-                                  { id: 'synthesis', label: 'Synthesis', emoji: '🎨', desc: 'Creative image & media generation', dotColor: 'bg-purple-400' },
-                                  { id: 'intelligence', label: 'Intelligence', emoji: '🔬', desc: 'Deep pixel-to-pixel & fact forensics', dotColor: 'bg-cyan-400' },
-                                  { id: 'genesis', label: 'Genesis', emoji: '🏗️', desc: 'Full-stack multi-file app & game builder', dotColor: 'bg-green-400' },
-                                ].map(m => (
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        {/* Left: Plus / attach menu (Camera, Browse Media, Folder, API Keys) */}
+                        <div className="relative shrink-0">
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={() => setShowPlusMenu(v => !v)}
+                            className="h-9 w-9 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
+                            aria-label="Attach media & tools"
+                          >
+                            <Plus className={`h-[18px] w-[18px] transition-transform ${showPlusMenu ? 'rotate-45' : ''}`} />
+                          </button>
+                          <AnimatePresence>
+                            {showPlusMenu && (
+                              <>
+                                <div className="fixed inset-0 z-40" onClick={() => setShowPlusMenu(false)} />
+                                <motion.div
+                                  initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: 8, scale: 0.95 }}
+                                  transition={{ duration: 0.15 }}
+                                  className="absolute bottom-12 left-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] shadow-2xl backdrop-blur-xl p-1.5"
+                                >
                                   <button
-                                    key={m.id}
                                     type="button"
                                     data-compact-pill
-                                    onClick={() => { setSelectedModel(m.id as any); setShowModelMenu(false); }}
-                                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors ${selectedModel === m.id ? 'bg-white/[0.12] text-white' : 'hover:bg-white/[0.06]'}`}
+                                    onClick={() => { cameraInputRef.current?.click(); setShowPlusMenu(false); }}
+                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
                                   >
-                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center text-base shrink-0">
-                                      {m.emoji}
+                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                      <Camera className="h-4 w-4 text-primary" />
                                     </div>
                                     <div className="flex-1 min-w-0">
-                                      <div className="font-semibold text-xs text-foreground">{m.label}</div>
-                                      <div className="text-[11px] text-muted-foreground leading-snug mt-0.5 truncate">{m.desc}</div>
+                                      <div className="font-semibold text-xs">Camera</div>
+                                      <div className="text-[10.5px] text-muted-foreground">Capture photo / video</div>
                                     </div>
-                                    {selectedModel === m.id && (
-                                      <svg className="h-3.5 w-3.5 text-white shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                                      </svg>
-                                    )}
                                   </button>
-                                ))}
-                              </motion.div>
-                            </>
-                          )}
-                        </AnimatePresence>
+                                  <button
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={() => { fileInputRef.current?.click(); setShowPlusMenu(false); }}
+                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                  >
+                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                      <Paperclip className="h-4 w-4 text-amber-400" />
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="font-semibold text-xs">Browse Media</div>
+                                      <div className="text-[10.5px] text-muted-foreground">Video, Image, Audio, Text, URL</div>
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={() => { handleOpenFolder(); setShowPlusMenu(false); }}
+                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                  >
+                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                      <FolderOpen className="h-4 w-4 text-sky-400" />
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="font-semibold text-xs">Local Folder</div>
+                                      <div className="text-[10.5px] text-muted-foreground truncate">
+                                        {localFolderName ? `Connected: ${localFolderName}` : 'Write generated files to disk'}
+                                      </div>
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={() => {
+                                      setCustomKeysInput(getCustomGeminiKeys().join('\n'));
+                                      setShowApiKeysModal(true);
+                                      setShowPlusMenu(false);
+                                    }}
+                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                  >
+                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                      <Key className={`h-4 w-4 ${detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="font-semibold text-xs">Gemini API Keys</div>
+                                      <div className="text-[10.5px] text-muted-foreground">{detectedKeysCount} active keys configured</div>
+                                    </div>
+                                  </button>
+                                  <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
+                                    Tip: Paste (Ctrl+V) images or drop files directly
+                                  </div>
+                                </motion.div>
+                              </>
+                            )}
+                          </AnimatePresence>
+                        </div>
+
+                        {/* Right: Model Swarm Switcher, Mic & Send */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="relative shrink-0">
+                            <button
+                              type="button"
+                              data-compact-pill
+                              onClick={() => setShowModelMenu(v => !v)}
+                              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-foreground transition"
+                              aria-label="Select Averia model"
+                            >
+                              <span className={`w-2 h-2 rounded-full ${
+                                selectedModel === 'ignite' ? 'bg-yellow-400' :
+                                selectedModel === 'synthesis' ? 'bg-purple-400' :
+                                selectedModel === 'intelligence' ? 'bg-cyan-400' :
+                                'bg-green-400'
+                              }`} />
+                              <span className="hidden sm:inline">{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
+                              <ChevronDown className="h-3 w-3 opacity-70" />
+                            </button>
+                            <AnimatePresence>
+                              {showModelMenu && (
+                                <>
+                                  <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
+                                  <motion.div
+                                    initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                                    exit={{ opacity: 0, y: 8, scale: 0.95 }}
+                                    transition={{ duration: 0.15 }}
+                                    className="absolute bottom-12 right-0 z-50 w-72 rounded-2xl border border-white/[0.12] bg-[#16161f]/95 backdrop-blur-xl shadow-2xl p-1.5 overflow-hidden"
+                                  >
+                                    <div className="px-3 py-1.5 mb-1 border-b border-white/[0.06]">
+                                      <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Select Model</p>
+                                    </div>
+                                    {[
+                                      { id: 'ignite', label: 'Ignite', desc: 'Fast daily chat & instant help' },
+                                      { id: 'synthesis', label: 'Synthesis', desc: 'Creative image & media generation' },
+                                      { id: 'intelligence', label: 'Intelligence', desc: 'Deep pixel-to-pixel & fact forensics' },
+                                      { id: 'genesis', label: 'Genesis', desc: 'Full-stack multi-file app & game builder' },
+                                    ].map(m => (
+                                      <button
+                                        key={m.id}
+                                        type="button"
+                                        data-compact-pill
+                                        onClick={() => { setSelectedModel(m.id as any); setShowModelMenu(false); }}
+                                        className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${selectedModel === m.id ? 'bg-white/[0.12] text-white' : 'hover:bg-white/[0.06]'}`}
+                                      >
+                                        <div className="flex-1 min-w-0">
+                                          <div className="font-semibold text-xs text-foreground">{m.label}</div>
+                                          <div className="text-[11px] text-muted-foreground leading-snug mt-0.5 truncate">{m.desc}</div>
+                                        </div>
+                                        {selectedModel === m.id && (
+                                          <svg className="h-3.5 w-3.5 text-white shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                          </svg>
+                                        )}
+                                      </button>
+                                    ))}
+                                  </motion.div>
+                                </>
+                              )}
+                            </AnimatePresence>
+                          </div>
+
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={toggleVoiceInput}
+                            className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition active:scale-95 ${
+                              voiceActive ? 'animate-pulse bg-destructive text-destructive-foreground' : 'bg-white/[0.07] hover:bg-white/[0.14] text-foreground'
+                            }`}
+                            aria-label={voiceActive ? 'Stop voice input' : 'Start voice input'}
+                            aria-pressed={voiceActive}
+                            title={voiceActive ? 'Stop voice input' : 'Voice input'}
+                          >
+                            <Mic className="h-[17px] w-[17px]" />
+                          </button>
+
+                          <button
+                            type="button"
+                            data-compact-pill
+                            data-active={!mirrorPeer && (input.trim() || attachments.length > 0) && !isLoading ? 'true' : undefined}
+                            onClick={() => sendMessage()}
+                            disabled={mirrorPeer || (!input.trim() && attachments.length === 0) || isLoading}
+                            className={`rounded-full h-9 w-9 shrink-0 flex items-center justify-center transition active:scale-95 ${
+                              !mirrorPeer && (input.trim() || attachments.length > 0) && !isLoading
+                                ? '!bg-white !text-black shadow-sm hover:opacity-95'
+                                : 'bg-white/[0.06] text-muted-foreground opacity-60'
+                            }`}
+                            title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
+                            aria-label="Send"
+                          >
+                            <ArrowUp className="h-[17px] w-[17px] stroke-[2.25]" />
+                          </button>
+                        </div>
                       </div>
-
-                      <button
-                        type="button"
-                        data-compact-pill
-                        onClick={toggleVoiceInput}
-                        className={`h-10 w-10 shrink-0 rounded-full flex items-center justify-center transition active:scale-95 ${
-                          voiceActive ? 'animate-pulse bg-destructive text-destructive-foreground' : 'bg-white/[0.07] hover:bg-white/[0.14] text-foreground'
-                        }`}
-                        aria-label={voiceActive ? 'Stop voice input' : 'Start voice input'}
-                        aria-pressed={voiceActive}
-                        title={voiceActive ? 'Stop voice input' : 'Voice input'}
-                      >
-                        <Mic className="h-[18px] w-[18px]" />
-                      </button>
-
-                      <button
-                        type="button"
-                        data-compact-pill
-                        data-active={!mirrorPeer && (input.trim() || attachments.length > 0) && !isLoading ? 'true' : undefined}
-                        onClick={() => sendMessage()}
-                        disabled={mirrorPeer || (!input.trim() && attachments.length === 0) || isLoading}
-                        className={`rounded-full h-10 w-10 shrink-0 flex items-center justify-center transition active:scale-95 ${
-                          !mirrorPeer && (input.trim() || attachments.length > 0) && !isLoading
-                            ? '!bg-white !text-black shadow-sm hover:opacity-95'
-                            : 'bg-white/[0.06] text-muted-foreground opacity-60'
-                        }`}
-                        title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
-                        aria-label="Send"
-                      >
-                        <ArrowUp className="h-[18px] w-[18px] stroke-[2.25]" />
-                      </button>
                     </div>
                   </div>
                   <p className="text-[10.5px] text-muted-foreground text-center mt-1.5 hidden md:block">
