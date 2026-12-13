@@ -9,7 +9,6 @@ import { toast } from 'sonner';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { AveriaLogo } from '@/components/AveriaLogo';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { MessageResponse } from '@/components/ai-elements/message';
 import {
@@ -39,6 +38,20 @@ import {
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
+
+// 4 distinct structural vector silhouettes for the Thinking indicator (20 matched M/L vertices, violet #8B3DFF, rotate: 0)
+const THINKING_LOGO_SHAPES = [
+  // 1. Compact apex
+  'M 12 3.5 L 14.5 7.5 L 16.5 11 L 18 14 L 19.5 17 L 21 19.5 L 16.5 20 L 14.5 17.5 L 12 16.5 L 9.5 17.5 L 7.5 20 L 3 19.5 L 4.5 17 L 6 14 L 7.5 11 L 9.5 7.5 Z M 12 9.5 L 14.5 14 L 12 13.4 L 9.5 14 Z',
+  // 2. Tall narrow spire
+  'M 12 1 L 13 4.5 L 13.8 9 L 14.4 13.5 L 15 18 L 15.8 22.5 L 13.8 23 L 13 21.5 L 12 20 L 11 21.5 L 10.2 23 L 8.2 22.5 L 9 18 L 9.6 13.5 L 10.2 9 L 11 4.5 Z M 12 6.5 L 12.8 14 L 12 16.5 L 11.2 14 Z',
+  // 3. Wide low bridge span
+  'M 12 8 L 16 8.5 L 20 9.5 L 23 10.5 L 23 13.5 L 20.5 16.5 L 17.5 16.5 L 15 13.8 L 12 13 L 9 13.8 L 6.5 16.5 L 3.5 16.5 L 1 13.5 L 1 10.5 L 4 9.5 L 8 8.5 Z M 12 9.6 L 16.5 10.8 L 12 11.6 L 7.5 10.8 Z',
+  // 4. Twin-column stepped tower
+  'M 12 14.5 L 14.5 14.5 L 14.5 3 L 18 3 L 18 8.5 L 21.5 8.5 L 21.5 21 L 15 21 L 12 18.5 L 9 21 L 2.5 21 L 2.5 8.5 L 6 8.5 L 6 3 L 9.5 3 L 9.5 14.5 Z M 12 15.8 L 13.4 17 L 12 18.1 L 10.6 17 Z',
+  // Seamless return to compact apex
+  'M 12 3.5 L 14.5 7.5 L 16.5 11 L 18 14 L 19.5 17 L 21 19.5 L 16.5 20 L 14.5 17.5 L 12 16.5 L 9.5 17.5 L 7.5 20 L 3 19.5 L 4.5 17 L 6 14 L 7.5 11 L 9.5 7.5 Z M 12 9.5 L 14.5 14 L 12 13.4 L 9.5 14 Z',
+];
 
 interface Attachment {
   id: string;
@@ -5135,35 +5148,43 @@ export default function AveriaAI() {
                   ))}
 
                   {isLoading && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-3">
-                      <motion.div
-                        className="w-7 h-7 md:w-8 md:h-8 shrink-0 flex items-center justify-center will-change-transform"
-                        animate={{
-                          rotate: [0, 360],
-                          scaleX: [1, 1.16, 0.86, 1.1, 1],
-                          scaleY: [1, 0.88, 1.15, 0.92, 1],
-                          skewX: [0, 6, -5, 4, 0],
-                          skewY: [0, -4, 5, -3, 0],
-                          filter: [
-                            'hue-rotate(0deg) saturate(1.05) brightness(1)',
-                            'hue-rotate(38deg) saturate(1.3) brightness(1.12)',
-                            'hue-rotate(-28deg) saturate(1.25) brightness(1.06)',
-                            'hue-rotate(18deg) saturate(1.15) brightness(1.08)',
-                            'hue-rotate(0deg) saturate(1.05) brightness(1)',
-                          ],
-                        }}
-                        transition={{
-                          rotate: { duration: 2.2, repeat: Infinity, ease: 'linear' },
-                          scaleX: { duration: 2.6, repeat: Infinity, ease: 'easeInOut' },
-                          scaleY: { duration: 2.6, repeat: Infinity, ease: 'easeInOut' },
-                          skewX: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                          skewY: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
-                          filter: { duration: 3.2, repeat: Infinity, ease: 'easeInOut' },
-                        }}
-                      >
-                        <AveriaLogo size="sm" />
-                      </motion.div>
-                      <div className="bg-transparent rounded-2xl rounded-bl-sm px-4 py-3 flex-1 max-w-[85%]">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-start">
+                      <div className="bg-transparent rounded-2xl rounded-bl-sm px-4 py-3 flex-1 max-w-[85%] space-y-2.5">
+                        <div className="inline-flex items-center gap-2.5 text-sm text-muted-foreground">
+                          <svg
+                            width="22"
+                            height="22"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                            className="shrink-0"
+                          >
+                            <motion.path
+                              fill="#8B3DFF"
+                              fillRule="evenodd"
+                              clipRule="evenodd"
+                              initial={{ d: THINKING_LOGO_SHAPES[0] }}
+                              animate={{ d: THINKING_LOGO_SHAPES, rotate: 0 }}
+                              transition={{
+                                duration: 3.6,
+                                repeat: Infinity,
+                                ease: 'easeInOut',
+                                times: [0, 0.25, 0.5, 0.75, 1],
+                              }}
+                            />
+                          </svg>
+                          <span className="font-medium text-foreground/80 leading-none">
+                            {activeIntent === 'chat'
+                              ? 'Thinking'
+                              : selectedModel === 'genesis'
+                                ? 'Thinking · Genesis 10-Agent Swarm...'
+                                : selectedModel === 'intelligence'
+                                  ? 'Thinking · Intelligence 5-Agent Swarm...'
+                                  : selectedModel === 'synthesis'
+                                    ? 'Thinking · Synthesis 3-Agent Swarm...'
+                                    : 'Thinking'}
+                          </span>
+                        </div>
                         {selectedModel !== 'ignite' && activeIntent !== 'chat' && (
                           <SwarmAgentLiveBanner
                             model={selectedModel}
@@ -5171,20 +5192,6 @@ export default function AveriaAI() {
                             content={messages[messages.length - 1]?.role === 'assistant' ? messages[messages.length - 1]?.content : ''}
                           />
                         )}
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground mt-2">
-                          <div className="flex gap-1">
-                            <span className="w-2 h-2 bg-primary/50 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                            <span className="w-2 h-2 bg-primary/50 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                            <span className="w-2 h-2 bg-primary/50 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                          </div>
-                          <span>
-                            {activeIntent === 'chat' ? 'Averia AI thinking...' :
-                             selectedModel === 'genesis' ? 'Genesis 10-Agent Swarm assembling full-stack application...' :
-                             selectedModel === 'intelligence' ? 'Intelligence 5-Agent Swarm analyzing forensic consensus...' :
-                             selectedModel === 'synthesis' ? 'Synthesis 3-Agent Swarm generating creative output...' :
-                             'Averia AI thinking...'}
-                          </span>
-                        </div>
                         {isGeneratingApp && (
                           <GenesisSwarmConsole
                             workers={workersStatus}
