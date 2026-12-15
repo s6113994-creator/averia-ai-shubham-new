@@ -1,4 +1,4 @@
-import { useState, useEffect, ReactNode } from 'react';
+import { useState, useEffect, useRef, ReactNode } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import type { User } from '@supabase/supabase-js';
@@ -20,7 +20,6 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { NotificationCenter } from '@/components/NotificationCenter';
-import { AccountSwitcher } from '@/components/joint/AccountSwitcher';
 import { useScope } from '@/lib/scope';
 
 
@@ -176,9 +175,18 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   const navClass = (active: boolean) =>
     active
       ? '!bg-white !text-black font-semibold shadow-sm'
-      : 'bg-white/[0.04] text-zinc-400 hover:bg-white/[0.1] hover:text-white';
+      : 'bg-transparent text-zinc-300 hover:bg-white/[0.06] hover:text-white';
 
-  const sidebarWidth = open ? (isMobile ? '82vw' : 264) : (isMobile ? 0 : 64);
+  const [sidebarScrolling, setSidebarScrolling] = useState(false);
+  const scrollTimerRef = useRef<number | null>(null);
+  const handleSidebarScroll = () => {
+    setSidebarScrolling(true);
+    if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = window.setTimeout(() => setSidebarScrolling(false), 750);
+  };
+  useEffect(() => () => { if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current); }, []);
+
+  const sidebarWidth = open ? (isMobile ? '82vw' : 280) : (isMobile ? 0 : 68);
   const showCollapsedRail = !isMobile && !open;
 
   const AccountDropdown = (
@@ -351,55 +359,42 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
         /* ================= EXPANDED SIDEBAR ================= */
         <>
           {/* ZONE A — Fixed Top */}
-          <div className="shrink-0 bg-sidebar border-b border-white/[0.05]">
-            <div className="h-13 px-3.5 py-2 flex items-center justify-between gap-2">
-              <Link to="/averia-ai" className="flex items-center gap-2 min-w-0" onClick={() => isMobile && setOpen(false)}>
-                <div className="w-7 h-7 flex items-center justify-center shrink-0"><AveriaLogo size="sm" /></div>
-                <span className="font-heading font-semibold text-[14.5px] tracking-wide truncate" style={{ color: '#FFFFFF' }}>
+          <div className="shrink-0 bg-sidebar">
+            <div className="h-14 px-4 py-2.5 flex items-center justify-between gap-2">
+              <Link to="/averia-ai" className="flex items-center gap-2.5 min-w-0" onClick={() => isMobile && setOpen(false)}>
+                <div className="w-8 h-8 flex items-center justify-center shrink-0"><AveriaLogo size="md" /></div>
+                <span className="font-heading font-semibold text-[18px] tracking-tight truncate text-white">
                   Averia AI
                 </span>
               </Link>
               <button
-                onClick={() => goto('/pricing')}
-                data-preserve-global-button
-                data-compact-pill
-                data-active={isPricingActive ? 'true' : undefined}
-                aria-current={isPricingActive ? 'page' : undefined}
-                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition-all ${
-                  isPricingActive
-                    ? '!bg-white !text-black border-white'
-                    : 'border-white/15 bg-white/[0.06] text-foreground hover:bg-white/[0.14]'
-                }`}
-              >
-                Upgrade
-              </button>
-              <button
                 onClick={() => setOpen(false)}
                 data-compact-pill
-                className="bg-transparent border-0 shadow-none p-1.5 text-[#EDEDED] hover:text-white cursor-pointer h-7 w-7 rounded-md flex items-center justify-center transition-colors shrink-0"
+                className="bg-transparent border-0 shadow-none p-1.5 text-[#EDEDED] hover:text-white cursor-pointer h-8 w-8 rounded-full flex items-center justify-center transition-colors shrink-0"
                 aria-label="Collapse sidebar"
               >
-                <PanelLeftClose className="h-4 w-4" />
+                <PanelLeftClose className="h-[18px] w-[18px]" />
               </button>
             </div>
 
-            <div className="px-2.5 pb-2.5 space-y-1">
+            <div className="px-3 pb-2 space-y-1">
               <button
                 type="button"
                 data-compact-pill
+                data-sidebar-pill="new-chat"
                 onClick={newChat}
-                className="w-full h-9 flex items-center gap-2.5 px-3.5 rounded-full bg-white/[0.07] text-[13.5px] font-medium hover:bg-white/[0.13] transition truncate"
+                className="w-full h-9 flex items-center gap-2.5 px-3 rounded-full bg-white/[0.06] text-[13.5px] font-medium hover:bg-white/[0.11] transition truncate text-foreground"
               >
                 <Plus className="h-4 w-4 shrink-0" /> <span className="truncate">New chat</span>
               </button>
 
               <div className="relative">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
                 <input
                   value={chatSearch}
                   onChange={(e) => setChatSearch(e.target.value)}
                   placeholder="Search chats"
-                  className="w-full h-9 pl-9 pr-3 rounded-full bg-white/[0.04] border-0 text-[13px] outline-none focus:bg-white/[0.08] placeholder:text-muted-foreground/80"
+                  className="w-full h-9 pl-8.5 pr-3 rounded-full bg-transparent hover:bg-white/[0.04] focus:bg-white/[0.06] border-0 text-[13px] outline-none placeholder:text-muted-foreground/80 transition"
                 />
               </div>
 
@@ -409,7 +404,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                 onClick={startImage}
                 data-active={isImagesActive ? 'true' : undefined}
                 aria-current={isImagesActive ? 'page' : undefined}
-                className={`w-full h-9 flex items-center gap-2.5 px-3.5 rounded-full text-[13.5px] transition truncate ${navClass(isImagesActive)}`}
+                className={`w-full h-9 flex items-center gap-2.5 px-3 rounded-full text-[13.5px] transition truncate ${navClass(isImagesActive)}`}
               >
                 <ImageIcon className="h-4 w-4 shrink-0" /> <span className="truncate">Images</span>
               </button>
@@ -417,15 +412,18 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
           </div>
 
           {/* ZONE B — Scrollable Navigation, Projects & Recent Chats */}
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2.5 py-2 thin-scroll">
-            <div className="flex flex-col gap-1">
+          <div
+            onScroll={handleSidebarScroll}
+            className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-1.5 sidebar-scroll ${sidebarScrolling ? 'is-scrolling' : ''}`}
+          >
+            <div className="flex flex-col gap-0.5">
               <button
                 type="button"
                 data-compact-pill
                 onClick={() => goto('/news')}
                 data-active={isNewsActive ? 'true' : undefined}
                 aria-current={isNewsActive ? 'page' : undefined}
-                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isNewsActive)}`}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3 text-[13.5px] transition ${navClass(isNewsActive)}`}
               >
                 <Globe className="h-4 w-4 shrink-0" /><span className="truncate">News</span>
               </button>
@@ -435,7 +433,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                 onClick={() => goto('/trade')}
                 data-active={isTradeActive ? 'true' : undefined}
                 aria-current={isTradeActive ? 'page' : undefined}
-                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isTradeActive)}`}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3 text-[13.5px] transition ${navClass(isTradeActive)}`}
               >
                 <TrendingUp className="h-4 w-4 shrink-0" /><span className="truncate">Trade</span>
               </button>
@@ -445,7 +443,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                 onClick={() => goto('/chat')}
                 data-active={isChatActive ? 'true' : undefined}
                 aria-current={isChatActive ? 'page' : undefined}
-                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isChatActive)}`}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3 text-[13.5px] transition ${navClass(isChatActive)}`}
               >
                 <MessageSquare className="h-4 w-4 shrink-0" /><span className="truncate">User Chat</span>
               </button>
@@ -455,16 +453,16 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                 onClick={() => goto('/projects')}
                 data-active={isProjectsActive ? 'true' : undefined}
                 aria-current={isProjectsActive ? 'page' : undefined}
-                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3.5 text-[13.5px] transition ${navClass(isProjectsActive)}`}
+                className={`flex w-full h-9 items-center gap-2.5 rounded-full px-3 text-[13.5px] transition ${navClass(isProjectsActive)}`}
               >
                 <FolderOpen className="h-4 w-4 shrink-0" /><span className="truncate">All Projects</span>
               </button>
             </div>
 
-            <section className="mt-2.5 border-t border-white/[0.05] pt-2 pb-1.5">
-              <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Recent Projects</div>
+            <section className="mt-3 pt-1 pb-1">
+              <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">Recent Projects</div>
               <div className="space-y-0.5">
-                {projects.length === 0 && <div className="px-3.5 py-1.5 text-[12.5px] text-muted-foreground/80">No projects yet</div>}
+                {projects.length === 0 && <div className="px-3 py-1.5 text-[12.5px] text-muted-foreground/70">No projects yet</div>}
                 {projects.map(p => {
                   const published = !!(p.metadata && (p.metadata as any).published);
                   return (
@@ -473,7 +471,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                       type="button"
                       data-compact-pill
                       onClick={() => { navigate(`/averia-ai?project=${p.id}&resume=1`); if (isMobile) setOpen(false); }}
-                      className="w-full h-8 flex items-center gap-2 px-3.5 rounded-full text-[13px] text-foreground/90 hover:bg-white/[0.07] transition min-w-0"
+                      className="w-full h-8 flex items-center gap-2 px-3 rounded-full text-[13px] text-foreground/85 hover:bg-white/[0.06] transition min-w-0"
                     >
                       <span className="truncate flex-1 text-left min-w-0">{p.title || 'Untitled Project'}</span>
                       {published && <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
@@ -483,25 +481,25 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
               </div>
             </section>
 
-            <section className="mt-1.5 border-t border-white/[0.05] pt-2 pb-2">
-              <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Recent Chats</div>
+            <section className="mt-2 pt-1 pb-2">
+              <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">Recent Chats</div>
               <div className="space-y-0.5">
-                {filteredConvs.length === 0 && <div className="px-3.5 py-1.5 text-[12.5px] text-muted-foreground/80">No conversations yet</div>}
+                {filteredConvs.length === 0 && <div className="px-3 py-1.5 text-[12.5px] text-muted-foreground/70">No conversations yet</div>}
                 {filteredConvs.map(c => {
                   const isActive = activeConvId === c.id;
                   return (
                     <div
                       key={c.id}
                       className={`group relative flex items-center rounded-full transition min-w-0 ${
-                        isActive ? 'bg-white/10' : 'hover:bg-white/[0.07]'
+                        isActive ? 'bg-white/[0.09]' : 'hover:bg-white/[0.06]'
                       }`}
                     >
                       <button
                         type="button"
                         data-compact-pill
                         onClick={() => selectConv(c.id)}
-                        className={`flex-1 min-w-0 h-8 px-3.5 text-left text-[13px] truncate ${
-                          isActive ? 'text-foreground font-medium' : 'text-foreground/90'
+                        className={`flex-1 min-w-0 h-8 px-3 text-left text-[13px] truncate ${
+                          isActive ? 'text-white font-medium' : 'text-foreground/85'
                         }`}
                         title={c.title}
                       >
@@ -536,27 +534,47 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
             </section>
           </div>
 
-          {/* ZONE C — Pinned Bottom Footer (never scrolls out of view) */}
-          <div className="shrink-0 bg-sidebar border-t border-white/[0.06] px-2.5 py-2 flex items-center gap-1">
-            {AccountDropdown}
+          {/* ZONE C — Lower Upgrade Action & Clean Pinned Bottom Footer (Zero Overlap) */}
+          <div className="shrink-0 bg-sidebar border-t border-white/[0.06] px-3 pt-2 pb-2.5 space-y-1.5">
             <button
               type="button"
               data-compact-pill
-              onClick={() => goto('/dashboard/settings')}
-              data-active={isSettingsActive ? 'true' : undefined}
-              aria-current={isSettingsActive ? 'page' : undefined}
-              className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition ${
-                isSettingsActive
+              onClick={() => goto('/pricing')}
+              data-active={isPricingActive ? 'true' : undefined}
+              aria-current={isPricingActive ? 'page' : undefined}
+              className={`w-full h-9 flex items-center gap-2.5 px-3 rounded-full text-[13.5px] font-medium transition ${
+                isPricingActive
                   ? '!bg-white !text-black shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07]'
+                  : 'text-foreground/90 hover:bg-white/[0.06]'
               }`}
-              aria-label="Settings"
             >
-              <Settings className="h-[17px] w-[17px]" />
+              <Crown className={`h-4 w-4 shrink-0 ${isPricingActive ? 'text-black' : 'text-purple-400'}`} />
+              <span className="truncate">Upgrade</span>
             </button>
-            <div className="flex items-center gap-0.5 shrink-0">
-              <AccountSwitcher />
-              <NotificationCenter />
+
+            <div className="flex items-center justify-between gap-2 min-w-0 pt-0.5">
+              <div className="flex-1 min-w-0">
+                {AccountDropdown}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <NotificationCenter />
+                <button
+                  type="button"
+                  data-compact-pill
+                  onClick={() => goto('/dashboard/settings')}
+                  data-active={isSettingsActive ? 'true' : undefined}
+                  aria-current={isSettingsActive ? 'page' : undefined}
+                  className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition ${
+                    isSettingsActive
+                      ? '!bg-white !text-black shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07]'
+                  }`}
+                  aria-label="Settings"
+                  title="Settings"
+                >
+                  <Settings className="h-[17px] w-[17px]" />
+                </button>
+              </div>
             </div>
           </div>
         </>
