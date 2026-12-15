@@ -5,7 +5,7 @@ import type { User } from '@supabase/supabase-js';
 import {
   Plus, Search, Image as ImageIcon, TrendingUp, MessageSquare, Globe,
   MoreVertical, Copy, Bookmark, LogOut, Crown, PanelLeftClose, PanelLeft, FolderOpen,
-  Settings,
+  Settings, Pin, PinOff, Pencil, Trash2,
 } from 'lucide-react';
 import { AveriaLogo } from '@/components/AveriaLogo';
 import { UserAvatar } from '@/components/UserAvatar';
@@ -21,6 +21,13 @@ import {
 import { toast } from 'sonner';
 import { NotificationCenter } from '@/components/NotificationCenter';
 import { useScope } from '@/lib/scope';
+import {
+  loadScopedProjects,
+  getPinnedConvIds,
+  togglePinnedConvId,
+  renameScopedConversation,
+  deleteScopedConversation,
+} from '@/lib/averiaChat';
 
 
 interface Conv { id: string; title: string; updated_at: string; }
@@ -57,6 +64,9 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [highlightConv, setHighlightConv] = useState<Conv | null>(null);
   const [highlightText, setHighlightText] = useState<string>('');
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [renameConv, setRenameConv] = useState<Conv | null>(null);
+  const [renameValue, setRenameValue] = useState('');
 
   const refreshConvs = async () => {
     if (!user) return;
@@ -82,26 +92,25 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   };
   const refreshProjects = async () => {
     if (!user) return;
-    // Feed / project partitioning by environment_context tag.
-    const envTag = profileContext; // 'personal' | 'joint'
-    const { data } = await supabase
-      .from('vault_items')
-      .select('id, title, created_at, metadata, environment_context')
-      .eq('user_id', user.id)
-      .eq('vault_type', 'agentic')
-      .eq('kind', 'project')
-      .order('created_at', { ascending: false })
-      .limit(40);
-    const filtered = (data || []).filter((p: any) => (p.environment_context || 'personal') === envTag);
-    setProjects(filtered as any);
+    // Feed / project partitioning by environment_context tag via shared loader.
+    const loaded = await loadScopedProjects({
+      userId: user.id,
+      environment: profileContext,
+    });
+    setProjects(loaded.slice(0, 40) as any);
   };
   useEffect(() => {
     // Cleanup on profile switch — wipe residual state instantly then refetch clean.
     setConvs([]);
     setProjects([]);
     setActiveConvId(null);
+    setPinnedIds(getPinnedConvIds(user?.id, profileContext));
     refreshConvs(); refreshProjects();
-    const onChange = () => { refreshConvs(); refreshProjects(); };
+    const onChange = () => {
+      setPinnedIds(getPinnedConvIds(user?.id, profileContext));
+      refreshConvs();
+      refreshProjects();
+    };
     const onActive = (e: any) => setActiveConvId(e?.detail?.id ?? null);
     window.addEventListener('averia:vault-changed', onChange);
     window.addEventListener('averia:conv-changed', onChange);
@@ -131,17 +140,23 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   };
   const goto = (path: string) => { navigate(path); if (isMobile) setOpen(false); };
 
+  const sortedConvs = [...convs].sort((a, b) => {
+    const aPinned = pinnedIds.includes(a.id) ? 0 : 1;
+    const bPinned = pinnedIds.includes(b.id) ? 0 : 1;
+    return aPinned - bPinned;
+  });
   const filteredConvs = chatSearch.trim()
-    ? convs.filter(c => (c.title || '').toLowerCase().includes(chatSearch.toLowerCase()))
-    : convs;
+    ? sortedConvs.filter(c => (c.title || '').toLowerCase().includes(chatSearch.toLowerCase()))
+    : sortedConvs;
 
   const displayName =
     (user.user_metadata as any)?.full_name || (user.user_metadata as any)?.name || user.email?.split('@')[0] || 'User';
   const avatarUrl = (user.user_metadata as any)?.avatar_url || null;
 
   const copyThread = async (conv: Conv) => {
+    const msgTable = profileContext === 'joint' ? 'shared_ai_messages' : 'ai_messages';
     const { data } = await supabase
-      .from('ai_messages')
+      .from(msgTable)
       .select('role, content')
       .eq('conversation_id', conv.id)
       .order('created_at', { ascending: true });
@@ -152,8 +167,9 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
     } catch { toast.error('Copy failed'); }
   };
   const highlight = async (conv: Conv) => {
+    const msgTable = profileContext === 'joint' ? 'shared_ai_messages' : 'ai_messages';
     const { data } = await supabase
-      .from('ai_messages')
+      .from(msgTable)
       .select('role, content')
       .eq('conversation_id', conv.id)
       .order('created_at', { ascending: true });
@@ -162,6 +178,50 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
       .join('\n');
     setHighlightConv(conv);
     setHighlightText(bullets || 'No messages yet.');
+  };
+  const togglePin = (conv: Conv) => {
+    const next = togglePinnedConvId(user.id, profileContext, conv.id);
+    setPinnedIds(next);
+    toast.success(next.includes(conv.id) ? 'Chat pinned' : 'Chat unpinned');
+  };
+  const openRename = (conv: Conv) => {
+    setRenameConv(conv);
+    setRenameValue(conv.title || 'New chat');
+  };
+  const submitRename = async () => {
+    if (!renameConv) return;
+    const clean = renameValue.trim();
+    if (!clean) return;
+    const ok = await renameScopedConversation({
+      convId: renameConv.id,
+      title: clean,
+      isJoint: profileContext === 'joint',
+    });
+    if (ok) {
+      setConvs((prev) => prev.map((item) => (item.id === renameConv.id ? { ...item, title: clean } : item)));
+      toast.success('Chat renamed');
+      setRenameConv(null);
+    } else {
+      toast.error('Could not rename chat');
+    }
+  };
+  const deleteConv = async (conv: Conv) => {
+    const ok = await deleteScopedConversation({
+      convId: conv.id,
+      userId: user.id,
+      isJoint: profileContext === 'joint',
+    });
+    if (ok) {
+      setConvs((prev) => prev.filter((item) => item.id !== conv.id));
+      if (activeConvId === conv.id) {
+        setActiveConvId(null);
+        navigate('/averia-ai');
+        window.dispatchEvent(new CustomEvent('averia:new-chat'));
+      }
+      toast.success('Chat deleted');
+    } else {
+      toast.error('Could not delete chat');
+    }
   };
 
   const isPricingActive = location.pathname === '/pricing';
@@ -388,15 +448,16 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                 <Plus className="h-4 w-4 shrink-0" /> <span className="truncate">New chat</span>
               </button>
 
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+              <label className="w-full h-9 flex items-center gap-2.5 px-3 rounded-full bg-transparent hover:bg-white/[0.06] focus-within:bg-white/[0.08] transition cursor-text">
+                <Search className="h-4 w-4 shrink-0 text-zinc-300" />
                 <input
                   value={chatSearch}
                   onChange={(e) => setChatSearch(e.target.value)}
                   placeholder="Search chats"
-                  className="w-full h-9 pl-8.5 pr-3 rounded-full bg-transparent hover:bg-white/[0.04] focus:bg-white/[0.06] border-0 text-[13px] outline-none placeholder:text-muted-foreground/80 transition"
+                  aria-label="Search chats"
+                  className="flex-1 min-w-0 bg-transparent border-0 p-0 text-[13.5px] text-foreground outline-none placeholder:text-zinc-300/80"
                 />
-              </div>
+              </label>
 
               <button
                 type="button"
@@ -487,10 +548,11 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                 {filteredConvs.length === 0 && <div className="px-3 py-1.5 text-[12.5px] text-muted-foreground/70">No conversations yet</div>}
                 {filteredConvs.map(c => {
                   const isActive = activeConvId === c.id;
+                  const isPinned = pinnedIds.includes(c.id);
                   return (
                     <div
                       key={c.id}
-                      className={`group relative flex items-center rounded-full transition min-w-0 ${
+                      className={`group relative flex items-center rounded-full transition min-w-0 pr-1 ${
                         isActive ? 'bg-white/[0.09]' : 'hover:bg-white/[0.06]'
                       }`}
                     >
@@ -498,12 +560,13 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                         type="button"
                         data-compact-pill
                         onClick={() => selectConv(c.id)}
-                        className={`flex-1 min-w-0 h-8 px-3 text-left text-[13px] truncate ${
+                        className={`flex-1 min-w-0 h-8 px-3 flex items-center gap-1.5 text-left text-[13px] ${
                           isActive ? 'text-white font-medium' : 'text-foreground/85'
                         }`}
                         title={c.title}
                       >
-                        {c.title || 'New chat'}
+                        {isPinned && <Pin className="h-3 w-3 shrink-0 text-primary/80" />}
+                        <span className="truncate flex-1 min-w-0">{c.title || 'New chat'}</span>
                       </button>
 
                       <DropdownMenu>
@@ -511,19 +574,32 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                           <button
                             type="button"
                             data-compact-pill
-                            className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition shrink-0"
+                            className={`h-7 w-7 flex items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition shrink-0 ${
+                              isActive ? 'opacity-90' : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100'
+                            }`}
                             aria-label="Chat options"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <MoreVertical className="h-3.5 w-3.5" />
                           </button>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-40">
-                          <DropdownMenuItem onClick={() => copyThread(c)}>
-                            <Copy className="h-4 w-4 mr-2" /> Copy
+                        <DropdownMenuContent align="end" className="w-44 z-[120]">
+                          <DropdownMenuItem onClick={() => openRename(c)}>
+                            <Pencil className="h-4 w-4 mr-2" /> Rename
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => togglePin(c)}>
+                            {isPinned ? <PinOff className="h-4 w-4 mr-2" /> : <Pin className="h-4 w-4 mr-2" />}
+                            {isPinned ? 'Unpin' : 'Pin'}
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => highlight(c)}>
                             <Bookmark className="h-4 w-4 mr-2" /> Highlight
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => copyThread(c)}>
+                            <Copy className="h-4 w-4 mr-2" /> Copy
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => deleteConv(c)}>
+                            <Trash2 className="h-4 w-4 mr-2" /> Delete
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -609,6 +685,45 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
         {children}
       </main>
 
+
+      <Dialog open={!!renameConv} onOpenChange={(v) => !v && setRenameConv(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">Rename chat</DialogTitle>
+            <DialogDescription>Choose a new name for this conversation.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitRename();
+            }}
+            className="space-y-4"
+          >
+            <input
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              placeholder="Conversation title"
+              className="w-full h-10 px-3 rounded-lg bg-secondary/50 border border-border text-sm text-foreground outline-none focus:ring-2 focus:ring-primary/50"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameConv(null)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-muted-foreground hover:bg-secondary/60 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition"
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!highlightConv} onOpenChange={(v) => !v && setHighlightConv(null)}>
         <DialogContent className="max-w-lg">

@@ -5,18 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
-import { supabase } from '@/integrations/supabase/client';
 import { useScope } from '@/lib/scope';
-import { toast } from 'sonner';
-
-interface ProjectRecord {
-  id: string;
-  title: string | null;
-  created_at: string;
-  content: string | null;
-  metadata: Record<string, unknown> | null;
-  environment_context: string | null;
-}
+import { loadScopedProjects, type ScopedProjectRecord } from '@/lib/averiaChat';
 
 type ProjectFilter = 'all' | 'recent' | 'published';
 
@@ -24,40 +14,32 @@ export default function Projects() {
   const { user } = useAuth();
   const scope = useScope();
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [projects, setProjects] = useState<ScopedProjectRecord[]>([]);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ProjectFilter>('all');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
+    const environment: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
     const load = async () => {
-      if (!user) {
-        setProjects([]);
-        setLoading(false);
-        return;
-      }
       setLoading(true);
-      const { data, error } = await supabase
-        .from('vault_items')
-        .select('id, title, created_at, content, metadata, environment_context')
-        .eq('user_id', user.id)
-        .eq('vault_type', 'agentic')
-        .eq('kind', 'project')
-        .order('created_at', { ascending: false });
+      const loaded = await loadScopedProjects({
+        userId: user?.id,
+        environment,
+      });
       if (!active) return;
-      if (error) {
-        toast.error('Could not load your projects');
-        setProjects([]);
-      } else {
-        const environment = scope.isJoint ? 'joint' : 'personal';
-        setProjects((data || []).filter((project: any) => (project.environment_context || 'personal') === environment) as ProjectRecord[]);
-      }
+      setProjects(loaded);
       setLoading(false);
     };
     void load();
-    return () => { active = false; };
-  }, [user, scope.isJoint, scope.workspaceId]);
+    const onVaultChanged = () => { void load(); };
+    window.addEventListener('averia:vault-changed', onVaultChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('averia:vault-changed', onVaultChanged);
+    };
+  }, [user?.id, scope.isJoint, scope.workspaceId]);
 
   const visibleProjects = useMemo(() => projects.filter((project) => {
     const matchesText = `${project.title || ''} ${project.content || ''}`.toLowerCase().includes(search.toLowerCase());
@@ -108,7 +90,14 @@ export default function Projects() {
                 >
                   <div className="mb-4 flex items-start justify-between gap-3">
                     <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:-translate-y-0.5" />
-                    {Boolean(project.metadata?.published) && <span className="rounded-full bg-secondary px-2.5 py-1 text-xs text-muted-foreground">Published</span>}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {Boolean(project.metadata?.local_folder) && (
+                        <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-xs text-sky-300">Local Folder</span>
+                      )}
+                      {Boolean(project.metadata?.published) && (
+                        <span className="rounded-full bg-secondary px-2.5 py-1 text-xs text-muted-foreground">Published</span>
+                      )}
+                    </div>
                   </div>
                   <h2 className="mb-2 text-lg font-semibold">{project.title || 'Untitled Project'}</h2>
                   <p className="line-clamp-2 text-sm text-muted-foreground">{project.content || 'Open this project to continue working.'}</p>

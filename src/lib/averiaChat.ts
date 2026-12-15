@@ -120,3 +120,288 @@ export async function decodeUpiQrFile(file: File): Promise<UpiQrDetails | null> 
     return null;
   }
 }
+
+function getPinnedConvStorageKey(userId: string | undefined, environment: 'personal' | 'joint'): string {
+  return `averia.pinned_convs.v1.${userId || 'guest'}.${environment}`;
+}
+
+export function getPinnedConvIds(userId: string | undefined, environment: 'personal' | 'joint'): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(getPinnedConvStorageKey(userId, environment));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function togglePinnedConvId(
+  userId: string | undefined,
+  environment: 'personal' | 'joint',
+  convId: string,
+): string[] {
+  const current = getPinnedConvIds(userId, environment);
+  const next = current.includes(convId) ? current.filter((id) => id !== convId) : [convId, ...current];
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(getPinnedConvStorageKey(userId, environment), JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent('averia:conv-changed'));
+    } catch {}
+  }
+  return next;
+}
+
+export function removePinnedConvId(
+  userId: string | undefined,
+  environment: 'personal' | 'joint',
+  convId: string,
+): void {
+  const current = getPinnedConvIds(userId, environment);
+  if (!current.includes(convId)) return;
+  const next = current.filter((id) => id !== convId);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(getPinnedConvStorageKey(userId, environment), JSON.stringify(next));
+    } catch {}
+  }
+}
+
+export async function renameScopedConversation(params: {
+  convId: string;
+  title: string;
+  isJoint: boolean;
+}): Promise<boolean> {
+  const cleanTitle = params.title.trim();
+  if (!cleanTitle) return false;
+  const table = params.isJoint ? 'shared_ai_conversations' : 'ai_conversations';
+  const { error } = await supabase.from(table).update({ title: cleanTitle }).eq('id', params.convId);
+  if (error) return false;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('averia:conv-changed'));
+  }
+  return true;
+}
+
+export async function deleteScopedConversation(params: {
+  convId: string;
+  userId?: string;
+  isJoint: boolean;
+}): Promise<boolean> {
+  const environment: 'personal' | 'joint' = params.isJoint ? 'joint' : 'personal';
+  if (params.isJoint) {
+    await supabase.from('shared_ai_messages').delete().eq('conversation_id', params.convId);
+    const { error } = await supabase.from('shared_ai_conversations').delete().eq('id', params.convId);
+    if (error) return false;
+  } else {
+    const { error } = await supabase.from('ai_conversations').delete().eq('id', params.convId);
+    if (error) return false;
+  }
+  removePinnedConvId(params.userId, environment, params.convId);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('averia:conv-changed'));
+  }
+  return true;
+}
+
+export interface ScopedProjectRecord {
+  id: string;
+  title: string | null;
+  created_at: string;
+  content: string | null;
+  metadata: Record<string, unknown> | null;
+  environment_context: string | null;
+}
+
+function getLocalProjectIndexKey(userId: string | undefined, environment: 'personal' | 'joint'): string {
+  return `averia.projects.v1.${userId || 'guest'}.${environment}`;
+}
+
+function readLocalProjects(userId: string | undefined, environment: 'personal' | 'joint'): ScopedProjectRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(getLocalProjectIndexKey(userId, environment));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalProjects(
+  userId: string | undefined,
+  environment: 'personal' | 'joint',
+  records: ScopedProjectRecord[],
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getLocalProjectIndexKey(userId, environment), JSON.stringify(records.slice(0, 60)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getProjectDedupeKey(project: ScopedProjectRecord): string {
+  const meta = project.metadata || {};
+  const folderName = typeof meta.folder_name === 'string' ? meta.folder_name.trim().toLowerCase() : '';
+  const projectId = typeof meta.project_id === 'string' ? meta.project_id.trim() : '';
+  if (meta.local_folder && folderName) return `folder:${folderName}`;
+  if (projectId) return `proj:${projectId}`;
+  return `id:${project.id}`;
+}
+
+export function upsertLocalProjectIndex(
+  userId: string | undefined,
+  environment: 'personal' | 'joint',
+  project: ScopedProjectRecord,
+): ScopedProjectRecord[] {
+  const existing = readLocalProjects(userId, environment);
+  const targetKey = getProjectDedupeKey(project);
+  const filtered = existing.filter((item) => item.id !== project.id && getProjectDedupeKey(item) !== targetKey);
+  const next = [project, ...filtered].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
+  writeLocalProjects(userId, environment, next);
+  return next;
+}
+
+export async function loadScopedProjects(params: {
+  userId?: string;
+  environment: 'personal' | 'joint';
+}): Promise<ScopedProjectRecord[]> {
+  const { userId, environment } = params;
+  const localRecords = readLocalProjects(userId, environment);
+  if (!userId) return localRecords;
+
+  try {
+    let query = supabase
+      .from('vault_items')
+      .select('id, title, created_at, content, metadata, environment_context')
+      .eq('vault_type', 'agentic')
+      .eq('kind', 'project')
+      .order('created_at', { ascending: false })
+      .limit(60);
+
+    if (environment !== 'joint') {
+      query = query.eq('user_id', userId);
+    }
+
+    const { data, error } = await query;
+    if (error || !Array.isArray(data)) {
+      return localRecords;
+    }
+
+    const remoteRecords = (data as ScopedProjectRecord[]).filter(
+      (project) => (project.environment_context || 'personal') === environment,
+    );
+
+    const mergedMap = new Map<string, ScopedProjectRecord>();
+    for (const remote of remoteRecords) {
+      mergedMap.set(getProjectDedupeKey(remote), remote);
+    }
+    for (const local of localRecords) {
+      const key = getProjectDedupeKey(local);
+      const existing = mergedMap.get(key);
+      if (!existing) {
+        mergedMap.set(key, local);
+      } else {
+        mergedMap.set(key, {
+          ...existing,
+          title: existing.title || local.title,
+          content: existing.content || local.content,
+          metadata: {
+            ...(local.metadata || {}),
+            ...(existing.metadata || {}),
+          },
+        });
+      }
+    }
+
+    return Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
+  } catch {
+    return localRecords;
+  }
+}
+
+export async function persistScopedProject(params: {
+  userId?: string;
+  environment: 'personal' | 'joint';
+  projectKey: string;
+  title: string;
+  content: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  const { userId, environment, projectKey, title, content, metadata = {} } = params;
+  const nowIso = new Date().toISOString();
+  const fullMetadata: Record<string, unknown> = {
+    ...metadata,
+    project_id: projectKey,
+    updated_at: nowIso,
+  };
+
+  const localRecord: ScopedProjectRecord = {
+    id: projectKey,
+    title,
+    created_at: nowIso,
+    content: content.slice(0, 4000),
+    metadata: fullMetadata,
+    environment_context: environment,
+  };
+  upsertLocalProjectIndex(userId, environment, localRecord);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('averia:vault-changed'));
+  }
+
+  if (!userId) return;
+
+  try {
+    const { data: existingRows } = await supabase
+      .from('vault_items')
+      .select('id, metadata')
+      .eq('user_id', userId)
+      .eq('vault_type', 'agentic')
+      .eq('kind', 'project')
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    const folderName = typeof fullMetadata.folder_name === 'string' ? fullMetadata.folder_name.trim().toLowerCase() : '';
+    const match = (existingRows || []).find((row: any) => {
+      const meta = (row?.metadata || {}) as Record<string, unknown>;
+      if (meta.project_id === projectKey) return true;
+      if (fullMetadata.local_folder && folderName && typeof meta.folder_name === 'string') {
+        return meta.folder_name.trim().toLowerCase() === folderName;
+      }
+      return false;
+    });
+
+    if (match?.id) {
+      await supabase
+        .from('vault_items')
+        .update({
+          title,
+          content: content.slice(0, 4000),
+          metadata: { ...((match.metadata as Record<string, unknown>) || {}), ...fullMetadata } as any,
+        })
+        .eq('id', match.id);
+    } else {
+      await supabase.from('vault_items').insert({
+        user_id: userId,
+        vault_type: 'agentic',
+        kind: 'project',
+        title,
+        content: content.slice(0, 4000),
+        media_url: null,
+        environment_context: environment,
+        metadata: fullMetadata as any,
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('averia:vault-changed'));
+    }
+  } catch {
+    // Local index already persisted above
+  }
+}

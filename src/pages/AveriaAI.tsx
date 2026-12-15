@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil } from 'lucide-react';
+import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -10,7 +10,21 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
+} from '@/components/ui/dialog';
 import { MessageResponse } from '@/components/ai-elements/message';
+import {
+  loadScopedProjects,
+  persistScopedProject,
+  getPinnedConvIds,
+  togglePinnedConvId,
+  renameScopedConversation,
+  deleteScopedConversation,
+} from '@/lib/averiaChat';
 import {
   getAllAvailableGeminiKeys,
   streamGeminiRoleDirect,
@@ -174,6 +188,7 @@ async function saveFolderHandleToDB(convId: string | null, handle: FileSystemDir
     const tx = db.transaction(IDB_STORE, 'readwrite');
     const store = tx.objectStore(IDB_STORE);
     if (convId) store.put(handle, convId);
+    if (handle?.name) store.put(handle, `folder:${handle.name}`);
     store.put(handle, 'lastActiveFolderHandle');
     await new Promise((res, rej) => {
       tx.oncomplete = () => res(undefined);
@@ -2089,19 +2104,19 @@ function AntigravityFileOpsCard({
   const currentStep = genesisStage ? stageOrder[genesisStage] : (!isLiveStreaming && files.length > 0 ? 5 : files.length > 0 ? 2 : 1);
 
   return (
-    <div className="my-3 rounded-2xl border border-primary/25 bg-gradient-to-br from-card/95 via-card/80 to-primary/5 p-4 backdrop-blur-xl shadow-xl shadow-black/20 text-foreground not-prose">
+    <div className="my-3 min-w-0 max-w-full break-words overflow-x-hidden rounded-2xl border border-primary/25 bg-gradient-to-br from-card/95 via-card/80 to-primary/5 p-3.5 sm:p-4 backdrop-blur-xl shadow-xl shadow-black/20 text-foreground not-prose">
       {/* Header */}
-      <div className="flex items-center justify-between pb-3 mb-3 border-b border-border/60">
-        <div className="flex items-center gap-2">
-          <div className="h-7 w-7 rounded-lg bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-border/60 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="h-7 w-7 shrink-0 rounded-lg bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
             <FolderOpen className="h-4 w-4" />
           </div>
-          <div>
-            <div className="text-xs font-bold text-foreground flex items-center gap-1.5 font-mono">
-              <span>📂 Workspace:</span>
-              <span className="text-primary">{workspaceName || 'Virtual IDE'}</span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-bold text-foreground flex items-center gap-1.5 font-mono min-w-0">
+              <span className="shrink-0">📂 Workspace:</span>
+              <span className="text-primary truncate">{workspaceName || 'Virtual IDE'}</span>
             </div>
-            <div className="text-[10px] text-muted-foreground">
+            <div className="text-[10px] text-muted-foreground break-words">
               {isLiveStreaming ? (
                 <span className="text-primary font-medium flex items-center gap-1">
                   <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-ping" />
@@ -2125,68 +2140,68 @@ function AntigravityFileOpsCard({
       </div>
 
       {/* Real-time Antigravity Execution Timeline (5 Stages) */}
-      <div className="mb-3 p-3 rounded-xl bg-background/50 border border-border/40 text-[11px] font-mono space-y-1.5">
+      <div className="mb-3 p-3 rounded-xl bg-background/50 border border-border/40 text-[11px] font-mono space-y-1.5 min-w-0 max-w-full overflow-x-hidden">
         {/* Step 1: Planning Architecture & Route Contract */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-foreground">
-            <span className={currentStep > 1 ? "text-emerald-400" : "text-sky-400 animate-spin"}>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-1.5 text-foreground min-w-0 flex-1">
+            <span className={`shrink-0 ${currentStep > 1 ? "text-emerald-400" : "text-sky-400 animate-spin"}`}>
               {currentStep > 1 ? '✓' : '⟳'}
             </span>
-            <span className="font-medium">1. Planning Architecture &amp; Route Contract</span>
+            <span className="font-medium break-words min-w-0">1. Planning Architecture &amp; Route Contract</span>
           </div>
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-[10px] text-muted-foreground shrink-0">
             {workspaceName ? `${scannedFilesCount || 'scanned'} local files` : 'Manifest Contract'}
           </span>
         </div>
 
         {/* Step 2: Generating Complete Production Files */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-foreground">
-            <span className={currentStep > 2 ? "text-emerald-400" : currentStep === 2 ? "text-amber-400 animate-spin" : "text-muted-foreground"}>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-1.5 text-foreground min-w-0 flex-1">
+            <span className={`shrink-0 ${currentStep > 2 ? "text-emerald-400" : currentStep === 2 ? "text-amber-400 animate-spin" : "text-muted-foreground"}`}>
               {currentStep > 2 ? '✓' : currentStep === 2 ? '⟳' : '○'}
             </span>
-            <span className="font-medium">2. Generating Complete Production Files</span>
+            <span className="font-medium break-words min-w-0">2. Generating Complete Production Files</span>
           </div>
-          <span className="text-[10px] text-primary font-semibold">
+          <span className="text-[10px] text-primary font-semibold shrink-0">
             {files.length > 0 ? `${files.length} file${files.length > 1 ? 's' : ''}` : 'In progress...'}
           </span>
         </div>
 
         {/* Step 3: Re-Reading & Running Sandbox Build Audit */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-foreground">
-            <span className={currentStep > 3 ? "text-emerald-400" : currentStep === 3 ? "text-cyan-400 animate-pulse" : "text-muted-foreground"}>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-1.5 text-foreground min-w-0 flex-1">
+            <span className={`shrink-0 ${currentStep > 3 ? "text-emerald-400" : currentStep === 3 ? "text-cyan-400 animate-pulse" : "text-muted-foreground"}`}>
               {currentStep > 3 ? '✓' : currentStep === 3 ? '⟳' : '○'}
             </span>
-            <span className="font-medium">3. Re-Reading &amp; Running Sandbox Build Audit</span>
+            <span className="font-medium break-words min-w-0">3. Re-Reading &amp; Running Sandbox Build Audit</span>
           </div>
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-[10px] text-muted-foreground shrink-0">
             {currentStep > 3 ? 'TSC & Route Audit Passed' : currentStep === 3 ? 'Verifying...' : 'Pending'}
           </span>
         </div>
 
         {/* Step 4: Auto-Repairing Issues (if any) */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-foreground">
-            <span className={currentStep > 4 ? "text-emerald-400" : currentStep === 4 ? "text-amber-400 animate-spin" : "text-muted-foreground"}>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-1.5 text-foreground min-w-0 flex-1">
+            <span className={`shrink-0 ${currentStep > 4 ? "text-emerald-400" : currentStep === 4 ? "text-amber-400 animate-spin" : "text-muted-foreground"}`}>
               {currentStep > 4 ? '✓' : currentStep === 4 ? '⟳' : '○'}
             </span>
-            <span className="font-medium">4. Auto-Repairing Issues (if any)</span>
+            <span className="font-medium break-words min-w-0">4. Auto-Repairing Issues (if any)</span>
           </div>
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-[10px] text-muted-foreground shrink-0">
             {repairAttempts > 0 ? `${repairAttempts} repair pass${repairAttempts > 1 ? 'es' : ''}` : currentStep >= 5 ? '0 issues found' : 'Standby'}
           </span>
         </div>
 
         {/* Step 5: Verified Live Preview Ready */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-foreground">
-            <span className={!isLiveStreaming && hasHtml && currentStep >= 5 ? "text-emerald-400" : "text-muted-foreground"}>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-1.5 text-foreground min-w-0 flex-1">
+            <span className={`shrink-0 ${!isLiveStreaming && hasHtml && currentStep >= 5 ? "text-emerald-400" : "text-muted-foreground"}`}>
               {!isLiveStreaming && hasHtml && currentStep >= 5 ? '✓' : '○'}
             </span>
-            <span className="font-medium">5. Verified Live Preview Ready</span>
+            <span className="font-medium break-words min-w-0">5. Verified Live Preview Ready</span>
           </div>
-          <span className="text-[10px] text-emerald-400 font-semibold">
+          <span className="text-[10px] text-emerald-400 font-semibold shrink-0">
             {!isLiveStreaming && files.length > 0 ? 'Verified & Active' : 'Awaiting verification'}
           </span>
         </div>
@@ -2194,7 +2209,7 @@ function AntigravityFileOpsCard({
 
       {/* Itemized File Badges & List */}
       {files.length > 0 && (
-        <div className="space-y-1.5 mb-3 font-mono text-xs max-h-48 overflow-y-auto">
+        <div className="space-y-1.5 mb-3 font-mono text-xs max-h-48 overflow-y-auto overflow-x-hidden min-w-0 max-w-full">
           {files.map((file, idx) => {
             const isHtml = file.path.endsWith('.html');
             const isJs = file.path.endsWith('.js') || file.path.endsWith('.jsx') || file.path.endsWith('.ts') || file.path.endsWith('.tsx');
@@ -2204,9 +2219,9 @@ function AntigravityFileOpsCard({
             return (
               <div
                 key={idx}
-                className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-secondary/40 border border-border/40 hover:bg-secondary/60 transition-colors"
+                className="flex items-center justify-between gap-2 min-w-0 max-w-full px-2.5 py-1.5 rounded-lg bg-secondary/40 border border-border/40 hover:bg-secondary/60 transition-colors"
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
                   <span className="text-sm shrink-0">
                     {isHtml ? '🌐' : isBackend ? '⚙️' : isJs ? '⚛️' : isConfig ? '📋' : '📝'}
                   </span>
@@ -2386,28 +2401,28 @@ function SwarmAgentLiveBanner({ model, isRunning, content }: { model: string; is
   if (!agents) return null;
 
   return (
-    <div className="my-3 rounded-2xl border border-border/80 bg-gradient-to-br from-card/90 via-card/50 to-primary/5 p-3.5 backdrop-blur-md shadow-lg">
-      <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-border/60">
-        <div className="flex items-center gap-2">
-          <span className="relative flex h-2.5 w-2.5">
+    <div className="my-3 min-w-0 max-w-full break-words overflow-x-hidden rounded-2xl border border-border/80 bg-gradient-to-br from-card/90 via-card/50 to-primary/5 p-3.5 backdrop-blur-md shadow-lg">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 pb-2 border-b border-border/60 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="relative flex h-2.5 w-2.5 shrink-0">
             {isRunning && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" />}
             <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary" />
           </span>
-          <span className="text-xs font-semibold capitalize text-foreground">
+          <span className="text-xs font-semibold capitalize text-foreground truncate">
             {model} Multi-Agent Swarm ({agents.length} Parallel Nodes)
           </span>
         </div>
-        <span className="text-[10px] text-muted-foreground font-mono">
+        <span className="text-[10px] text-muted-foreground font-mono shrink-0">
           {isRunning ? 'Executing Parallel Consensus...' : 'All Agents Synchronized'}
         </span>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-1.5">
+      <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-1.5 min-w-0 max-w-full">
         {agents.map((agent, i) => {
           const isDone = content ? content.includes(agent.name) : !isRunning;
           return (
             <div
               key={i}
-              className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-all ${
+              className={`flex items-center gap-1.5 min-w-0 max-w-full overflow-hidden rounded-lg px-2 py-1.5 text-xs transition-all ${
                 isDone
                   ? 'bg-primary/10 border border-primary/30 text-foreground'
                   : 'bg-secondary/40 border border-border/40 text-muted-foreground animate-pulse'
@@ -2587,11 +2602,11 @@ function GenesisSwarmConsole({
   const isAllWorkersDone = doneCount === activeWorkers.length;
 
   return (
-    <div className="my-2 space-y-1 font-mono text-[11px] leading-relaxed select-none">
+    <div className="my-2 min-w-0 max-w-full break-words overflow-x-hidden space-y-1 font-mono text-[11px] leading-relaxed select-none">
       {/* 1. Dynamic Runtime Workspace Read */}
-      <div className="flex items-center gap-2 text-foreground/90">
-        <span className="text-emerald-400 font-bold text-xs">✓</span>
-        <span>
+      <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
+        <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
+        <span className="min-w-0 flex-1 break-words">
           {localFolderName
             ? `Read workspace: ${localFolderName} (${workspaceContext?.files?.length || 0} existing files scanned)`
             : 'Initialized project architecture & runtime memory'}
@@ -2599,10 +2614,10 @@ function GenesisSwarmConsole({
       </div>
 
       {/* 2. Dynamic 10-Agent Live Activity Stream */}
-      <div className="space-y-0.5">
+      <div className="space-y-0.5 min-w-0 max-w-full">
         <div
           onClick={() => setExpanded(!expanded)}
-          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/90 transition-colors min-w-0"
+          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/90 transition-colors min-w-0 max-w-full"
         >
           <div className="flex items-center gap-2 min-w-0 overflow-x-hidden">
             {isAllWorkersDone ? (
@@ -2613,7 +2628,7 @@ function GenesisSwarmConsole({
               <span className="text-muted-foreground/40 text-xs shrink-0">○</span>
             )}
             <span className="font-medium truncate">Parallel 10-Subagent Swarm Synthesis</span>
-            <span className="text-[10px] text-muted-foreground shrink-0">({doneCount}/${activeWorkers.length})</span>
+            <span className="text-[10px] text-muted-foreground shrink-0">({doneCount}/{activeWorkers.length})</span>
           </div>
           <span className="text-[10px] text-muted-foreground/60 transition-transform duration-150 shrink-0 ml-1">
             {expanded ? '▼' : '▶'}
@@ -2621,10 +2636,10 @@ function GenesisSwarmConsole({
         </div>
 
         {expanded && (
-          <div className="pl-4 space-y-0.5 border-l border-border/20 ml-1.5 py-0.5 overflow-x-hidden">
+          <div className="pl-3 sm:pl-4 space-y-0.5 border-l border-border/20 ml-1.5 py-0.5 min-w-0 max-w-full overflow-x-hidden">
             {activeWorkers.map((w) => (
-              <div key={w.role} className="flex items-center justify-between py-0.5 text-[11px] min-w-0 gap-2">
-                <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+              <div key={w.role} className="flex items-center justify-between py-0.5 text-[11px] min-w-0 max-w-full break-words gap-2 overflow-x-hidden">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
                   <span className="w-3 text-center shrink-0">
                     {w.status === 'done' ? (
                       <span className="text-emerald-400">✓</span>
@@ -2636,14 +2651,14 @@ function GenesisSwarmConsole({
                       <span className="text-muted-foreground/30">○</span>
                     )}
                   </span>
-                  <span className="text-foreground/80 font-medium truncate shrink-0">{w.name}</span>
+                  <span className="text-foreground/80 font-medium truncate max-w-[44%] sm:max-w-none shrink-0">{w.name}</span>
                   <span className="text-muted-foreground/40 shrink-0">·</span>
                   <span className="text-muted-foreground/80 truncate min-w-0 flex-1">
                     {w.currentAction || w.targetFile}
                   </span>
                 </div>
                 {w.lines > 0 && (
-                  <span className="text-[10px] text-muted-foreground/60 shrink-0 ml-2">
+                  <span className="text-[10px] text-muted-foreground/60 shrink-0 ml-1">
                     +{w.lines}L
                   </span>
                 )}
@@ -2655,25 +2670,25 @@ function GenesisSwarmConsole({
 
       {/* 3. Re-Reading & Running Sandbox Build Audit */}
       {(stage === 'auditing' || stage === 'repairing' || stage === 'verified' || isAllWorkersDone) && (
-        <div className="flex items-center gap-2 text-foreground/90">
+        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
           {stage === 'auditing' ? (
-            <span className="text-sky-400 animate-spin text-xs">◌</span>
+            <span className="text-sky-400 animate-spin text-xs shrink-0">◌</span>
           ) : (
-            <span className="text-emerald-400 font-bold text-xs">✓</span>
+            <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
           )}
-          <span>Re-Reading &amp; Running Sandbox Build Audit (TypeScript, JSX &amp; Route Contract)</span>
+          <span className="min-w-0 flex-1 break-words">Re-Reading &amp; Running Sandbox Build Audit (TypeScript, JSX &amp; Route Contract)</span>
         </div>
       )}
 
       {/* 4. Auto-Repairing Issues (if any) */}
       {(stage === 'repairing' || stage === 'verified' || repairAttempts > 0) && (
-        <div className="flex items-center gap-2 text-foreground/90">
+        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
           {stage === 'repairing' ? (
-            <span className="text-amber-400 animate-spin text-xs">◌</span>
+            <span className="text-amber-400 animate-spin text-xs shrink-0">◌</span>
           ) : (
-            <span className="text-emerald-400 font-bold text-xs">✓</span>
+            <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
           )}
-          <span>
+          <span className="min-w-0 flex-1 break-words">
             {repairAttempts > 0
               ? `Auto-Repaired failing modules (${repairAttempts} pass${repairAttempts > 1 ? 'es' : ''})`
               : 'Auto-Repairing Issues (0 defects remaining)'}
@@ -2683,9 +2698,9 @@ function GenesisSwarmConsole({
 
       {/* 5. Dynamic Runtime Disk Sync Event */}
       {(diskStatus || stage === 'verified' || isAllWorkersDone) && (
-        <div className="flex items-center gap-2 text-foreground/90">
-          <span className="text-emerald-400 font-bold text-xs">✓</span>
-          <span>
+        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
+          <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
+          <span className="min-w-0 flex-1 break-words">
             {diskStatus || (localFolderName ? `Synced all modules to ${localFolderName}` : 'Synced all modules to in-memory workspace')}
           </span>
         </div>
@@ -2693,9 +2708,9 @@ function GenesisSwarmConsole({
 
       {/* 6. Verified Live Preview Ready */}
       {(hasCanvas || stage === 'verified') && (
-        <div className="flex items-center gap-2 text-foreground/90">
-          <span className="text-emerald-400 font-bold text-xs">✓</span>
-          <span>Verified Live Preview Ready (Single React 18 #app root &amp; ErrorBoundary)</span>
+        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
+          <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
+          <span className="min-w-0 flex-1 break-words">Verified Live Preview Ready (Single React 18 #app root &amp; ErrorBoundary)</span>
         </div>
       )}
 
@@ -2758,6 +2773,11 @@ export default function AveriaAI() {
   const [selectedFileCode, setSelectedFileCode] = useState<string | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [copiedPromptIdx, setCopiedPromptIdx] = useState<number | null>(null);
+  const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<number, 'up' | 'down'>>({});
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameTitle, setRenameTitle] = useState('');
+  const [pinnedConvIds, setPinnedConvIds] = useState<string[]>([]);
   const activeAbortCtrlRef = useRef<AbortController | null>(null);
   const activeGeneratingConvIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -2952,6 +2972,7 @@ export default function AveriaAI() {
   const [swarmContract, setSwarmContract] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQueryHandled = useRef(false);
+  const handledProjectRef = useRef<string | null>(null);
   const mirrorPeer = searchParams.get('mirror') === 'peer' && scope.isJoint && !!scope.peerId;
   const [chatSearch, setChatSearch] = useState('');
   const [activeEngine, setActiveEngine] = useState<'Intelligence' | 'Synth' | 'Velo'>('Intelligence');
@@ -3003,6 +3024,52 @@ export default function AveriaAI() {
     if (convParam && convParam !== activeConvId) {
       selectConversation(convParam);
     }
+    const projectParam = searchParams.get('project');
+    if (projectParam && handledProjectRef.current !== projectParam) {
+      handledProjectRef.current = projectParam;
+      const environment: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
+      void (async () => {
+        const projects = await loadScopedProjects({ userId: user.id, environment });
+        const matched = projects.find(
+          (p) => p.id === projectParam || p.metadata?.project_id === projectParam,
+        );
+        if (!matched) return;
+        const meta = matched.metadata || {};
+        const convId = typeof meta.conversation_id === 'string' ? meta.conversation_id : null;
+        if (convId && convId !== activeConvId) {
+          void selectConversation(convId);
+        } else if (matched.content && !canvasContent) {
+          const maybeCode = extractCodeForPreview(matched.content) || matched.content;
+          if (maybeCode && /<html|<!DOCTYPE|export\s+default|function\s+\w+/i.test(maybeCode)) {
+            setCanvasContent(maybeCode);
+          }
+        }
+        const folderKey = typeof meta.folder_handle_key === 'string'
+          ? meta.folder_handle_key
+          : typeof meta.folder_name === 'string'
+            ? `folder:${meta.folder_name}`
+            : null;
+        if (folderKey) {
+          const handle = await getFolderHandleFromDB(folderKey);
+          if (handle) {
+            setLocalFolderHandle(handle);
+            setLocalFolderName(handle.name);
+            try {
+              const status = await (handle as any).queryPermission({ mode: 'readwrite' });
+              const granted = status === 'granted';
+              setFolderPermissionGranted(granted);
+              if (granted) {
+                scanLocalWorkspace(handle, 3).then((ctx) => { if (ctx) setWorkspaceContext(ctx); }).catch(() => {});
+              }
+            } catch {
+              setFolderPermissionGranted(false);
+            }
+          } else if (typeof meta.folder_name === 'string') {
+            setLocalFolderName(meta.folder_name);
+          }
+        }
+      })();
+    }
     if (!initialQueryHandled.current) {
       const q = searchParams.get('q');
       if (q) {
@@ -3014,6 +3081,18 @@ export default function AveriaAI() {
   }, [user, searchParams]);
 
   // Global AppShell sidebar bridge — react to shell-driven actions.
+  useEffect(() => {
+    const env: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
+    setPinnedConvIds(getPinnedConvIds(user?.id, env));
+    const onConvSync = () => {
+      setPinnedConvIds(getPinnedConvIds(user?.id, env));
+      void loadConversations();
+    };
+    window.addEventListener('averia:conv-changed', onConvSync);
+    return () => window.removeEventListener('averia:conv-changed', onConvSync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, scope.isJoint, scope.workspaceId]);
+
   useEffect(() => {
     const onNew = () => handleNewChat();
     const onSelect = (e: any) => { const id = e?.detail?.id; if (id) selectConversation(id); };
@@ -3114,21 +3193,32 @@ export default function AveriaAI() {
             }
           })();
         }
-        // === Auto-pipeline: push generated app/code into Creation vault (agentic / project) ===
-        const sig = `${activeConvId}::${code.slice(0, 80)}`;
-        if (user && !scope.isJoint && activeConvId && !savedProjectRef.current.has(sig)) {
+        // === Auto-pipeline: push generated app/code into Creation vault & local project index ===
+        const environment: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
+        const projectKey = activeConvId
+          || (localFolderName ? `local-folder:${localFolderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}` : `project-${Math.abs(hashCode(code.slice(0, 120))).toString(36)}`);
+        const sig = `${projectKey}::${code.slice(0, 80)}`;
+        if (user && !savedProjectRef.current.has(sig)) {
           savedProjectRef.current.add(sig);
-          const title = (lastAssistant.content.match(/^#\s+(.+)$/m)?.[1] || detectComponentName(code) || 'Untitled Project').slice(0, 80);
-          supabase.from('vault_items').insert({
-            user_id: user.id,
-            vault_type: 'agentic',
-            kind: 'project',
+          const title = (
+            lastAssistant.content.match(/^#\s+(.+)$/m)?.[1]
+            || detectComponentName(code)
+            || localFolderName
+            || 'Untitled Project'
+          ).slice(0, 80);
+          void persistScopedProject({
+            userId: user.id,
+            environment,
+            projectKey,
             title,
             content: code.slice(0, 4000),
-            media_url: null,
-            environment_context: 'personal',
-            metadata: { source: 'averia-ai', conversation_id: activeConvId, project_id: activeConvId },
-          }).then(() => window.dispatchEvent(new CustomEvent('averia:vault-changed')));
+            metadata: {
+              source: localFolderName ? 'local-folder' : 'averia-ai',
+              conversation_id: activeConvId,
+              local_folder: Boolean(localFolderName),
+              ...(localFolderName ? { folder_name: localFolderName, folder_handle_key: `folder:${localFolderName}` } : {}),
+            },
+          });
         }
       }
 
@@ -3349,6 +3439,8 @@ export default function AveriaAI() {
     setWrittenFiles([]);
     setSelectedFileCode(null);
     setSelectedFileName(null);
+    setFeedbackMap({});
+    setCopiedMsgIdx(null);
     clearFolderHandleFromDB(activeConvId);
   };
 
@@ -3359,6 +3451,7 @@ export default function AveriaAI() {
     setActiveConvId(convId);
     setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null);
     setSelectedFileCode(null); setSelectedFileName(null);
+    setFeedbackMap({}); setCopiedMsgIdx(null);
     if (mirrorPeer && scope.workspaceId && scope.peerId) {
       const { data, error } = await supabase.rpc('get_peer_ai_messages', {
         _workspace_id: scope.workspaceId, _target_user: scope.peerId, _conversation_id: convId,
@@ -3610,8 +3703,44 @@ export default function AveriaAI() {
       setLocalFolderName(dirHandle.name);
       setFolderPermissionGranted(true);
       await saveFolderHandleToDB(activeConvId, dirHandle);
+      const environment: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
+      const folderProjectKey = `local-folder:${dirHandle.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
+      void persistScopedProject({
+        userId: user?.id,
+        environment,
+        projectKey: folderProjectKey,
+        title: dirHandle.name,
+        content: `Local folder workspace: ${dirHandle.name}`,
+        metadata: {
+          source: 'local-folder',
+          local_folder: true,
+          folder_name: dirHandle.name,
+          folder_handle_key: `folder:${dirHandle.name}`,
+          conversation_id: activeConvId,
+        },
+      });
       scanLocalWorkspace(dirHandle, 3).then(ctx => {
-        if (ctx) setWorkspaceContext(ctx);
+        if (ctx) {
+          setWorkspaceContext(ctx);
+          const summary = ctx.fileTree.length
+            ? `Local folder (${ctx.fileTree.length} entries): ${ctx.fileTree.slice(0, 8).join(', ')}`
+            : `Local folder workspace: ${dirHandle.name}`;
+          void persistScopedProject({
+            userId: user?.id,
+            environment,
+            projectKey: folderProjectKey,
+            title: dirHandle.name,
+            content: summary,
+            metadata: {
+              source: 'local-folder',
+              local_folder: true,
+              folder_name: dirHandle.name,
+              folder_handle_key: `folder:${dirHandle.name}`,
+              conversation_id: activeConvId,
+              file_count: ctx.fileTree.length,
+            },
+          });
+        }
       }).catch(() => {});
       toast.success(`📁 Folder opened: ${dirHandle.name}`);
 
@@ -4628,6 +4757,23 @@ export default function AveriaAI() {
             if (scanned) {
               setWorkspaceContext(scanned);
             }
+            if (localFolderName) {
+              void persistScopedProject({
+                userId: user?.id,
+                environment: scope.isJoint ? 'joint' : 'personal',
+                projectKey: `local-folder:${localFolderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`,
+                title: localFolderName,
+                content: bundled.slice(0, 4000),
+                metadata: {
+                  source: 'local-folder',
+                  local_folder: true,
+                  folder_name: localFolderName,
+                  folder_handle_key: `folder:${localFolderName}`,
+                  conversation_id: activeConvId,
+                  file_count: allFiles.length,
+                },
+              });
+            }
           } catch (wErr) {
             console.error('Final swarm disk sync error:', wErr);
           }
@@ -4922,6 +5068,115 @@ export default function AveriaAI() {
   // Mobile: show either chat or preview
   const showChat = !isMobile || mobileView === 'chat';
   const showCanvas = !isMobile ? hasCanvas : (hasCanvas && mobileView === 'preview');
+  const activeConv = conversations.find(c => c.id === activeConvId) || null;
+  const isActiveConvPinned = Boolean(activeConvId && pinnedConvIds.includes(activeConvId));
+
+  const handleCopyFullThread = async () => {
+    if (messages.length === 0) {
+      toast.info('Nothing to copy yet');
+      return;
+    }
+    const text = messages.map(m => `${m.role === 'user' ? 'You' : 'Averia'}: ${m.content}`).join('\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied conversation');
+    } catch {
+      toast.error('Copy failed');
+    }
+  };
+
+  const handleExportThreadMd = () => {
+    if (messages.length === 0) {
+      toast.info('Nothing to export yet');
+      return;
+    }
+    const title = activeConv?.title || 'Averia Chat';
+    const md = `# ${title}\n\n` + messages.map(m => `### ${m.role === 'user' ? 'You' : 'Averia AI'}\n\n${m.content}`).join('\n\n---\n\n');
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'averia-chat'}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast.success('Exported markdown');
+  };
+
+  const chatHeaderMenu = !mirrorPeer ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-compact-pill
+          className="h-9 w-9 rounded-full bg-white/[0.06] hover:bg-white/[0.12] backdrop-blur-xl text-foreground/80 hover:text-foreground flex items-center justify-center transition"
+          aria-label="Chat actions"
+          title="Chat options"
+        >
+          <MoreHorizontal className="h-[18px] w-[18px]" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48 z-[120]">
+        <DropdownMenuItem onClick={handleNewChat}>
+          <Plus className="h-4 w-4 mr-2" /> New chat
+        </DropdownMenuItem>
+        {activeConvId && (
+          <>
+            <DropdownMenuItem
+              onClick={() => {
+                setRenameTitle(activeConv?.title || 'New Chat');
+                setRenameOpen(true);
+              }}
+            >
+              <Pencil className="h-4 w-4 mr-2" /> Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                const env: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
+                const next = togglePinnedConvId(user?.id, env, activeConvId);
+                setPinnedConvIds(next);
+                toast.success(next.includes(activeConvId) ? 'Chat pinned' : 'Chat unpinned');
+              }}
+            >
+              {isActiveConvPinned ? <PinOff className="h-4 w-4 mr-2" /> : <Pin className="h-4 w-4 mr-2" />}
+              {isActiveConvPinned ? 'Unpin' : 'Pin'}
+            </DropdownMenuItem>
+          </>
+        )}
+        <DropdownMenuItem onClick={() => void handleCopyFullThread()}>
+          <Copy className="h-4 w-4 mr-2" /> Copy chat
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={handleExportThreadMd}>
+          <Download className="h-4 w-4 mr-2" /> Export Markdown
+        </DropdownMenuItem>
+        {activeConvId && !scope.isJoint && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onClick={async () => {
+                const ok = await deleteScopedConversation({
+                  convId: activeConvId,
+                  userId: user.id,
+                  isJoint: scope.isJoint,
+                });
+                if (ok) {
+                  setConversations(prev => prev.filter(c => c.id !== activeConvId));
+                  handleNewChat();
+                  toast.success('Chat deleted');
+                } else {
+                  toast.error('Could not delete chat');
+                }
+              }}
+            >
+              <Trash2 className="h-4 w-4 mr-2" /> Delete chat
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
 
   return (
     <div className="h-full w-full flex flex-col">
@@ -4961,29 +5216,48 @@ export default function AveriaAI() {
           </SheetContent>
         </Sheet>
       )}
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden min-w-0">
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden min-w-0 max-w-full overflow-x-hidden">
 
         
         
-        {/* Mobile View Toggle */}
+        {/* Top Chat & Preview Blur-Bar Text Tabs */}
         {isMobile && hasCanvas && (
-          <div className="flex border-b border-border shrink-0 bg-card">
-            <button
-              onClick={() => setMobileView('chat')}
-              className={`flex-1 py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${mobileView === 'chat' ? 'text-primary border-b-2 border-primary bg-primary/5' : 'text-muted-foreground'}`}
-            >
-              <MessageSquare className="h-3.5 w-3.5" /> Chat
-            </button>
-            <button
-              onClick={() => setMobileView('preview')}
-              className={`flex-1 py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${mobileView === 'preview' ? 'text-primary border-b-2 border-primary bg-primary/5' : 'text-muted-foreground'}`}
-            >
-              <Eye className="h-3.5 w-3.5" /> Preview
-            </button>
+          <div className="sticky top-0 z-30 h-14 px-14 flex items-center justify-center gap-6 shrink-0 bg-background/70 backdrop-blur-xl border-b border-white/[0.06]">
+            {([
+              { id: 'chat', label: 'Chat' },
+              { id: 'preview', label: 'Preview' },
+            ] as const).map((tab) => {
+              const active = mobileView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-compact-pill
+                  onClick={() => setMobileView(tab.id)}
+                  className={`relative h-9 px-2 text-[13.5px] font-medium flex items-center justify-center transition-colors ${
+                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground/85'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {active && (
+                    <motion.span
+                      layoutId="averia-mobile-tab-indicator"
+                      className="absolute bottom-1 left-1.5 right-1.5 h-[2px] rounded-full bg-primary"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+            {chatHeaderMenu && (
+              <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                {chatHeaderMenu}
+              </div>
+            )}
           </div>
         )}
 
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
           {/* Inner sidebar removed — the global AppShell sidebar owns chat state. */}
 
 
@@ -4991,7 +5265,7 @@ export default function AveriaAI() {
 
           {/* Chat Area */}
           {showChat && (
-            <div className={`relative flex-1 flex flex-col min-w-0 overflow-hidden ${!isMobile && hasCanvas ? 'max-w-[50%]' : ''}`}>
+            <div className={`relative flex-1 flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${!isMobile && hasCanvas ? 'md:max-w-[50%]' : ''}`}>
               {/* Subtle violet-purple radial ambient glow derived from Averia AI logo */}
               <div
                 aria-hidden="true"
@@ -5023,7 +5297,12 @@ export default function AveriaAI() {
                 className="md:hidden pointer-events-none absolute inset-x-0 top-0 z-20 h-20 bg-gradient-to-b from-background via-background/85 to-transparent"
               />
 
-              {/* Inner page header removed — global chrome ([☰] + [DP]) owns the top bar. */}
+              {/* Top-right Gemini-style chat workspace menu */}
+              {!mirrorPeer && !(isMobile && hasCanvas) && chatHeaderMenu && (
+                <div className="absolute top-2.5 right-3 z-30">
+                  {chatHeaderMenu}
+                </div>
+              )}
               {mirrorPeer && (
                 <div className="relative z-10 h-12 flex items-center justify-end px-3 shrink-0">
                   <button
@@ -5052,19 +5331,19 @@ export default function AveriaAI() {
                   </motion.div>
                 </div>
               ) : (
-                <ScrollArea className="relative z-10 flex-1 min-h-0">
-                  <div className="container mx-auto px-3 sm:px-4 pt-12 pb-6 md:py-6 space-y-6">
-                    <div className="max-w-3xl mx-auto space-y-6">
+                <ScrollArea className="relative z-10 flex-1 min-h-0 min-w-0 max-w-full overflow-x-hidden">
+                  <div className="container mx-auto min-w-0 max-w-full overflow-x-hidden px-3 sm:px-4 pt-12 pb-6 md:py-6 space-y-6">
+                    <div className="max-w-3xl mx-auto w-full min-w-0 space-y-6">
 
                   {messages.map((msg, i) => (
                     <motion.div
                       key={i}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className={`group/msg relative flex gap-3 min-w-0 max-w-full ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      className={`group/msg relative flex gap-3 min-w-0 max-w-full overflow-x-hidden ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      <div className={`relative min-w-0 max-w-[85%] sm:max-w-[80%] break-words overflow-x-hidden rounded-2xl px-4 py-3 bg-transparent text-foreground ${
-                        msg.role === 'user' ? 'rounded-br-sm' : 'rounded-bl-sm'
+                      <div className={`relative min-w-0 break-words overflow-x-hidden rounded-2xl px-3 sm:px-4 py-3 bg-transparent text-foreground ${
+                        msg.role === 'user' ? 'max-w-[90%] sm:max-w-[80%] rounded-br-sm' : 'w-full max-w-full sm:max-w-[88%] rounded-bl-sm'
                       }`}>
                         {msg.role === 'assistant' ? (() => {
                           const projectFiles = extractProjectFiles(msg.content);
@@ -5171,6 +5450,95 @@ export default function AveriaAI() {
                               {extractMultimediaRequests(msg.content).map((req, idx) => (
                                 <MultimediaCard key={idx} type={req.type} title={req.title} />
                               ))}
+                              {!(isLoading && i === messages.length - 1) && !(isGeneratingApp && i === messages.length - 1) && (
+                                <div className="mt-2.5 flex items-center gap-1 not-prose">
+                                  <button
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(cleanedProse || msg.content || '');
+                                        setCopiedMsgIdx(i);
+                                        setTimeout(() => setCopiedMsgIdx(prev => (prev === i ? null : prev)), 1800);
+                                        toast.success('Copied response');
+                                      } catch {
+                                        toast.error('Copy failed');
+                                      }
+                                    }}
+                                    className="h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground/75 hover:text-foreground hover:bg-white/[0.07] transition-colors"
+                                    title="Copy response"
+                                    aria-label="Copy response"
+                                  >
+                                    {copiedMsgIdx === i ? (
+                                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                  {!mirrorPeer && (
+                                    <button
+                                      type="button"
+                                      data-compact-pill
+                                      disabled={isLoading}
+                                      onClick={() => {
+                                        const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
+                                        void sendMessage(precedingUser?.content || 'Regenerate the previous response');
+                                      }}
+                                      className="h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground/75 hover:text-foreground hover:bg-white/[0.07] disabled:opacity-40 transition-colors"
+                                      title="Regenerate response"
+                                      aria-label="Regenerate response"
+                                    >
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={() => {
+                                      const next = feedbackMap[i] === 'up' ? undefined : 'up';
+                                      setFeedbackMap(prev => {
+                                        const copy = { ...prev };
+                                        if (next) copy[i] = next;
+                                        else delete copy[i];
+                                        return copy;
+                                      });
+                                      if (next === 'up') toast.success('Thanks for the feedback');
+                                    }}
+                                    className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
+                                      feedbackMap[i] === 'up'
+                                        ? 'text-emerald-400 bg-white/[0.09]'
+                                        : 'text-muted-foreground/75 hover:text-foreground hover:bg-white/[0.07]'
+                                    }`}
+                                    title="Good response"
+                                    aria-label="Like response"
+                                  >
+                                    <ThumbsUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={() => {
+                                      const next = feedbackMap[i] === 'down' ? undefined : 'down';
+                                      setFeedbackMap(prev => {
+                                        const copy = { ...prev };
+                                        if (next) copy[i] = next;
+                                        else delete copy[i];
+                                        return copy;
+                                      });
+                                      if (next === 'down') toast.info('Feedback noted');
+                                    }}
+                                    className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
+                                      feedbackMap[i] === 'down'
+                                        ? 'text-rose-400 bg-white/[0.09]'
+                                        : 'text-muted-foreground/75 hover:text-foreground hover:bg-white/[0.07]'
+                                    }`}
+                                    title="Needs improvement"
+                                    aria-label="Dislike response"
+                                  >
+                                    <ThumbsDown className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           );
                         })() : (
@@ -5236,8 +5604,8 @@ export default function AveriaAI() {
                   ))}
 
                   {isLoading && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-start">
-                      <div className="bg-transparent rounded-2xl rounded-bl-sm px-4 py-3 flex-1 max-w-[85%] space-y-2.5">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-start min-w-0 max-w-full">
+                      <div className="bg-transparent rounded-2xl rounded-bl-sm px-3 sm:px-4 py-3 flex-1 min-w-0 max-w-full sm:max-w-[88%] break-words overflow-x-hidden space-y-2.5">
                         <div className="inline-flex items-center gap-2.5 text-sm text-muted-foreground">
                           <svg
                             width="22"
@@ -5721,25 +6089,38 @@ export default function AveriaAI() {
                 initial={isMobile ? { opacity: 0 } : { width: 0, opacity: 0 }}
                 animate={isMobile ? { opacity: 1 } : { width: '50%', opacity: 1 }}
                 exit={isMobile ? { opacity: 0 } : { width: 0, opacity: 0 }}
-                className={`border-l border-border bg-background flex flex-col overflow-hidden ${isMobile ? 'flex-1' : ''}`}
+                className={`border-l border-border bg-background flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${isMobile ? 'flex-1' : ''}`}
               >
                 {/* Canvas Header */}
-                <div className="h-12 border-b border-border flex items-center justify-between px-2 md:px-3 shrink-0 overflow-x-auto">
-                  <div className="flex items-center gap-1">
+                <div className="h-12 border-b border-white/[0.06] bg-background/75 backdrop-blur-xl flex items-center justify-between px-2 md:px-3 shrink-0 overflow-x-auto">
+                  <div className="flex items-center gap-3">
                     {canvasContent && (
                       <>
-                        <Button variant={canvasMode === 'preview' ? 'secondary' : 'ghost'} size="sm" className="h-7 text-xs gap-1" onClick={() => setCanvasMode('preview')}>
-                          <Eye className="h-3 w-3" /> <span className="hidden sm:inline">Preview</span>
-                        </Button>
-                        <Button variant={canvasMode === 'code' ? 'secondary' : 'ghost'} size="sm" className="h-7 text-xs gap-1" onClick={() => setCanvasMode('code')}>
-                          <Code className="h-3 w-3" /> <span className="hidden sm:inline">Code</span>
-                        </Button>
-                        <Button variant={canvasMode === 'files' ? 'secondary' : 'ghost'} size="sm" className="h-7 text-xs gap-1" onClick={() => setCanvasMode('files')}>
-                          <FileCode className="h-3 w-3" /> <span className="hidden sm:inline">Files</span>
-                        </Button>
-                        <Button variant={canvasMode === 'database' ? 'secondary' : 'ghost'} size="sm" className="h-7 text-xs gap-1" onClick={() => setCanvasMode('database')}>
-                          <span className="text-xs">🗄️</span> <span className="hidden sm:inline">Database</span>
-                        </Button>
+                        {([
+                          { id: 'preview', label: 'Preview', icon: <Eye className="h-3.5 w-3.5" /> },
+                          { id: 'code', label: 'Code', icon: <Code className="h-3.5 w-3.5" /> },
+                          { id: 'files', label: 'Files', icon: <FileCode className="h-3.5 w-3.5" /> },
+                          { id: 'database', label: 'Database', icon: <span className="text-xs">🗄️</span> },
+                        ] as const).map((tab) => {
+                          const active = canvasMode === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              data-compact-pill
+                              onClick={() => setCanvasMode(tab.id)}
+                              className={`relative h-9 px-1.5 text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                                active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground/85'
+                              }`}
+                            >
+                              {tab.icon}
+                              <span className="hidden sm:inline">{tab.label}</span>
+                              {active && (
+                                <span className="absolute bottom-0.5 left-1 right-1 h-[2px] rounded-full bg-primary" />
+                              )}
+                            </button>
+                          );
+                        })}
                       </>
                     )}
                     {canvasImageUrl && !canvasContent && (
@@ -6124,6 +6505,58 @@ export default function AveriaAI() {
           </AnimatePresence>
         </div>
       </div>
+      <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">Rename chat</DialogTitle>
+            <DialogDescription>Choose a new name for this conversation.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!activeConvId) return;
+              const clean = renameTitle.trim();
+              if (!clean) return;
+              const ok = await renameScopedConversation({
+                convId: activeConvId,
+                title: clean,
+                isJoint: scope.isJoint,
+              });
+              if (ok) {
+                setConversations(prev => prev.map(c => c.id === activeConvId ? { ...c, title: clean } : c));
+                toast.success('Chat renamed');
+                setRenameOpen(false);
+              } else {
+                toast.error('Could not rename chat');
+              }
+            }}
+            className="space-y-4"
+          >
+            <input
+              autoFocus
+              value={renameTitle}
+              onChange={(e) => setRenameTitle(e.target.value)}
+              placeholder="Conversation title"
+              className="w-full h-10 px-3 rounded-lg bg-secondary/50 border border-border text-sm text-foreground outline-none focus:ring-2 focus:ring-primary/50"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-muted-foreground hover:bg-secondary/60 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition"
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
