@@ -198,10 +198,164 @@ export async function deleteScopedConversation(params: {
     if (error) return false;
   }
   removePinnedConvId(params.userId, environment, params.convId);
+  clearConversationFolderMeta(params.convId);
+  void clearStoredFolderHandle(`conv:${params.convId}`);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('averia:conv-changed'));
   }
   return true;
+}
+
+const FOLDER_IDB_NAME = 'averia_folder_vault';
+const FOLDER_IDB_STORE = 'folder_handles';
+const CONV_FOLDER_META_PREFIX = 'averia.conv_folder.v1.';
+
+export interface ConversationFolderMeta {
+  folderName: string;
+  fileTree: string[];
+  fileCount: number;
+  attachedAt: string;
+}
+
+export function getConversationFolderMeta(convId: string | null): ConversationFolderMeta | null {
+  if (typeof window === 'undefined' || !convId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${CONV_FOLDER_META_PREFIX}${convId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.folderName !== 'string') return null;
+    return parsed as ConversationFolderMeta;
+  } catch {
+    return null;
+  }
+}
+
+export function setConversationFolderMeta(convId: string | null, meta: ConversationFolderMeta): void {
+  if (typeof window === 'undefined' || !convId) return;
+  try {
+    window.localStorage.setItem(`${CONV_FOLDER_META_PREFIX}${convId}`, JSON.stringify(meta));
+  } catch {}
+}
+
+export function clearConversationFolderMeta(convId: string | null): void {
+  if (typeof window === 'undefined' || !convId) return;
+  try {
+    window.localStorage.removeItem(`${CONV_FOLDER_META_PREFIX}${convId}`);
+  } catch {}
+}
+
+function openFolderHandleDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(FOLDER_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(FOLDER_IDB_STORE)) {
+        db.createObjectStore(FOLDER_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveStoredFolderHandle(
+  keyOrConvId: string | null,
+  handle: FileSystemDirectoryHandle,
+): Promise<void> {
+  try {
+    const db = await openFolderHandleDB();
+    const tx = db.transaction(FOLDER_IDB_STORE, 'readwrite');
+    const store = tx.objectStore(FOLDER_IDB_STORE);
+    if (keyOrConvId) {
+      store.put(handle, `conv:${keyOrConvId}`);
+      store.put(handle, keyOrConvId);
+    } else {
+      store.put(handle, 'draft');
+    }
+    if (handle?.name) store.put(handle, `folder:${handle.name}`);
+    await new Promise((res, rej) => {
+      tx.oncomplete = () => res(undefined);
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch {}
+}
+
+export async function getStoredFolderHandle(keyOrConvId: string | null): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    const db = await openFolderHandleDB();
+    const tx = db.transaction(FOLDER_IDB_STORE, 'readonly');
+    const store = tx.objectStore(FOLDER_IDB_STORE);
+    return new Promise((resolve) => {
+      if (!keyOrConvId) {
+        const draftReq = store.get('draft');
+        draftReq.onsuccess = () => resolve(draftReq.result || null);
+        draftReq.onerror = () => resolve(null);
+        return;
+      }
+      const prefixedReq = store.get(`conv:${keyOrConvId}`);
+      prefixedReq.onsuccess = () => {
+        if (prefixedReq.result) return resolve(prefixedReq.result);
+        const directReq = store.get(keyOrConvId);
+        directReq.onsuccess = () => resolve(directReq.result || null);
+        directReq.onerror = () => resolve(null);
+      };
+      prefixedReq.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function clearStoredFolderHandle(keyOrConvId: string | null): Promise<void> {
+  try {
+    const db = await openFolderHandleDB();
+    const tx = db.transaction(FOLDER_IDB_STORE, 'readwrite');
+    const store = tx.objectStore(FOLDER_IDB_STORE);
+    if (keyOrConvId) {
+      store.delete(`conv:${keyOrConvId}`);
+      store.delete(keyOrConvId);
+    }
+    store.delete('draft');
+    store.delete('lastActiveFolderHandle');
+    await new Promise((res) => {
+      tx.oncomplete = () => res(undefined);
+      tx.onerror = () => res(undefined);
+    });
+  } catch {}
+}
+
+const IGNORED_FOLDER_DIRS = new Set([
+  'node_modules', '.git', '.next', 'dist', 'build', '.cache', '.vscode', '.idea', 'coverage', '.turbo',
+]);
+
+export async function listFolderDirectoryEntries(
+  rootHandle: FileSystemDirectoryHandle,
+  maxDepth = 3,
+): Promise<{ fileTree: string[]; fileHandles: Record<string, FileSystemFileHandle> }> {
+  const fileTree: string[] = [];
+  const fileHandles: Record<string, FileSystemFileHandle> = {};
+
+  async function walk(handle: FileSystemDirectoryHandle, currentPath: string, depth: number) {
+    if (depth > maxDepth || fileTree.length >= 120) return;
+    for await (const [name, entry] of (handle as any).entries()) {
+      if (fileTree.length >= 120) break;
+      const entryPath = currentPath ? `${currentPath}/${name}` : name;
+      if (entry.kind === 'directory') {
+        if (IGNORED_FOLDER_DIRS.has(name) || name.startsWith('.')) continue;
+        fileTree.push(`${entryPath}/`);
+        await walk(entry as FileSystemDirectoryHandle, entryPath, depth + 1);
+      } else if (entry.kind === 'file') {
+        fileTree.push(entryPath);
+        fileHandles[entryPath] = entry as FileSystemFileHandle;
+      }
+    }
+  }
+
+  try {
+    await walk(rootHandle, '', 1);
+  } catch {}
+
+  return { fileTree, fileHandles };
 }
 
 export interface ScopedProjectRecord {

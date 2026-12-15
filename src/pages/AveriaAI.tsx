@@ -24,6 +24,12 @@ import {
   togglePinnedConvId,
   renameScopedConversation,
   deleteScopedConversation,
+  saveStoredFolderHandle,
+  getStoredFolderHandle,
+  clearStoredFolderHandle,
+  getConversationFolderMeta,
+  setConversationFolderMeta,
+  clearConversationFolderMeta,
 } from '@/lib/averiaChat';
 import {
   getAllAvailableGeminiKeys,
@@ -95,6 +101,9 @@ export interface GenesisTelemetry {
   stage?: GenesisPipelineStage;
   repairAttempts?: number;
   verifyOk?: boolean;
+  userPrompt?: string;
+  brandTitle?: string;
+  builtFiles?: string[];
 }
 
 interface Message {
@@ -163,84 +172,11 @@ interface ParsedProjectFile {
 }
 
 // ==========================================
-// IndexedDB Directory Handle Persistence
+// IndexedDB Directory Handle Persistence (delegated to shared averiaChat helpers)
 // ==========================================
-const IDB_NAME = 'averia_folder_vault';
-const IDB_STORE = 'folder_handles';
-
-function openFolderDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function saveFolderHandleToDB(convId: string | null, handle: FileSystemDirectoryHandle): Promise<void> {
-  try {
-    const db = await openFolderDB();
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_STORE);
-    if (convId) store.put(handle, convId);
-    if (handle?.name) store.put(handle, `folder:${handle.name}`);
-    store.put(handle, 'lastActiveFolderHandle');
-    await new Promise((res, rej) => {
-      tx.oncomplete = () => res(undefined);
-      tx.onerror = () => rej(tx.error);
-    });
-  } catch (err) {
-    console.warn('[IDB] saveFolderHandle error:', err);
-  }
-}
-
-async function getFolderHandleFromDB(convId: string | null): Promise<FileSystemDirectoryHandle | null> {
-  try {
-    const db = await openFolderDB();
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const store = tx.objectStore(IDB_STORE);
-    return new Promise((resolve) => {
-      if (convId) {
-        const req = store.get(convId);
-        req.onsuccess = () => {
-          if (req.result) return resolve(req.result);
-          const lastReq = store.get('lastActiveFolderHandle');
-          lastReq.onsuccess = () => resolve(lastReq.result || null);
-          lastReq.onerror = () => resolve(null);
-        };
-        req.onerror = () => resolve(null);
-      } else {
-        const lastReq = store.get('lastActiveFolderHandle');
-        lastReq.onsuccess = () => resolve(lastReq.result || null);
-        lastReq.onerror = () => resolve(null);
-      }
-    });
-  } catch (err) {
-    console.warn('[IDB] getFolderHandle error:', err);
-    return null;
-  }
-}
-
-async function clearFolderHandleFromDB(convId: string | null): Promise<void> {
-  try {
-    const db = await openFolderDB();
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    const store = tx.objectStore(IDB_STORE);
-    if (convId) store.delete(convId);
-    store.delete('lastActiveFolderHandle');
-    await new Promise((res) => {
-      tx.oncomplete = () => res(undefined);
-      tx.onerror = () => res(undefined);
-    });
-  } catch (err) {
-    console.warn('[IDB] clearFolderHandle error:', err);
-  }
-}
+const saveFolderHandleToDB = saveStoredFolderHandle;
+const getFolderHandleFromDB = getStoredFolderHandle;
+const clearFolderHandleFromDB = clearStoredFolderHandle;
 
 // ==========================================
 // Local Workspace Scanning for Context
@@ -2079,6 +2015,7 @@ function AntigravityFileOpsCard({
   scannedFilesCount = 0,
   genesisStage,
   repairAttempts = 0,
+  userPrompt,
 }: {
   files: ParsedProjectFile[];
   workspaceName?: string | null;
@@ -2090,10 +2027,14 @@ function AntigravityFileOpsCard({
   scannedFilesCount?: number;
   genesisStage?: GenesisPipelineStage | null;
   repairAttempts?: number;
+  userPrompt?: string;
 }) {
   if (files.length === 0 && !isLiveStreaming) return null;
 
   const hasHtml = files.some(f => f.path.endsWith('.html'));
+  const taskGoal = userPrompt
+    ? deriveGenesisTaskPlan(userPrompt, workspaceName).headline
+    : null;
   const stageOrder: Record<GenesisPipelineStage, number> = {
     planning: 1,
     generating: 2,
@@ -2120,10 +2061,12 @@ function AntigravityFileOpsCard({
               {isLiveStreaming ? (
                 <span className="text-primary font-medium flex items-center gap-1">
                   <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-ping" />
-                  Synthesizing Multi-File Project Architecture...
+                  {taskGoal ? `Building: ${taskGoal}` : 'Synthesizing Multi-File Project Architecture...'}
                 </span>
               ) : (
-                `Autonomous Genesis Synthesizer · ${files.length} production file${files.length > 1 ? 's' : ''}`
+                taskGoal
+                  ? `${taskGoal} · ${files.length} production file${files.length > 1 ? 's' : ''}`
+                  : `Autonomous Genesis Synthesizer · ${files.length} production file${files.length > 1 ? 's' : ''}`
               )}
             </div>
           </div>
@@ -2551,6 +2494,64 @@ TOPOLOGICAL LOAD ORDER IN index.html:
 ==========================================================`;
 }
 
+function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null): {
+  headline: string;
+  steps: Array<{ id: string; label: string; minStage: number }>;
+} {
+  const raw = (prompt || '').replace(/\s+/g, ' ').trim();
+  const cleanedGoal = raw
+    .replace(/^(please\s+)?(build|create|make|design|develop|generate|code|fix|update|modify)\s+(me\s+)?(a|an|the)?\s*/i, '')
+    .trim();
+  const shortGoal = cleanedGoal ? cleanedGoal.slice(0, 72) + (cleanedGoal.length > 72 ? '…' : '') : 'Full-Stack Web Application';
+  const lower = raw.toLowerCase();
+
+  const featureHints: string[] = [];
+  if (/\b(auth|login|signup|account|profile)\b/.test(lower)) featureHints.push('authentication & user flow');
+  if (/\b(dashboard|analytics|chart|metric|kpi|admin)\b/.test(lower)) featureHints.push('interactive analytics & KPI views');
+  if (/\b(cart|shop|store|ecommerce|e-commerce|checkout|product)\b/.test(lower)) featureHints.push('catalog, cart & checkout flow');
+  if (/\b(game|arcade|score|level|canvas|player)\b/.test(lower)) featureHints.push('game loop, physics & HUD controls');
+  if (/\b(db|database|crud|storage|save|backend|api)\b/.test(lower)) featureHints.push('persistent state & data schema');
+  if (/\b(responsive|mobile|dark|theme|landing|portfolio|saas)\b/.test(lower)) featureHints.push('responsive layout & design system');
+
+  const uiFocus = featureHints.length > 0
+    ? featureHints.slice(0, 2).join(' + ')
+    : 'multi-page layout, components & interactive state';
+
+  const isRepair = /\b(fix|repair|bug|error|update|edit|add|enhance|refactor)\b/i.test(lower);
+
+  return {
+    headline: shortGoal,
+    steps: [
+      {
+        id: 'plan',
+        label: localFolderName
+          ? `Inspect workspace "${localFolderName}" & plan architecture for ${shortGoal}`
+          : `Architect route contract & module structure for ${shortGoal}`,
+        minStage: 1,
+      },
+      {
+        id: 'build',
+        label: isRepair
+          ? `Apply targeted module updates (${uiFocus})`
+          : `Synthesize production modules (${uiFocus})`,
+        minStage: 2,
+      },
+      {
+        id: 'audit',
+        label: 'Audit TypeScript, JSX syntax & cross-file route integrity',
+        minStage: 3,
+      },
+      {
+        id: 'deliver',
+        label: localFolderName
+          ? `Verify live preview & sync generated files to ${localFolderName}`
+          : 'Bundle Zero-CORS preview & finalize walkthrough',
+        minStage: 4,
+      },
+    ],
+  };
+}
+
 function GenesisSwarmConsole({
   workers = [],
   collaborationLogs = [],
@@ -2564,6 +2565,9 @@ function GenesisSwarmConsole({
   hasCanvas,
   stage,
   repairAttempts = 0,
+  userPrompt,
+  brandTitle,
+  builtFiles = [],
 }: {
   workers?: GenesisWorkerStatus[];
   collaborationLogs?: CollaborationLogEntry[];
@@ -2577,6 +2581,9 @@ function GenesisSwarmConsole({
   hasCanvas?: boolean;
   stage?: GenesisPipelineStage | null;
   repairAttempts?: number;
+  userPrompt?: string;
+  brandTitle?: string;
+  builtFiles?: string[];
   steps?: any[];
   files?: any[];
 }) {
@@ -2600,24 +2607,60 @@ function GenesisSwarmConsole({
 
   const doneCount = activeWorkers.filter(w => w.status === 'done').length;
   const isAllWorkersDone = doneCount === activeWorkers.length;
+  const isComplete = !isActive && (stage === 'verified' || hasCanvas || isAllWorkersDone);
+  const stageNumeric = stage === 'verified' ? 5 : stage === 'repairing' ? 4 : stage === 'auditing' ? 3 : stage === 'generating' ? 2 : isAllWorkersDone ? 4 : 1;
+  const taskPlan = deriveGenesisTaskPlan(userPrompt || brandTitle, localFolderName);
+  const displayFiles = builtFiles.length > 0
+    ? builtFiles
+    : activeWorkers.filter(w => w.lines > 0).map(w => w.targetFile);
 
   return (
-    <div className="my-2 min-w-0 max-w-full break-words overflow-x-hidden space-y-1 font-mono text-[11px] leading-relaxed select-none">
-      {/* 1. Dynamic Runtime Workspace Read */}
-      <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
-        <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
-        <span className="min-w-0 flex-1 break-words">
-          {localFolderName
-            ? `Read workspace: ${localFolderName} (${workspaceContext?.files?.length || 0} existing files scanned)`
-            : 'Initialized project architecture & runtime memory'}
+    <div className="my-2.5 min-w-0 max-w-full break-words overflow-x-hidden rounded-2xl border border-white/[0.08] bg-card/85 backdrop-blur-xl p-3.5 sm:p-4 space-y-3 text-xs leading-relaxed shadow-lg not-prose">
+      {/* Antigravity-style Dynamic Task Header */}
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-white/[0.06] min-w-0 max-w-full">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-mono uppercase tracking-wider text-muted-foreground">
+            <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${isComplete ? 'bg-emerald-400' : 'bg-primary animate-pulse'}`} />
+            <span>{isComplete ? 'Walkthrough · Task Completed' : 'Genesis Task · 10-Subagent Swarm'}</span>
+          </div>
+          <div className="text-[13px] font-semibold text-foreground break-words">
+            {taskPlan.headline}
+          </div>
+        </div>
+        <span className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium border ${
+          isComplete
+            ? 'bg-white/[0.06] border-white/[0.1] text-zinc-200'
+            : 'bg-primary/15 border-primary/30 text-primary'
+        }`}>
+          {isComplete ? `✓ ${doneCount}/${activeWorkers.length} Agents` : `${doneCount}/${activeWorkers.length} Running`}
         </span>
       </div>
 
-      {/* 2. Dynamic 10-Agent Live Activity Stream */}
-      <div className="space-y-0.5 min-w-0 max-w-full">
+      {/* Prompt-Derived Dynamic Task Steps */}
+      <div className="space-y-1.5 min-w-0 max-w-full">
+        {taskPlan.steps.map((step) => {
+          const done = isComplete || stageNumeric > step.minStage;
+          const active = !done && isActive && stageNumeric === step.minStage;
+          return (
+            <div key={step.id} className="flex items-start gap-2 text-[11.5px] min-w-0 max-w-full break-words">
+              <span className={`shrink-0 font-mono mt-0.5 ${
+                done ? 'text-emerald-400' : active ? 'text-sky-400 animate-spin' : 'text-muted-foreground/45'
+              }`}>
+                {done ? '✓' : active ? '◌' : '○'}
+              </span>
+              <span className={`min-w-0 flex-1 break-words ${done ? 'text-foreground/90' : active ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>
+                {step.label}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Collapsible 10-Agent Live Activity Stream */}
+      <div className="space-y-1 pt-1 border-t border-white/[0.05] font-mono text-[11px] min-w-0 max-w-full">
         <div
           onClick={() => setExpanded(!expanded)}
-          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/90 transition-colors min-w-0 max-w-full"
+          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/85 transition-colors min-w-0 max-w-full"
         >
           <div className="flex items-center gap-2 min-w-0 overflow-x-hidden">
             {isAllWorkersDone ? (
@@ -2627,7 +2670,7 @@ function GenesisSwarmConsole({
             ) : (
               <span className="text-muted-foreground/40 text-xs shrink-0">○</span>
             )}
-            <span className="font-medium truncate">Parallel 10-Subagent Swarm Synthesis</span>
+            <span className="font-medium truncate">Parallel 10-Subagent Execution</span>
             <span className="text-[10px] text-muted-foreground shrink-0">({doneCount}/{activeWorkers.length})</span>
           </div>
           <span className="text-[10px] text-muted-foreground/60 transition-transform duration-150 shrink-0 ml-1">
@@ -2636,7 +2679,7 @@ function GenesisSwarmConsole({
         </div>
 
         {expanded && (
-          <div className="pl-3 sm:pl-4 space-y-0.5 border-l border-border/20 ml-1.5 py-0.5 min-w-0 max-w-full overflow-x-hidden">
+          <div className="pl-3 sm:pl-4 space-y-0.5 border-l border-border/30 ml-1.5 py-0.5 min-w-0 max-w-full overflow-x-hidden">
             {activeWorkers.map((w) => (
               <div key={w.role} className="flex items-center justify-between py-0.5 text-[11px] min-w-0 max-w-full break-words gap-2 overflow-x-hidden">
                 <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
@@ -2651,14 +2694,14 @@ function GenesisSwarmConsole({
                       <span className="text-muted-foreground/30">○</span>
                     )}
                   </span>
-                  <span className="text-foreground/80 font-medium truncate max-w-[44%] sm:max-w-none shrink-0">{w.name}</span>
+                  <span className="text-foreground/85 font-medium truncate max-w-[44%] sm:max-w-none shrink-0">{w.name}</span>
                   <span className="text-muted-foreground/40 shrink-0">·</span>
                   <span className="text-muted-foreground/80 truncate min-w-0 flex-1">
                     {w.currentAction || w.targetFile}
                   </span>
                 </div>
                 {w.lines > 0 && (
-                  <span className="text-[10px] text-muted-foreground/60 shrink-0 ml-1">
+                  <span className="text-[10px] text-muted-foreground/70 shrink-0 ml-1">
                     +{w.lines}L
                   </span>
                 )}
@@ -2668,49 +2711,32 @@ function GenesisSwarmConsole({
         )}
       </div>
 
-      {/* 3. Re-Reading & Running Sandbox Build Audit */}
-      {(stage === 'auditing' || stage === 'repairing' || stage === 'verified' || isAllWorkersDone) && (
-        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
-          {stage === 'auditing' ? (
-            <span className="text-sky-400 animate-spin text-xs shrink-0">◌</span>
-          ) : (
-            <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
+      {/* Completion Summary / Walkthrough */}
+      {isComplete && (
+        <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] p-2.5 sm:p-3 space-y-2 min-w-0 max-w-full break-words overflow-x-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-semibold text-foreground">Summary of Changes</span>
+            <span className="text-muted-foreground font-mono text-[10px]">
+              {repairAttempts > 0 ? `Verified after ${repairAttempts} auto-repair pass${repairAttempts > 1 ? 'es' : ''}` : 'Verified · 0 defects'}
+            </span>
+          </div>
+          <p className="text-[11.5px] text-muted-foreground break-words">
+            Built <span className="text-foreground font-medium">{taskPlan.headline}</span> across{' '}
+            <span className="text-foreground font-medium">{displayFiles.length || activeWorkers.length}</span> module{displayFiles.length === 1 ? '' : 's'}
+            {localFolderName ? ` and synced to "${localFolderName}"` : ' with interactive live preview ready'}.
+          </p>
+          {displayFiles.length > 0 && (
+            <div className="flex flex-wrap gap-1 min-w-0 max-w-full">
+              {displayFiles.slice(0, 10).map((fPath) => (
+                <span
+                  key={fPath}
+                  className="inline-flex items-center rounded-md bg-white/[0.05] border border-white/[0.08] px-1.5 py-0.5 text-[10px] font-mono text-zinc-300 max-w-full truncate"
+                >
+                  {fPath}
+                </span>
+              ))}
+            </div>
           )}
-          <span className="min-w-0 flex-1 break-words">Re-Reading &amp; Running Sandbox Build Audit (TypeScript, JSX &amp; Route Contract)</span>
-        </div>
-      )}
-
-      {/* 4. Auto-Repairing Issues (if any) */}
-      {(stage === 'repairing' || stage === 'verified' || repairAttempts > 0) && (
-        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
-          {stage === 'repairing' ? (
-            <span className="text-amber-400 animate-spin text-xs shrink-0">◌</span>
-          ) : (
-            <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
-          )}
-          <span className="min-w-0 flex-1 break-words">
-            {repairAttempts > 0
-              ? `Auto-Repaired failing modules (${repairAttempts} pass${repairAttempts > 1 ? 'es' : ''})`
-              : 'Auto-Repairing Issues (0 defects remaining)'}
-          </span>
-        </div>
-      )}
-
-      {/* 5. Dynamic Runtime Disk Sync Event */}
-      {(diskStatus || stage === 'verified' || isAllWorkersDone) && (
-        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
-          <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
-          <span className="min-w-0 flex-1 break-words">
-            {diskStatus || (localFolderName ? `Synced all modules to ${localFolderName}` : 'Synced all modules to in-memory workspace')}
-          </span>
-        </div>
-      )}
-
-      {/* 6. Verified Live Preview Ready */}
-      {(hasCanvas || stage === 'verified') && (
-        <div className="flex items-start gap-2 text-foreground/90 min-w-0 max-w-full break-words">
-          <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
-          <span className="min-w-0 flex-1 break-words">Verified Live Preview Ready (Single React 18 #app root &amp; ErrorBoundary)</span>
         </div>
       )}
 
@@ -2918,25 +2944,46 @@ export default function AveriaAI() {
     refreshDetectedKeys();
   }, [refreshDetectedKeys]);
 
-  // Restore folder handle from IndexedDB on conversation select or mount
+  // Restore per-conversation attached folder handle & metadata strictly for activeConvId
   useEffect(() => {
     let isMounted = true;
+    const savedMeta = getConversationFolderMeta(activeConvId);
+    setLocalFolderHandle(null);
+    setLocalFolderName(savedMeta?.folderName || null);
+    setFolderPermissionGranted(!savedMeta);
+    setWrittenFiles([]);
+    setWorkspaceContext(
+      savedMeta
+        ? { folderName: savedMeta.folderName, fileTree: savedMeta.fileTree || [], files: [] }
+        : null,
+    );
+
     (async () => {
       try {
         const handle = await getFolderHandleFromDB(activeConvId);
-        if (handle && isMounted) {
+        if (!isMounted) return;
+        if (handle) {
           setLocalFolderHandle(handle);
           setLocalFolderName(handle.name);
           try {
             const status = await (handle as any).queryPermission({ mode: 'readwrite' });
-            if (isMounted) {
-              const isGranted = status === 'granted';
-              setFolderPermissionGranted(isGranted);
-              if (isGranted) {
-                scanLocalWorkspace(handle, 3).then(ctx => {
-                  if (ctx && isMounted) setWorkspaceContext(ctx);
-                }).catch(() => {});
-              }
+            if (!isMounted) return;
+            const isGranted = status === 'granted';
+            setFolderPermissionGranted(isGranted);
+            if (isGranted) {
+              scanLocalWorkspace(handle, 3).then(ctx => {
+                if (ctx && isMounted) {
+                  setWorkspaceContext(ctx);
+                  if (activeConvId) {
+                    setConversationFolderMeta(activeConvId, {
+                      folderName: handle.name,
+                      fileTree: ctx.fileTree.slice(0, 60),
+                      fileCount: ctx.fileTree.length,
+                      attachedAt: savedMeta?.attachedAt || new Date().toISOString(),
+                    });
+                  }
+                }
+              }).catch(() => {});
             }
           } catch {
             if (isMounted) setFolderPermissionGranted(false);
@@ -3186,6 +3233,15 @@ export default function AveriaAI() {
 
               if (savedList.length > 0) {
                 setWrittenFiles(savedList);
+                if (activeConvId && localFolderName) {
+                  const mergedTree = Array.from(new Set([...(workspaceContext?.fileTree || []), ...savedList])).slice(0, 60);
+                  setConversationFolderMeta(activeConvId, {
+                    folderName: localFolderName,
+                    fileTree: mergedTree,
+                    fileCount: mergedTree.length,
+                    attachedAt: new Date().toISOString(),
+                  });
+                }
                 toast.success(`📁 Saved ${savedList.length} files (${savedList.slice(0, 3).join(', ')}${savedList.length > 3 ? '...' : ''}) to ${localFolderName}`);
               }
             } catch (e) {
@@ -3200,6 +3256,8 @@ export default function AveriaAI() {
         const sig = `${projectKey}::${code.slice(0, 80)}`;
         if (user && !savedProjectRef.current.has(sig)) {
           savedProjectRef.current.add(sig);
+          const parsedPaths = extractProjectFiles(lastAssistant.content).map(f => f.path);
+          const mergedTree = Array.from(new Set([...(workspaceContext?.fileTree || []), ...parsedPaths])).slice(0, 60);
           const title = (
             lastAssistant.content.match(/^#\s+(.+)$/m)?.[1]
             || detectComponentName(code)
@@ -3216,6 +3274,8 @@ export default function AveriaAI() {
               source: localFolderName ? 'local-folder' : 'averia-ai',
               conversation_id: activeConvId,
               local_folder: Boolean(localFolderName),
+              file_count: mergedTree.length,
+              file_tree: mergedTree,
               ...(localFolderName ? { folder_name: localFolderName, folder_handle_key: `folder:${localFolderName}` } : {}),
             },
           });
@@ -3378,6 +3438,33 @@ export default function AveriaAI() {
       setActiveConvId(conv.id);
       setMessages([]);
       setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null);
+      if (localFolderHandle) {
+        void saveFolderHandleToDB(conv.id, localFolderHandle);
+        setConversationFolderMeta(conv.id, {
+          folderName: localFolderHandle.name,
+          fileTree: (workspaceContext?.fileTree || []).slice(0, 60),
+          fileCount: workspaceContext?.fileTree?.length || 0,
+          attachedAt: new Date().toISOString(),
+        });
+        void persistScopedProject({
+          userId: user?.id,
+          environment: scope.isJoint ? 'joint' : 'personal',
+          projectKey: `local-folder:${localFolderHandle.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`,
+          title: localFolderHandle.name,
+          content: workspaceContext?.fileTree?.length
+            ? `Local folder (${workspaceContext.fileTree.length} entries): ${workspaceContext.fileTree.slice(0, 8).join(', ')}`
+            : `Local folder workspace: ${localFolderHandle.name}`,
+          metadata: {
+            source: 'local-folder',
+            local_folder: true,
+            folder_name: localFolderHandle.name,
+            folder_handle_key: `folder:${localFolderHandle.name}`,
+            conversation_id: conv.id,
+            file_count: workspaceContext?.fileTree?.length || 0,
+            file_tree: (workspaceContext?.fileTree || []).slice(0, 60),
+          },
+        });
+      }
       window.dispatchEvent(new CustomEvent('averia:conv-changed'));
       return conv.id;
     } catch (err) {
@@ -3432,16 +3519,17 @@ export default function AveriaAI() {
     }
     setPreviewError(null);
     setMobileView('chat');
-    // Clear local folder on new chat so old folder never persists across sessions
+    // Reset transient UI state for blank new chat without deleting the previous chat's persisted folder
     setLocalFolderHandle(null);
     setLocalFolderName(null);
     setFolderPermissionGranted(true);
     setWrittenFiles([]);
+    setWorkspaceContext(null);
     setSelectedFileCode(null);
     setSelectedFileName(null);
     setFeedbackMap({});
     setCopiedMsgIdx(null);
-    clearFolderHandleFromDB(activeConvId);
+    void clearFolderHandleFromDB(null);
   };
 
   const selectConversation = async (convId: string) => {
@@ -3703,6 +3791,14 @@ export default function AveriaAI() {
       setLocalFolderName(dirHandle.name);
       setFolderPermissionGranted(true);
       await saveFolderHandleToDB(activeConvId, dirHandle);
+      if (activeConvId) {
+        setConversationFolderMeta(activeConvId, {
+          folderName: dirHandle.name,
+          fileTree: [],
+          fileCount: 0,
+          attachedAt: new Date().toISOString(),
+        });
+      }
       const environment: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
       const folderProjectKey = `local-folder:${dirHandle.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
       void persistScopedProject({
@@ -3722,6 +3818,14 @@ export default function AveriaAI() {
       scanLocalWorkspace(dirHandle, 3).then(ctx => {
         if (ctx) {
           setWorkspaceContext(ctx);
+          if (activeConvId) {
+            setConversationFolderMeta(activeConvId, {
+              folderName: dirHandle.name,
+              fileTree: ctx.fileTree.slice(0, 60),
+              fileCount: ctx.fileTree.length,
+              attachedAt: new Date().toISOString(),
+            });
+          }
           const summary = ctx.fileTree.length
             ? `Local folder (${ctx.fileTree.length} entries): ${ctx.fileTree.slice(0, 8).join(', ')}`
             : `Local folder workspace: ${dirHandle.name}`;
@@ -3738,6 +3842,7 @@ export default function AveriaAI() {
               folder_handle_key: `folder:${dirHandle.name}`,
               conversation_id: activeConvId,
               file_count: ctx.fileTree.length,
+              file_tree: ctx.fileTree.slice(0, 60),
             },
           });
         }
@@ -3773,14 +3878,27 @@ export default function AveriaAI() {
   };
 
   const handleReconnectFolder = async () => {
-    if (!localFolderHandle) return;
+    if (!localFolderHandle) {
+      await handleOpenFolder();
+      return;
+    }
     try {
       const status = await (localFolderHandle as any).requestPermission({ mode: 'readwrite' });
       if (status === 'granted') {
         setFolderPermissionGranted(true);
         await saveFolderHandleToDB(activeConvId, localFolderHandle);
         scanLocalWorkspace(localFolderHandle, 3).then(ctx => {
-          if (ctx) setWorkspaceContext(ctx);
+          if (ctx) {
+            setWorkspaceContext(ctx);
+            if (activeConvId) {
+              setConversationFolderMeta(activeConvId, {
+                folderName: localFolderHandle.name,
+                fileTree: ctx.fileTree.slice(0, 60),
+                fileCount: ctx.fileTree.length,
+                attachedAt: new Date().toISOString(),
+              });
+            }
+          }
         }).catch(() => {});
         toast.success(`📁 Reconnected to ${localFolderName}!`);
       } else {
@@ -3798,8 +3916,9 @@ export default function AveriaAI() {
     setFolderPermissionGranted(true);
     setWrittenFiles([]);
     setWorkspaceContext(null);
+    clearConversationFolderMeta(activeConvId);
     await clearFolderHandleFromDB(activeConvId);
-    toast.info('📁 Folder detached from chat');
+    toast.info('Folder detached from chat');
   };
 
   // Surgical Single-File Self-Healing Loop (Zero Error 546)
@@ -4757,6 +4876,14 @@ export default function AveriaAI() {
             if (scanned) {
               setWorkspaceContext(scanned);
             }
+            if (activeConvId) {
+              setConversationFolderMeta(activeConvId, {
+                folderName: localFolderHandle.name,
+                fileTree: (scanned?.fileTree || allFiles.map(f => f.path)).slice(0, 60),
+                fileCount: scanned?.fileTree?.length || allFiles.length,
+                attachedAt: new Date().toISOString(),
+              });
+            }
             if (localFolderName) {
               void persistScopedProject({
                 userId: user?.id,
@@ -4770,7 +4897,8 @@ export default function AveriaAI() {
                   folder_name: localFolderName,
                   folder_handle_key: `folder:${localFolderName}`,
                   conversation_id: activeConvId,
-                  file_count: allFiles.length,
+                  file_count: scanned?.fileTree?.length || allFiles.length,
+                  file_tree: (scanned?.fileTree || allFiles.map(f => f.path)).slice(0, 60),
                 },
               });
             }
@@ -4795,6 +4923,9 @@ export default function AveriaAI() {
           stage: 'verified',
           repairAttempts: verifiedResult.repairAttempts,
           verifyOk: verifiedResult.verification.ok,
+          userPrompt: textContent,
+          brandTitle,
+          builtFiles: allFiles.map(f => f.path),
         };
 
         setMessages(prev => {
@@ -5328,6 +5459,21 @@ export default function AveriaAI() {
                     <h2 className="font-heading text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight bg-gradient-to-b from-white via-white to-purple-200/90 bg-clip-text text-transparent">
                       Command the Network, {userFirstName}
                     </h2>
+                    {selectedModel === 'genesis' && (
+                      <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.04] backdrop-blur-md px-3.5 py-1 text-[11.5px] text-zinc-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                        <span>Genesis IDE Active · 10-Subagent Swarm</span>
+                        {!localFolderName && (
+                          <button
+                            type="button"
+                            onClick={handleOpenFolder}
+                            className="inline-flex items-center gap-1 text-primary hover:underline font-medium ml-1"
+                          >
+                            <FolderOpen className="h-3 w-3" /> Open Folder
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </motion.div>
                 </div>
               ) : (
@@ -5350,6 +5496,8 @@ export default function AveriaAI() {
                           const hasFiles = projectFiles.length > 0;
                           const hasCodeBlocks = msg.content.includes('```');
                           const cleanedProse = hasCodeBlocks ? cleanProseFromCode(msg.content) : msg.content;
+                          const promptForMsg = msg.genesisTelemetry?.userPrompt
+                            || [...messages.slice(0, i)].reverse().find(m => m.role === 'user')?.content;
                           return (
                             <div className="prose dark:prose-invert max-w-none min-w-0 break-words overflow-x-hidden text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
                               {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && (
@@ -5372,6 +5520,7 @@ export default function AveriaAI() {
                                   scannedFilesCount={writtenFiles.length || 5}
                                   genesisStage={isLoading && i === messages.length - 1 ? genesisStage : (msg.genesisTelemetry?.stage || 'verified')}
                                   repairAttempts={isLoading && i === messages.length - 1 ? genesisRepairAttempts : (msg.genesisTelemetry?.repairAttempts || 0)}
+                                  userPrompt={promptForMsg}
                                   onOpenPreview={() => {
                                     const code = extractCodeForPreview(msg.content);
                                     if (code) {
@@ -5437,6 +5586,9 @@ export default function AveriaAI() {
                                   hasCanvas={msg.genesisTelemetry.hasCanvas ?? hasCanvas}
                                   stage={msg.genesisTelemetry.stage}
                                   repairAttempts={msg.genesisTelemetry.repairAttempts}
+                                  userPrompt={promptForMsg}
+                                  brandTitle={msg.genesisTelemetry.brandTitle}
+                                  builtFiles={msg.genesisTelemetry.builtFiles || projectFiles.map(f => f.path)}
                                   onRetry={() => {
                                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                                     if (lastUser?.content) sendMessage(lastUser.content);
@@ -5660,6 +5812,7 @@ export default function AveriaAI() {
                             hasCanvas={hasCanvas}
                             stage={genesisStage}
                             repairAttempts={genesisRepairAttempts}
+                            userPrompt={[...messages].reverse().find(m => m.role === 'user')?.content}
                             onRetry={() => {
                               const lastUser = [...messages].reverse().find(m => m.role === 'user');
                               if (lastUser?.content) sendMessage(lastUser.content);
@@ -5688,42 +5841,62 @@ export default function AveriaAI() {
               >
                 <div className="container mx-auto px-5 sm:px-4">
                 <div className="w-full max-w-2xl mx-auto">
-                  {/* Folder pill — Antigravity style, above input box */}
-                  {localFolderName && (
-                    <div className="flex items-center gap-2 mb-2 px-1">
-                      <div className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-mono flex-1 min-w-0 ${
-                        folderPermissionGranted
-                          ? 'bg-emerald-500/10 border border-emerald-500/25 text-emerald-400'
-                          : 'bg-amber-500/10 border border-amber-500/25 text-amber-400'
-                      }`}>
-                        <FolderOpen className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{localFolderName}</span>
-                        {!folderPermissionGranted && (
-                          <span className="text-[10px] text-amber-300 ml-1 font-sans">(Permission needed)</span>
-                        )}
+                  {/* Folder indicator — neutral Antigravity-style workspace bar */}
+                  {localFolderName && (() => {
+                    const folderFileCount = workspaceContext?.fileTree?.length ?? writtenFiles.length;
+                    const folderStatus = !folderPermissionGranted
+                      ? 'Permission needed'
+                      : writtenFiles.length > 0
+                        ? 'Synced to disk'
+                        : 'Workspace linked';
+                    return (
+                      <div className="mb-2 flex items-center justify-between gap-2 min-w-0 max-w-full rounded-xl border border-white/[0.08] bg-zinc-900/80 backdrop-blur-xl px-3 py-1.5 text-zinc-200 shadow-sm">
+                        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                          <div className="h-6 w-6 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0 text-zinc-300">
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                            <span className="text-xs font-medium text-zinc-100 truncate font-mono">
+                              {localFolderName}
+                            </span>
+                            <span className="text-zinc-600 shrink-0 hidden sm:inline">·</span>
+                            <span className={`text-[11px] truncate hidden sm:inline ${
+                              folderPermissionGranted ? 'text-zinc-400' : 'text-amber-300/90'
+                            }`}>
+                              {folderStatus}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="rounded-md bg-white/[0.06] border border-white/[0.07] px-1.5 py-0.5 text-[10.5px] font-mono text-zinc-300">
+                            {folderFileCount} {folderFileCount === 1 ? 'file' : 'files'}
+                          </span>
+                          {!folderPermissionGranted && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={handleReconnectFolder}
+                              className="h-6 text-[11px] gap-1 px-2 rounded-lg bg-white/[0.06] border-white/[0.12] text-zinc-200 hover:bg-white/[0.12] shrink-0"
+                              title="Re-grant read/write permission to folder"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Reconnect</span>
+                            </Button>
+                          )}
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={handleEjectFolder}
+                            className="h-6 w-6 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors shrink-0"
+                            title="Detach folder from chat"
+                            aria-label="Detach folder from chat"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      {!folderPermissionGranted && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={handleReconnectFolder}
-                          className="h-6 text-[11px] gap-1 px-2.5 rounded-full bg-amber-500/15 border-amber-500/30 text-amber-300 hover:bg-amber-500/25 shrink-0"
-                          title="Re-grant read/write permission to folder"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          <span>Reconnect</span>
-                        </Button>
-                      )}
-                      <button
-                        onClick={handleEjectFolder}
-                        className="h-6 w-6 rounded-full bg-secondary/60 hover:bg-destructive/20 hover:text-destructive flex items-center justify-center transition-colors shrink-0"
-                        title="Eject folder"
-                        aria-label="Eject folder"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  )}
+                    );
+                  })()}
                   {/* Attachment chips */}
                   {attachments.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 mb-2 px-1">
@@ -6092,8 +6265,8 @@ export default function AveriaAI() {
                 className={`border-l border-border bg-background flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${isMobile ? 'flex-1' : ''}`}
               >
                 {/* Canvas Header */}
-                <div className="h-12 border-b border-white/[0.06] bg-background/75 backdrop-blur-xl flex items-center justify-between px-2 md:px-3 shrink-0 overflow-x-auto">
-                  <div className="flex items-center gap-3">
+                <div className="h-12 border-b border-white/[0.06] bg-background/75 backdrop-blur-xl flex items-center justify-between gap-2 px-2.5 md:px-3 shrink-0 min-w-0 max-w-full overflow-x-auto">
+                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
                     {canvasContent && (
                       <>
                         {([
@@ -6129,7 +6302,7 @@ export default function AveriaAI() {
                       </span>
                     )}
                     {!canvasContent && !canvasImageUrl && isGeneratingApp && (
-                      <span className="text-xs text-green-400 font-medium flex items-center gap-1.5 animate-pulse">
+                      <span className="text-xs text-primary font-medium flex items-center gap-1.5 animate-pulse">
                         <Rocket className="h-3.5 w-3.5" /> Genesis Workspace Live
                       </span>
                     )}
@@ -6244,7 +6417,7 @@ export default function AveriaAI() {
                 )}
 
                 {/* Canvas Content */}
-                <div className="flex-1 flex overflow-hidden">
+                <div className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
                   {canvasContent && canvasMode === 'files' && (
                     <div className="w-full overflow-auto p-2">
                       <div className="flex items-center justify-between px-2 py-1.5 mb-1">
@@ -6453,19 +6626,21 @@ export default function AveriaAI() {
                         </div>
                       )}
                       {!canvasContent && !canvasImageUrl && isGeneratingApp && (
-                        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4 my-auto">
-                          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-green-500/20 to-emerald-500/10 border border-green-500/30 flex items-center justify-center animate-pulse shadow-lg shadow-green-500/10">
-                            <Rocket className="h-8 w-8 text-green-400" />
+                        <div className="flex-1 flex flex-col items-center justify-center p-5 sm:p-8 text-center space-y-4 my-auto min-w-0 max-w-full">
+                          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-primary/20 to-purple-500/10 border border-primary/30 flex items-center justify-center animate-pulse shadow-lg shadow-primary/10">
+                            <Rocket className="h-7 w-7 sm:h-8 sm:w-8 text-primary" />
                           </div>
-                          <div>
+                          <div className="min-w-0 max-w-sm">
                             <h3 className="text-base font-semibold text-foreground">Genesis Full-Stack Engine Active</h3>
-                            <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-                              Assembling React + Tailwind components, routing, responsive layouts, and interactive state...
+                            <p className="text-xs text-muted-foreground mt-1 break-words">
+                              Assembling React + Tailwind components, routing, responsive layouts, and verified live preview...
                             </p>
                           </div>
-                          <div className="flex items-center gap-2 text-xs text-green-400 font-mono bg-green-500/10 border border-green-500/20 px-3.5 py-1.5 rounded-full">
-                            <span className="w-2 h-2 rounded-full bg-green-400 animate-ping" />
-                            10 Parallel Swarm Agents Synthesizing Project
+                          <div className="flex items-center gap-2 text-xs text-primary font-mono bg-primary/10 border border-primary/25 px-3.5 py-1.5 rounded-full max-w-full">
+                            <span className="w-2 h-2 rounded-full bg-primary animate-ping shrink-0" />
+                            <span className="truncate">
+                              10-Subagent Swarm ({workersStatus.filter(w => w.status === 'done').length}/{workersStatus.length || 10} complete)
+                            </span>
                           </div>
                         </div>
                       )}
