@@ -62,6 +62,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   const [convs, setConvs] = useState<Conv[]>([]);
   const [projects, setProjects] = useState<Proj[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [highlightConv, setHighlightConv] = useState<Conv | null>(null);
   const [highlightText, setHighlightText] = useState<string>('');
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
@@ -112,13 +113,16 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
       refreshProjects();
     };
     const onActive = (e: any) => setActiveConvId(e?.detail?.id ?? null);
+    const onActiveProj = (e: any) => setActiveProjectId(e?.detail?.id ?? null);
     window.addEventListener('averia:vault-changed', onChange);
     window.addEventListener('averia:conv-changed', onChange);
     window.addEventListener('averia:active-conv', onActive as any);
+    window.addEventListener('averia:active-project', onActiveProj as any);
     return () => {
       window.removeEventListener('averia:vault-changed', onChange);
       window.removeEventListener('averia:conv-changed', onChange);
       window.removeEventListener('averia:active-conv', onActive as any);
+      window.removeEventListener('averia:active-project', onActiveProj as any);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, profileContext, scope.workspaceId]);
@@ -523,22 +527,27 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
             <section className="mt-3 pt-1 pb-1">
               <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">Recent Projects</div>
               <div className="space-y-0.5">
-                {projects.length === 0 && <div className="px-3 py-1.5 text-[12.5px] text-muted-foreground/70">No projects yet</div>}
-                {projects.map(p => {
-                  const published = !!(p.metadata && (p.metadata as any).published);
+                {(() => {
+                  const activeProject = projects.find(p => p.id === activeProjectId || (p.metadata as any)?.project_id === activeProjectId)
+                    || (projects.length > 0 ? projects[0] : null);
+                  if (!activeProject) {
+                    return <div className="px-3 py-1.5 text-[12.5px] text-muted-foreground/70">No projects yet</div>;
+                  }
+                  const published = !!(activeProject.metadata && (activeProject.metadata as any).published);
                   return (
                     <button
-                      key={p.id}
+                      key={activeProject.id}
                       type="button"
                       data-compact-pill
-                      onClick={() => { navigate(`/averia-ai?project=${p.id}&resume=1`); if (isMobile) setOpen(false); }}
-                      className="w-full h-8 flex items-center gap-2 px-3 rounded-full text-[13px] text-foreground/85 hover:bg-white/[0.06] transition min-w-0"
+                      onClick={() => { navigate(`/averia-ai?project=${encodeURIComponent(activeProject.id)}&resume=1`); if (isMobile) setOpen(false); }}
+                      className="w-full h-8 flex items-center gap-2 px-3 rounded-full text-[13px] text-foreground/90 bg-white/[0.08] hover:bg-white/[0.12] transition min-w-0"
                     >
-                      <span className="truncate flex-1 text-left min-w-0">{p.title || 'Untitled Project'}</span>
+                      <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                      <span className="truncate flex-1 text-left min-w-0 font-medium">{activeProject.title || 'Untitled Project'}</span>
                       {published && <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
                     </button>
                   );
-                })}
+                })()}
               </div>
             </section>
 

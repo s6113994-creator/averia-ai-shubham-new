@@ -2502,20 +2502,20 @@ function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null)
   const cleanedGoal = raw
     .replace(/^(please\s+)?(build|create|make|design|develop|generate|code|fix|update|modify)\s+(me\s+)?(a|an|the)?\s*/i, '')
     .trim();
-  const shortGoal = cleanedGoal ? cleanedGoal.slice(0, 72) + (cleanedGoal.length > 72 ? '…' : '') : 'Full-Stack Web Application';
+  const shortGoal = cleanedGoal ? cleanedGoal.slice(0, 60) + (cleanedGoal.length > 60 ? '…' : '') : 'Application';
   const lower = raw.toLowerCase();
 
   const featureHints: string[] = [];
-  if (/\b(auth|login|signup|account|profile)\b/.test(lower)) featureHints.push('authentication & user flow');
-  if (/\b(dashboard|analytics|chart|metric|kpi|admin)\b/.test(lower)) featureHints.push('interactive analytics & KPI views');
-  if (/\b(cart|shop|store|ecommerce|e-commerce|checkout|product)\b/.test(lower)) featureHints.push('catalog, cart & checkout flow');
-  if (/\b(game|arcade|score|level|canvas|player)\b/.test(lower)) featureHints.push('game loop, physics & HUD controls');
-  if (/\b(db|database|crud|storage|save|backend|api)\b/.test(lower)) featureHints.push('persistent state & data schema');
-  if (/\b(responsive|mobile|dark|theme|landing|portfolio|saas)\b/.test(lower)) featureHints.push('responsive layout & design system');
+  if (/\b(auth|login|signup|account|profile)\b/.test(lower)) featureHints.push('auth & profile');
+  if (/\b(dashboard|analytics|chart|metric|kpi|admin)\b/.test(lower)) featureHints.push('dashboard & metrics');
+  if (/\b(cart|shop|store|ecommerce|e-commerce|checkout|product)\b/.test(lower)) featureHints.push('catalog & checkout');
+  if (/\b(game|arcade|score|level|canvas|player)\b/.test(lower)) featureHints.push('game loop & controls');
+  if (/\b(db|database|crud|storage|save|backend|api)\b/.test(lower)) featureHints.push('data storage');
+  if (/\b(responsive|mobile|dark|theme|landing|portfolio|saas)\b/.test(lower)) featureHints.push('responsive layout');
 
   const uiFocus = featureHints.length > 0
-    ? featureHints.slice(0, 2).join(' + ')
-    : 'multi-page layout, components & interactive state';
+    ? featureHints.slice(0, 2).join(' and ')
+    : 'components & state';
 
   const isRepair = /\b(fix|repair|bug|error|update|edit|add|enhance|refactor)\b/i.test(lower);
 
@@ -2525,27 +2525,27 @@ function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null)
       {
         id: 'plan',
         label: localFolderName
-          ? `Inspect workspace "${localFolderName}" & plan architecture for ${shortGoal}`
-          : `Architect route contract & module structure for ${shortGoal}`,
+          ? `Plan structure for ${localFolderName}`
+          : `Plan routes & data model`,
         minStage: 1,
       },
       {
         id: 'build',
         label: isRepair
-          ? `Apply targeted module updates (${uiFocus})`
-          : `Synthesize production modules (${uiFocus})`,
+          ? `Update modules (${uiFocus})`
+          : `Build modules (${uiFocus})`,
         minStage: 2,
       },
       {
         id: 'audit',
-        label: 'Audit TypeScript, JSX syntax & cross-file route integrity',
+        label: 'Audit syntax, routing & preview integrity',
         minStage: 3,
       },
       {
         id: 'deliver',
         label: localFolderName
-          ? `Verify live preview & sync generated files to ${localFolderName}`
-          : 'Bundle Zero-CORS preview & finalize walkthrough',
+          ? `Sync verified files to ${localFolderName}`
+          : 'Ready interactive live preview',
         minStage: 4,
       },
     ],
@@ -2611,21 +2611,14 @@ function GenesisSwarmConsole({
     : activeWorkers.filter(w => w.lines > 0).map(w => w.targetFile);
 
   const runningWorker = activeWorkers.find(w => w.status === 'active');
-  const liveStatusText = (() => {
-    if (isComplete) {
-      const count = displayFiles.length || activeWorkers.length;
-      const syncNote = localFolderName ? ` · synced to "${localFolderName}"` : ' · preview ready';
-      const repairNote = repairAttempts > 0 ? ` (${repairAttempts} auto-fix${repairAttempts > 1 ? 'es' : ''})` : '';
-      return `Completed ${taskPlan.headline} across ${count} module${count === 1 ? '' : 's'}${syncNote}${repairNote}.`;
-    }
-    if (!isActive && doneCount === 0) return 'Task interrupted.';
-    if (stage === 'repairing') return `Fixing runtime issues${runningWorker ? ` in ${runningWorker.targetFile}` : ''}...`;
-    if (stage === 'auditing') return 'Running build & route audit...';
-    if (runningWorker) {
-      return `Writing ${runningWorker.currentAction || runningWorker.targetFile}...`;
-    }
-    if (diskStatus) return diskStatus;
-    return localFolderName ? `Reading ${localFolderName} & thinking...` : 'Thinking & planning architecture...';
+  const singleWordStatus = (() => {
+    if (isComplete) return 'Done';
+    if (!isActive && doneCount === 0) return 'Stopped';
+    if (stage === 'repairing') return 'Fixing';
+    if (stage === 'auditing') return 'Auditing';
+    if (runningWorker) return 'Writing';
+    if (isActive) return 'Building';
+    return 'Ready';
   })();
 
   return (
@@ -2658,8 +2651,14 @@ function GenesisSwarmConsole({
 
       {/* Single Concise Live Status / Completion Line + Hover-Only '>' Toggle */}
       <div className="flex items-center gap-2 min-w-0 max-w-full text-xs text-muted-foreground pt-0.5">
-        <span className="min-w-0 flex-1 truncate break-words">
-          {liveStatusText}
+        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1 truncate">
+          <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${
+            isComplete ? 'bg-emerald-400' : isActive ? 'bg-primary animate-pulse' : 'bg-muted-foreground/50'
+          }`} />
+          <span className="font-medium text-foreground/90">{singleWordStatus}</span>
+          {isComplete && localFolderName && (
+            <span className="text-muted-foreground truncate">· synced to {localFolderName}</span>
+          )}
         </span>
         {!isActive && doneCount === 0 && onRetry && (
           <button type="button" onClick={onRetry} className="text-primary hover:underline text-[11px] shrink-0">
@@ -2673,8 +2672,8 @@ function GenesisSwarmConsole({
           className={`shrink-0 h-5 w-5 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-white/[0.07] transition-all ${
             expanded ? 'opacity-100' : 'opacity-0 group-hover/swarm:opacity-100 focus-visible:opacity-100'
           }`}
-          title={expanded ? 'Hide 10 subagents' : 'Show 10 subagents'}
-          aria-label={expanded ? 'Hide 10 subagents' : 'Show 10 subagents'}
+          title={expanded ? 'Hide subagents' : 'Show subagents'}
+          aria-label={expanded ? 'Hide subagents' : 'Show subagents'}
         >
           <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
         </button>
@@ -3037,6 +3036,7 @@ export default function AveriaAI() {
     const projectParam = searchParams.get('project');
     if (projectParam && handledProjectRef.current !== projectParam) {
       handledProjectRef.current = projectParam;
+      window.dispatchEvent(new CustomEvent('averia:active-project', { detail: { id: projectParam } }));
       const environment: 'personal' | 'joint' = scope.isJoint ? 'joint' : 'personal';
       void (async () => {
         const projects = await loadScopedProjects({ userId: user.id, environment });
@@ -3047,11 +3047,15 @@ export default function AveriaAI() {
         const meta = matched.metadata || {};
         const convId = typeof meta.conversation_id === 'string' ? meta.conversation_id : null;
         if (convId && convId !== activeConvId) {
-          void selectConversation(convId);
-        } else if (matched.content && !canvasContent) {
+          await selectConversation(convId);
+        }
+        // Always restore preview canvas from project content if the loaded chat didn't populate one
+        if (matched.content) {
           const maybeCode = extractCodeForPreview(matched.content) || matched.content;
           if (maybeCode && /<html|<!DOCTYPE|export\s+default|function\s+\w+/i.test(maybeCode)) {
-            setCanvasContent(maybeCode);
+            setCanvasContent(prev => prev || maybeCode);
+            setCanvasMode('preview');
+            setPreviewKey(k => k + 1);
           }
         }
         const folderKey = typeof meta.folder_handle_key === 'string'
@@ -5202,6 +5206,15 @@ export default function AveriaAI() {
   // Mobile: show either chat or preview
   const showChat = !isMobile || mobileView === 'chat';
   const showCanvas = !isMobile ? hasCanvas : (hasCanvas && mobileView === 'preview');
+
+  // Auto-collapse the global sidebar when Preview opens so the user can reopen it on demand
+  const prevShowCanvasRef = useRef(false);
+  useEffect(() => {
+    if (showCanvas && !prevShowCanvasRef.current) {
+      window.dispatchEvent(new CustomEvent('averia:collapse-sidebar'));
+    }
+    prevShowCanvasRef.current = showCanvas;
+  }, [showCanvas]);
   const activeConv = conversations.find(c => c.id === activeConvId) || null;
   const isActiveConvPinned = Boolean(activeConvId && pinnedConvIds.includes(activeConvId));
 
@@ -5500,9 +5513,9 @@ export default function AveriaAI() {
 
 
 
-          {/* Chat Area */}
+          {/* Chat Area (40% on desktop split) */}
           {showChat && (
-            <div className={`relative flex-1 flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${!isMobile && hasCanvas ? 'md:max-w-[50%]' : ''}`}>
+            <div className={`relative flex-1 flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${!isMobile && hasCanvas ? 'md:w-[40%] md:max-w-[40%] md:flex-none' : ''}`}>
               {/* Subtle violet-purple radial ambient glow derived from Averia AI logo */}
               <div
                 aria-hidden="true"
@@ -5515,7 +5528,7 @@ export default function AveriaAI() {
                   style={{
                     background:
                       messages.length === 0
-                        ? 'radial-gradient(62% 48% at 50% 45%, rgba(139, 61, 255, 0.16) 0%, rgba(147, 51, 234, 0.06) 46%, transparent 76%)'
+                        ? 'radial-gradient(85% 65% at 50% 40%, rgba(139, 61, 255, 0.22) 0%, rgba(147, 51, 234, 0.08) 42%, transparent 80%)'
                         : 'radial-gradient(58% 36% at 50% 0%, rgba(139, 61, 255, 0.11) 0%, rgba(147, 51, 234, 0.03) 50%, transparent 78%)',
                   }}
                 />
@@ -5523,15 +5536,17 @@ export default function AveriaAI() {
                   className="absolute inset-0"
                   style={{
                     background:
-                      'radial-gradient(46% 32% at 50% 92%, rgba(139, 61, 255, 0.08) 0%, transparent 72%)',
+                      messages.length === 0
+                        ? 'radial-gradient(70% 50% at 50% 80%, rgba(139, 61, 255, 0.14) 0%, transparent 75%)'
+                        : 'radial-gradient(46% 32% at 50% 92%, rgba(139, 61, 255, 0.08) 0%, transparent 72%)',
                   }}
                 />
               </div>
 
-              {/* Mobile top gradient fade shadow under the collapsible sidebar toggle button */}
+              {/* Smooth dark top gradient / black shadow behind top chat controls for high contrast on laptop & mobile */}
               <div
                 aria-hidden="true"
-                className="md:hidden pointer-events-none absolute inset-x-0 top-0 z-20 h-20 bg-gradient-to-b from-background via-background/85 to-transparent"
+                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-16 bg-gradient-to-b from-black/80 via-black/40 to-transparent"
               />
 
               {/* Clean Folder Icon + Name Toggle (top-left of chat area, no green strip or pill) */}
@@ -5954,11 +5969,11 @@ export default function AveriaAI() {
                             {activeIntent === 'chat'
                               ? 'Thinking'
                               : selectedModel === 'genesis'
-                                ? 'Thinking · Genesis 10-Agent Swarm...'
+                                ? 'Building'
                                 : selectedModel === 'intelligence'
-                                  ? 'Thinking · Intelligence 5-Agent Swarm...'
+                                  ? 'Analyzing'
                                   : selectedModel === 'synthesis'
-                                    ? 'Thinking · Synthesis 3-Agent Swarm...'
+                                    ? 'Generating'
                                     : 'Thinking'}
                           </span>
                         </div>
@@ -6279,8 +6294,8 @@ export default function AveriaAI() {
                     </div>
                   </div>
 
-                  {/* Centered Chat / Task / Preview Mode Controls directly below chatbox */}
-                  <div className="mt-2.5 flex items-center justify-center gap-1.5 min-w-0 max-w-full">
+                  {/* Centered Chat / Task Mode Controls directly below chatbox */}
+                  <div className="mt-2 flex items-center justify-center gap-1.5 min-w-0 max-w-full">
                     <button
                       type="button"
                       data-compact-pill
@@ -6288,9 +6303,9 @@ export default function AveriaAI() {
                         setGenesisMode('chat');
                         if (isMobile) setMobileView('chat');
                       }}
-                      className={`h-7 px-3 rounded-full text-xs font-medium transition-colors ${
+                      className={`h-7 px-3.5 rounded-full text-xs font-medium transition-colors ${
                         (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview')
-                          ? 'bg-white/[0.12] text-foreground'
+                          ? 'bg-white/[0.12] text-foreground font-semibold'
                           : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
                       }`}
                     >
@@ -6304,38 +6319,32 @@ export default function AveriaAI() {
                         setGenesisMode('task');
                         if (isMobile) setMobileView('chat');
                       }}
-                      className={`h-7 px-3 rounded-full text-xs font-medium transition-colors ${
+                      className={`h-7 px-3.5 rounded-full text-xs font-medium transition-colors ${
                         selectedModel === 'genesis' && genesisMode === 'task' && !(isMobile && mobileView === 'preview')
-                          ? 'bg-white/[0.12] text-foreground'
+                          ? 'bg-white/[0.12] text-foreground font-semibold'
                           : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
                       }`}
                     >
                       Task
                     </button>
-                    <button
-                      type="button"
-                      data-compact-pill
-                      onClick={() => {
-                        if (!hasCanvas) {
-                          toast.info('Preview appears after generating an app or media.');
-                          return;
-                        }
-                        setCanvasMode('preview');
-                        if (isMobile) setMobileView('preview');
-                      }}
-                      className={`h-7 px-3 rounded-full text-xs font-medium transition-colors ${
-                        (isMobile && hasCanvas && mobileView === 'preview') || (!isMobile && hasCanvas && canvasMode === 'preview')
-                          ? 'bg-white/[0.12] text-foreground'
-                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      Preview
-                    </button>
+                    {hasCanvas && (
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={() => {
+                          setCanvasMode('preview');
+                          if (isMobile) setMobileView('preview');
+                        }}
+                        className={`h-7 px-3.5 rounded-full text-xs font-medium transition-colors ${
+                          (isMobile && mobileView === 'preview') || (!isMobile && canvasMode === 'preview')
+                            ? 'bg-white/[0.12] text-foreground font-semibold'
+                            : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        Preview
+                      </button>
+                    )}
                   </div>
-
-                  <p className="text-[10.5px] text-muted-foreground text-center mt-1.5">
-                    Averia AI — Verify • Build • Generate
-                  </p>
 
                   {/* Gemini 10-Key Swarm API Key Manager Modal */}
                   {showApiKeysModal && (
@@ -6399,54 +6408,71 @@ export default function AveriaAI() {
                 </div>
               </motion.div>
 
-              {/* Empty-chat bottom spacer + quick-start suggestions to keep hero & chatbox vertically centered */}
+              {/* Empty-chat bottom spacer + stacked plain-text prompts + centered bottom tagline */}
               {messages.length === 0 && (
-                <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-6">
+                <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between px-4 pt-3 pb-3">
                   <motion.div
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.35, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
-                    className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-2xl w-full mx-auto"
+                    className="flex flex-col gap-2 max-w-xl w-full mx-auto"
                   >
                     {[
-                      "Build me a professional portfolio website",
-                      "Generate an image of a futuristic AI lab",
-                      "Verify: Is AI replacing jobs in India?",
-                      "Create a landing page for my startup",
-                    ].map((prompt) => (
+                      { icon: <Rocket className="h-3.5 w-3.5 text-primary shrink-0" />, prompt: "Build me a professional portfolio website" },
+                      { icon: <ImageIcon className="h-3.5 w-3.5 text-purple-400 shrink-0" />, prompt: "Generate an image of a futuristic AI lab" },
+                      { icon: <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />, prompt: "Verify: Is AI replacing jobs in India?" },
+                      { icon: <Code className="h-3.5 w-3.5 text-amber-400 shrink-0" />, prompt: "Create a landing page for my startup" },
+                    ].map(({ icon, prompt }) => (
                       <button
                         key={prompt}
                         onClick={() => setInput(prompt)}
-                        className="p-3 text-left text-xs rounded-xl border border-[#9333ea]/20 bg-[#141122]/65 hover:border-[#9333ea]/45 hover:bg-[#8b5cf6]/[0.1] transition-colors text-muted-foreground hover:text-foreground"
+                        className="group/suggest flex items-center gap-2.5 py-1.5 px-1 text-left text-xs text-muted-foreground hover:text-foreground transition-colors"
                       >
-                        {prompt}
+                        {icon}
+                        <span className="truncate group-hover/suggest:underline">{prompt}</span>
                       </button>
                     ))}
                   </motion.div>
+
+                  <p className="text-[10.5px] text-muted-foreground text-center pt-2">
+                    Averia AI — Verify • Build • Generate
+                  </p>
                 </div>
               )}
             </div>
           )}
 
-          {/* Right Canvas - Builder Preview */}
+          {/* Right Canvas - Builder Preview (60% on desktop split) */}
           <AnimatePresence>
             {showCanvas && (
               <motion.div
                 initial={isMobile ? { opacity: 0 } : { width: 0, opacity: 0 }}
-                animate={isMobile ? { opacity: 1 } : { width: '50%', opacity: 1 }}
+                animate={isMobile ? { opacity: 1 } : { width: '60%', opacity: 1 }}
                 exit={isMobile ? { opacity: 0 } : { width: 0, opacity: 0 }}
-                className={`border-l border-border bg-background flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${isMobile ? 'flex-1' : ''}`}
+                className={`border-l border-white/[0.06] bg-background flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${isMobile ? 'flex-1' : 'md:w-[60%]'}`}
               >
-                {/* Canvas Header */}
-                <div className="h-12 border-b border-white/[0.06] bg-background/75 backdrop-blur-xl flex items-center justify-between gap-2 px-2.5 md:px-3 shrink-0 min-w-0 max-w-full overflow-x-auto">
-                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
+                {/* Canvas Header (Overflow-free, zero horizontal scrollbars) */}
+                <div className="h-12 border-b border-white/[0.06] bg-background/80 backdrop-blur-xl flex items-center justify-between gap-1.5 px-2.5 md:px-3 shrink-0 min-w-0 max-w-full overflow-hidden">
+                  <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 overflow-hidden">
+                    {isMobile && (
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={() => setMobileView('chat')}
+                        className="h-7 px-2 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-foreground flex items-center gap-1 shrink-0 mr-1"
+                        aria-label="Back to chat"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Chat</span>
+                      </button>
+                    )}
                     {canvasContent && (
-                      <>
+                      <div className="flex items-center gap-1 sm:gap-2 min-w-0 overflow-hidden">
                         {([
-                          { id: 'preview', label: 'Preview', icon: <Eye className="h-3.5 w-3.5" /> },
-                          { id: 'code', label: 'Code', icon: <Code className="h-3.5 w-3.5" /> },
-                          { id: 'files', label: 'Files', icon: <FileCode className="h-3.5 w-3.5" /> },
-                          { id: 'database', label: 'Database', icon: <span className="text-xs">🗄️</span> },
+                          { id: 'preview', label: 'Preview', icon: <Eye className="h-3.5 w-3.5 shrink-0" /> },
+                          { id: 'code', label: 'Code', icon: <Code className="h-3.5 w-3.5 shrink-0" /> },
+                          { id: 'files', label: 'Files', icon: <FileCode className="h-3.5 w-3.5 shrink-0" /> },
+                          { id: 'database', label: 'Workspace', icon: <Globe className="h-3.5 w-3.5 shrink-0" /> },
                         ] as const).map((tab) => {
                           const active = canvasMode === tab.id;
                           return (
@@ -6455,45 +6481,42 @@ export default function AveriaAI() {
                               type="button"
                               data-compact-pill
                               onClick={() => setCanvasMode(tab.id)}
-                              className={`relative h-9 px-1.5 text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                                active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground/85'
+                              className={`relative h-8 px-2 text-xs font-medium flex items-center gap-1.5 rounded-lg transition-colors shrink-0 ${
+                                active ? 'text-foreground bg-white/[0.07]' : 'text-muted-foreground hover:text-foreground/85 hover:bg-white/[0.04]'
                               }`}
                             >
                               {tab.icon}
-                              <span className="hidden sm:inline">{tab.label}</span>
-                              {active && (
-                                <span className="absolute bottom-0.5 left-1 right-1 h-[2px] rounded-full bg-primary" />
-                              )}
+                              <span className="hidden lg:inline">{tab.label}</span>
                             </button>
                           );
                         })}
-                      </>
+                      </div>
                     )}
                     {canvasImageUrl && !canvasContent && (
-                      <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
-                        <ImageIcon className="h-3.5 w-3.5" /> Generated Image
+                      <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5 truncate">
+                        <ImageIcon className="h-3.5 w-3.5 shrink-0" /> Generated Image
                       </span>
                     )}
                     {!canvasContent && !canvasImageUrl && isGeneratingApp && (
-                      <span className="text-xs text-primary font-medium flex items-center gap-1.5 animate-pulse">
-                        <Rocket className="h-3.5 w-3.5" /> Genesis Workspace Live
+                      <span className="text-xs text-foreground/80 font-medium flex items-center gap-1.5 truncate">
+                        <span className="h-2 w-2 rounded-full bg-primary animate-pulse shrink-0" />
+                        <span className="truncate">Building preview</span>
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1">
-                    {/* Lovable-style Route/Page Switcher Dropdown */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {/* Route/Page Switcher Dropdown */}
                     {canvasContent && canvasMode === 'preview' && (
-                      <div className="relative mr-2">
+                      <div className="relative">
                         <button
                           onClick={() => setShowRouteMenu(v => !v)}
-                          className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-secondary/80 border border-border/80 text-xs font-semibold text-foreground hover:bg-secondary transition-colors shadow-sm"
-                          title="Switch preview route / view (Lovable-style)"
+                          className="flex items-center gap-1 h-7 px-2 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs font-medium text-foreground hover:bg-white/[0.1] transition-colors"
+                          title="Switch preview route / view"
                         >
-                          <span className="truncate max-w-[130px] flex items-center gap-1">
-                            <span>{currentPreviewRoute === '/' ? '🌐' : '📄'}</span>
-                            <span>{currentPreviewRoute === '/' ? 'Homepage' : currentPreviewRoute.replace(/^\//, '').replace(/\//g, ' › ').replace(/\b\w/g, c => c.toUpperCase())}</span>
+                          <span className="truncate max-w-[90px] sm:max-w-[110px]">
+                            {currentPreviewRoute === '/' ? 'Home' : currentPreviewRoute.replace(/^\//, '').replace(/\//g, ' › ')}
                           </span>
-                          <ChevronDown className={`h-3 w-3 text-muted-foreground transition-transform ${showRouteMenu ? 'rotate-180' : ''}`} />
+                          <ChevronDown className={`h-3 w-3 text-muted-foreground shrink-0 transition-transform ${showRouteMenu ? 'rotate-180' : ''}`} />
                         </button>
                         {showRouteMenu && (
                           <>
@@ -6549,12 +6572,12 @@ export default function AveriaAI() {
                       <Button
                         variant="default"
                         size="sm"
-                        className="h-7 text-xs gap-1.5 bg-gradient-to-r from-primary to-primary/80"
+                        className="h-7 px-2.5 text-xs gap-1 rounded-lg bg-white text-black hover:bg-white/90 font-medium"
                         onClick={handlePublish}
                         disabled={isDeploying}
                       >
-                        <Rocket className="h-3 w-3" />
-                        <span className="hidden sm:inline">{isDeploying ? 'Deploying...' : 'Publish'}</span>
+                        <Globe className="h-3 w-3 shrink-0" />
+                        <span className="hidden sm:inline">{isDeploying ? 'Publishing...' : 'Public'}</span>
                       </Button>
                     )}
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null); if (isMobile) setMobileView('chat'); }}>
@@ -6799,21 +6822,43 @@ export default function AveriaAI() {
                         </div>
                       )}
                       {!canvasContent && !canvasImageUrl && isGeneratingApp && (
-                        <div className="flex-1 flex flex-col items-center justify-center p-5 sm:p-8 text-center space-y-4 my-auto min-w-0 max-w-full">
-                          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-primary/20 to-purple-500/10 border border-primary/30 flex items-center justify-center animate-pulse shadow-lg shadow-primary/10">
-                            <Rocket className="h-7 w-7 sm:h-8 sm:w-8 text-primary" />
+                        <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 text-center space-y-5 my-auto min-w-0 max-w-full">
+                          <div className="relative flex items-center justify-center">
+                            <motion.div
+                              animate={{ scale: [1, 1.12, 1], opacity: [0.35, 0.7, 0.35] }}
+                              transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+                              className="absolute h-20 w-20 rounded-full bg-primary/20 blur-xl"
+                            />
+                            <div className="relative h-14 w-14 rounded-2xl border border-white/[0.1] bg-zinc-900/90 backdrop-blur-xl flex items-center justify-center shadow-xl">
+                              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <motion.path
+                                  fill="#8B3DFF"
+                                  fillRule="evenodd"
+                                  clipRule="evenodd"
+                                  initial={{ d: THINKING_LOGO_SHAPES[0] }}
+                                  animate={{ d: THINKING_LOGO_SHAPES, rotate: 0 }}
+                                  transition={{
+                                    duration: 4.5,
+                                    repeat: Infinity,
+                                    ease: 'easeInOut',
+                                    times: [0, 0.2, 0.4, 0.6, 0.8, 1],
+                                  }}
+                                />
+                              </svg>
+                            </div>
                           </div>
-                          <div className="min-w-0 max-w-sm">
-                            <h3 className="text-base font-semibold text-foreground">Genesis Full-Stack Engine Active</h3>
-                            <p className="text-xs text-muted-foreground mt-1 break-words">
-                              Assembling React + Tailwind components, routing, responsive layouts, and verified live preview...
+                          <div className="min-w-0 max-w-xs space-y-1.5">
+                            <h3 className="text-sm font-semibold text-foreground tracking-tight">Preparing live preview</h3>
+                            <p className="text-xs text-muted-foreground break-words">
+                              Assembling layout, routes, and interactive components…
                             </p>
                           </div>
-                          <div className="flex items-center gap-2 text-xs text-primary font-mono bg-primary/10 border border-primary/25 px-3.5 py-1.5 rounded-full max-w-full">
-                            <span className="w-2 h-2 rounded-full bg-primary animate-ping shrink-0" />
-                            <span className="truncate">
-                              10-Subagent Swarm ({workersStatus.filter(w => w.status === 'done').length}/{workersStatus.length || 10} complete)
-                            </span>
+                          <div className="w-44 h-1 rounded-full bg-white/[0.06] overflow-hidden">
+                            <motion.div
+                              className="h-full w-1/2 rounded-full bg-gradient-to-r from-primary/60 via-purple-400 to-primary/60"
+                              animate={{ x: ['-100%', '200%'] }}
+                              transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
+                            />
                           </div>
                         </div>
                       )}
