@@ -1,0 +1,506 @@
+import {
+  ensureCanonicalFileExtension,
+  GenesisManifest,
+  GenesisRouteManifestEntry,
+  streamGeminiPromptWithPool,
+} from '@/lib/genesisDirectEngine';
+
+export interface GenesisPlanTask {
+  id: string;
+  label: string;
+  stage: 'planning' | 'generating' | 'auditing' | 'repairing' | 'verified';
+  targetFiles: string[];
+}
+
+export interface GenesisPlanManifest {
+  appTitle: string;
+  userGoal: string;
+  domain: string;
+  isGame: boolean;
+  isEditMode: boolean;
+  mountId: string;
+  routes: GenesisRouteManifestEntry[];
+  components: string[];
+  dataLayer: string[];
+  styles: string[];
+  entry: string[];
+  patchTargets: string[];
+  requiredFiles: string[];
+  collections: string[];
+}
+
+export interface GenesisDynamicPlan {
+  appTitle: string;
+  summary: string;
+  tasks: GenesisPlanTask[];
+  manifest: GenesisPlanManifest;
+  plannerSource: 'gemini-json' | 'prompt-analyzer';
+}
+
+/**
+ * Strips raw fenced code blocks, file markers, and extra whitespace from a user prompt
+ * so a code paste never leaks into a plan title or task bullet.
+ */
+export function sanitizePromptForTitle(rawPrompt: string): string {
+  const withoutCode = (rawPrompt || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/===FILE:[\s\S]*?===END_FILE===/gi, ' ')
+    .replace(/\b(try|catch|const|let|var|function|import|export)\s*[{[(]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const stripped = withoutCode
+    .replace(/^(please\s+)?(build|create|make|design|develop|generate|code|fix|update|modify|add|implement|clone)\s+(me\s+)?(a|an|the)?\s*/i, '')
+    .trim();
+
+  const words = (stripped || withoutCode || 'Workspace App').split(/\s+/).filter(Boolean).slice(0, 6);
+  const title = words.join(' ').replace(/[^\w\s-]/g, '').trim();
+  return title ? title.slice(0, 42) : 'Averia App';
+}
+
+function detectDomainAndRoutes(goal: string): {
+  domain: string;
+  isGame: boolean;
+  routes: GenesisRouteManifestEntry[];
+  collections: string[];
+} {
+  const lower = (goal || '').toLowerCase();
+  const isRacing = /\b(race|racing|car|drift|garage|track|lap|nitro)\b/i.test(lower);
+  const isGame = isRacing || /\b(game|snake|pong|arcade|tetris|flappy|rpg|shooter|platformer|chess|puzzle|tic\s*tac\s*toe)\b/i.test(lower);
+
+  if (isRacing) {
+    return {
+      domain: 'racing-game',
+      isGame: true,
+      collections: ['scores', 'vehicles', 'tracks'],
+      routes: [
+        { route: '/', label: 'Race Arena', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Playable canvas racing arena & HUD' },
+        { route: '/garage', label: 'Garage', componentName: 'GaragePage', filePath: 'src/pages/AppPages.tsx', description: 'Vehicle upgrades & customization' },
+        { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'Lap records & rankings' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio & control preferences' },
+      ],
+    };
+  }
+
+  if (isGame) {
+    return {
+      domain: 'arcade-game',
+      isGame: true,
+      collections: ['scores', 'achievements'],
+      routes: [
+        { route: '/', label: 'Play', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive game arena' },
+        { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'High scores & rankings' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio & difficulty controls' },
+      ],
+    };
+  }
+
+  if (/\b(shop|store|e-?commerce|marketplace|product|cart|checkout|catalog|fashion|shoe|sneaker|food\s*deliver|restaurant|menu)\b/i.test(lower)) {
+    return {
+      domain: 'commerce',
+      isGame: false,
+      collections: ['items', 'cart', 'orders', 'reviews'],
+      routes: [
+        { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Featured storefront & search' },
+        { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/AppPages.tsx', description: 'Filterable catalog & item details' },
+        { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/AppPages.tsx', description: 'Active cart & quantities' },
+        { route: '/checkout', label: 'Checkout', componentName: 'CheckoutPage', filePath: 'src/pages/AppPages.tsx', description: 'Order confirmation flow' },
+        { route: '/orders', label: 'Orders', componentName: 'OrdersPage', filePath: 'src/pages/AppPages.tsx', description: 'Order history & status' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Account & data preferences' },
+      ],
+    };
+  }
+
+  if (/\b(portfolio|resume|cv|agency|landing\s*page|startup|showcase|personal\s*site)\b/i.test(lower)) {
+    return {
+      domain: 'portfolio',
+      isGame: false,
+      collections: ['projects', 'testimonials', 'inquiries'],
+      routes: [
+        { route: '/', label: 'Overview', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Hero showcase, highlights & CTA' },
+        { route: '/projects', label: 'Projects', componentName: 'ProjectsPage', filePath: 'src/pages/AppPages.tsx', description: 'Filterable case studies & demos' },
+        { route: '/about', label: 'About', componentName: 'AboutPage', filePath: 'src/pages/AppPages.tsx', description: 'Experience, skills & timeline' },
+        { route: '/contact', label: 'Contact', componentName: 'ContactPage', filePath: 'src/pages/AppPages.tsx', description: 'Interactive inquiry form' },
+      ],
+    };
+  }
+
+  if (/\b(todo|task|kanban|project\s*manage|tracker|crm|habit|note|planner|calendar|sprint|issue)\b/i.test(lower)) {
+    return {
+      domain: 'productivity',
+      isGame: false,
+      collections: ['tasks', 'projects', 'activity'],
+      routes: [
+        { route: '/', label: 'Workspace', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Active tasks, quick add & filters' },
+        { route: '/board', label: 'Board', componentName: 'BoardPage', filePath: 'src/pages/AppPages.tsx', description: 'Status columns & workflow management' },
+        { route: '/analytics', label: 'Analytics', componentName: 'AnalyticsPage', filePath: 'src/pages/AppPages.tsx', description: 'Completion metrics & velocity' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Workspace & sync preferences' },
+      ],
+    };
+  }
+
+  return {
+    domain: 'fullstack-app',
+    isGame: false,
+    collections: ['items', 'activity', 'settings'],
+    routes: [
+      { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive workspace' },
+      { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/AppPages.tsx', description: 'Searchable records & detail view' },
+      { route: '/analytics', label: 'Analytics', componentName: 'AnalyticsPage', filePath: 'src/pages/AppPages.tsx', description: 'Live metrics & activity log' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Preferences & data backend' },
+    ],
+  };
+}
+
+function conciseWords(text: string, maxWords = 8): string {
+  const clean = text.replace(/[`*_#]/g, '').replace(/\s+/g, ' ').trim();
+  const words = clean.split(' ').filter(Boolean);
+  if (words.length <= maxWords) return clean;
+  return words.slice(0, maxWords).join(' ');
+}
+
+function buildPromptSpecificTasks(params: {
+  userPrompt: string;
+  appTitle: string;
+  isEditMode: boolean;
+  folderName?: string | null;
+  routes: GenesisRouteManifestEntry[];
+  patchTargets: string[];
+}): GenesisPlanTask[] {
+  const { userPrompt, appTitle, isEditMode, folderName, routes, patchTargets } = params;
+  const cleanGoal = sanitizePromptForTitle(userPrompt);
+  const routeNames = routes.slice(0, 3).map(r => r.label).join(', ');
+  const folderHint = folderName ? ` in ${folderName}` : '';
+
+  const tasks: GenesisPlanTask[] = [];
+  if (isEditMode) {
+    tasks.push({
+      id: 'inspect',
+      label: conciseWords(`Inspect ${patchTargets.length || 'existing'} workspace files${folderHint}`),
+      stage: 'planning',
+      targetFiles: patchTargets.slice(0, 3),
+    });
+    tasks.push({
+      id: 'patch',
+      label: conciseWords(`Patch ${cleanGoal} across target modules`),
+      stage: 'generating',
+      targetFiles: patchTargets,
+    });
+  } else {
+    tasks.push({
+      id: 'plan',
+      label: conciseWords(`Map ${cleanGoal} schema and routes`),
+      stage: 'planning',
+      targetFiles: ['manifest.json', 'src/lib/dataSdk.ts'],
+    });
+    tasks.push({
+      id: 'data',
+      label: conciseWords(`Build DataSDK store for ${appTitle}`),
+      stage: 'generating',
+      targetFiles: ['src/lib/dataSdk.ts', 'src/lib/engine.ts'],
+    });
+    tasks.push({
+      id: 'views',
+      label: conciseWords(`Create ${routeNames || 'interactive'} views and styles`),
+      stage: 'generating',
+      targetFiles: ['index.html', 'src/pages/HomePage.tsx', 'src/pages/AppPages.tsx'],
+    });
+  }
+
+  tasks.push({
+    id: 'verify',
+    label: conciseWords(`Verify TSX modules and live preview`),
+    stage: 'auditing',
+    targetFiles: ['src/router.tsx', 'src/lib/qaGuard.ts'],
+  });
+
+  if (folderName) {
+    tasks.push({
+      id: 'sync',
+      label: conciseWords(`Sync verified build to ${folderName}`),
+      stage: 'verified',
+      targetFiles: patchTargets.slice(0, 4),
+    });
+  }
+
+  return tasks;
+}
+
+export function buildPromptDrivenFallbackPlan(params: {
+  userPrompt: string;
+  workspaceFileTree?: string[];
+  folderName?: string | null;
+  isFollowUpEdit?: boolean;
+}): GenesisDynamicPlan {
+  const appTitle = sanitizePromptForTitle(params.userPrompt);
+  const existingTree = params.workspaceFileTree || [];
+  const hasExistingProject = existingTree.some(p => /HomePage\.tsx|AppPages\.tsx|index\.html/i.test(p));
+  const isEditMode = Boolean(params.isFollowUpEdit && hasExistingProject);
+  const { domain, isGame, routes, collections } = detectDomainAndRoutes(params.userPrompt);
+
+  const components = ['src/components/ui.tsx'];
+  const dataLayer = ['schema.sql', 'server/index.ts', 'src/lib/dataSdk.ts', 'src/lib/engine.ts'];
+  const styles = ['src/styles.css'];
+  const entry = ['index.html', 'src/router.tsx', 'src/lib/qaGuard.ts', 'manifest.json'];
+  const viewFiles = ['src/pages/HomePage.tsx', 'src/pages/AppPages.tsx'];
+
+  const lower = (params.userPrompt || '').toLowerCase();
+  const patchTargets = isEditMode
+    ? Array.from(new Set([
+        ...( /\b(style|css|theme|color|dark|light|font|spacing)\b/i.test(lower) ? ['src/styles.css', 'src/components/ui.tsx'] : [] ),
+        ...( /\b(data|db|database|supabase|seed|store|auth|cart|order|crud)\b/i.test(lower) ? ['src/lib/dataSdk.ts', 'src/lib/engine.ts'] : [] ),
+        ...( /\b(route|nav|menu|header|sidebar|link)\b/i.test(lower) ? ['src/router.tsx', 'index.html'] : [] ),
+        'src/pages/HomePage.tsx',
+        'src/pages/AppPages.tsx',
+      ]))
+    : [...dataLayer, ...styles, ...components, ...entry, ...viewFiles];
+
+  const requiredFiles = Array.from(new Set([...dataLayer, ...styles, ...components, ...entry, ...viewFiles]));
+  const tasks = buildPromptSpecificTasks({
+    userPrompt: params.userPrompt,
+    appTitle,
+    isEditMode,
+    folderName: params.folderName,
+    routes,
+    patchTargets,
+  });
+
+  return {
+    appTitle,
+    summary: isEditMode
+      ? `Targeted update for ${appTitle} (${patchTargets.length} files)`
+      : `Full-stack ${domain} application for ${appTitle}`,
+    tasks,
+    manifest: {
+      appTitle,
+      userGoal: params.userPrompt.slice(0, 240),
+      domain,
+      isGame,
+      isEditMode,
+      mountId: 'app',
+      routes,
+      components,
+      dataLayer,
+      styles,
+      entry,
+      patchTargets,
+      requiredFiles,
+      collections,
+    },
+    plannerSource: 'prompt-analyzer',
+  };
+}
+
+function parsePlannerJson(rawText: string): any | null {
+  if (!rawText) return null;
+  let cleaned = rawText.trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) cleaned = fenced[1].trim();
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Runtime Prompt-Driven Dynamic Planner (`genesisPlanner`).
+ * Calls the Gemini key pool to generate a prompt-specific task plan and file/route manifest
+ * before code generation begins, with deterministic prompt-analyzed fallback if offline.
+ */
+export async function runGenesisDynamicPlanner(params: {
+  userPrompt: string;
+  workspaceFileTree?: string[];
+  folderName?: string | null;
+  availableKeys?: string[];
+  isFollowUpEdit?: boolean;
+  signal?: AbortSignal;
+}): Promise<GenesisDynamicPlan> {
+  const fallback = buildPromptDrivenFallbackPlan({
+    userPrompt: params.userPrompt,
+    workspaceFileTree: params.workspaceFileTree,
+    folderName: params.folderName,
+    isFollowUpEdit: params.isFollowUpEdit,
+  });
+
+  const keys = params.availableKeys || [];
+  if (keys.length === 0) {
+    return fallback;
+  }
+
+  const treePreview = (params.workspaceFileTree || []).slice(0, 40).join(', ') || '(empty workspace)';
+  const systemInstruction = `You are Genesis Planner, a concise software architecture planner.
+Inspect the user's request and current workspace files, then return STRICT JSON ONLY matching this schema:
+{
+  "appTitle": "Short clean app title (2-5 words, no code)",
+  "summary": "One concise sentence describing what will be built or updated",
+  "domain": "e.g. productivity | portfolio | commerce | analytics | racing-game | arcade-game | social | tool",
+  "isGame": false,
+  "collections": ["domain_collection_1", "domain_collection_2"],
+  "tasks": [
+    { "id": "t1", "label": "Concise 5-8 word runtime action from prompt", "stage": "planning", "targetFiles": ["src/lib/dataSdk.ts"] }
+  ],
+  "manifest": {
+    "routes": [
+      { "route": "/", "label": "Home", "componentName": "HomePage", "filePath": "src/pages/HomePage.tsx", "description": "..." },
+      { "route": "/...", "label": "...", "componentName": "...Page", "filePath": "src/pages/AppPages.tsx", "description": "..." }
+    ],
+    "components": ["src/components/ui.tsx"],
+    "dataLayer": ["schema.sql", "server/index.ts", "src/lib/dataSdk.ts", "src/lib/engine.ts"],
+    "styles": ["src/styles.css"],
+    "entry": ["index.html", "src/router.tsx", "src/lib/qaGuard.ts", "manifest.json"],
+    "patchTargets": ["src/pages/HomePage.tsx"]
+  }
+}
+RULES:
+- Tasks MUST be 3 to 6 concise bullets (~5-8 words each) strictly tailored to the user's actual prompt and folder context.
+- NEVER include game-loop steps unless the user asked for a game.
+- NEVER include e-commerce cart/checkout routes unless the prompt is a shop/store/marketplace.
+- Route "/" MUST always map to componentName "HomePage" in "src/pages/HomePage.tsx". Secondary routes map to named *Page components in "src/pages/AppPages.tsx".
+- Return valid JSON only, zero markdown prose.`;
+
+  const userMessage = `User Prompt: ${params.userPrompt}
+Workspace Folder: ${params.folderName || 'Virtual IDE'}
+Existing Files: ${treePreview}
+Follow-up Edit Mode: ${fallback.manifest.isEditMode ? 'YES (prefer surgical patchTargets on existing files)' : 'NO (full build)'}`;
+
+  try {
+    const res = await streamGeminiPromptWithPool({
+      systemInstruction,
+      userPrompt: userMessage,
+      availableKeys: keys,
+      keySlot: 0,
+      maxOutputTokens: 2048,
+      temperature: 0.15,
+      responseMimeType: 'application/json',
+      signal: params.signal,
+    });
+
+    const parsed = parsePlannerJson(res.text);
+    if (!parsed || typeof parsed !== 'object') {
+      return fallback;
+    }
+
+    const appTitle = typeof parsed.appTitle === 'string' && parsed.appTitle.trim().length > 1
+      ? sanitizePromptForTitle(parsed.appTitle)
+      : fallback.appTitle;
+
+    const rawRoutes: any[] = Array.isArray(parsed?.manifest?.routes) ? parsed.manifest.routes : [];
+    const normalizedRoutes: GenesisRouteManifestEntry[] = [];
+    const seenRoutes = new Set<string>();
+
+    for (const r of rawRoutes) {
+      if (!r || typeof r.route !== 'string') continue;
+      const routePath = r.route.startsWith('/') ? r.route : `/${r.route}`;
+      if (seenRoutes.has(routePath.toLowerCase())) continue;
+      seenRoutes.add(routePath.toLowerCase());
+      const isRoot = routePath === '/';
+      const compName = isRoot
+        ? 'HomePage'
+        : (typeof r.componentName === 'string' && /^[A-Z][A-Za-z0-9]*$/.test(r.componentName)
+          ? r.componentName
+          : `${routePath.replace(/[^a-zA-Z0-9]/g, '').replace(/^[a-z]/, c => c.toUpperCase()) || 'Sub'}Page`);
+      normalizedRoutes.push({
+        route: routePath,
+        label: typeof r.label === 'string' && r.label.trim() ? r.label.trim() : (isRoot ? 'Home' : compName.replace(/Page$/, '')),
+        componentName: compName,
+        filePath: isRoot ? 'src/pages/HomePage.tsx' : 'src/pages/AppPages.tsx',
+        description: typeof r.description === 'string' ? r.description : undefined,
+      });
+    }
+
+    if (!seenRoutes.has('/')) {
+      normalizedRoutes.unshift({
+        route: '/',
+        label: 'Home',
+        componentName: 'HomePage',
+        filePath: 'src/pages/HomePage.tsx',
+        description: 'Primary interactive workspace',
+      });
+    }
+
+    const rawTasks: any[] = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+    const normalizedTasks: GenesisPlanTask[] = rawTasks
+      .filter(t => t && typeof t.label === 'string' && t.label.trim().length > 3)
+      .slice(0, 6)
+      .map((t, idx) => ({
+        id: typeof t.id === 'string' ? t.id : `task_${idx + 1}`,
+        label: conciseWords(t.label, 9),
+        stage: (['planning', 'generating', 'auditing', 'repairing', 'verified'].includes(t.stage)
+          ? t.stage
+          : idx === 0
+            ? 'planning'
+            : idx >= rawTasks.length - 1
+              ? 'auditing'
+              : 'generating') as GenesisPlanTask['stage'],
+        targetFiles: Array.isArray(t.targetFiles)
+          ? t.targetFiles.map((p: any) => ensureCanonicalFileExtension(String(p)))
+          : [],
+      }));
+
+    const normalizeList = (arr: any, def: string[]) =>
+      Array.isArray(arr) && arr.length > 0
+        ? Array.from(new Set(arr.map((p: any) => ensureCanonicalFileExtension(String(p)))))
+        : def;
+
+    const components = normalizeList(parsed?.manifest?.components, fallback.manifest.components);
+    const dataLayer = normalizeList(parsed?.manifest?.dataLayer, fallback.manifest.dataLayer);
+    const styles = normalizeList(parsed?.manifest?.styles, fallback.manifest.styles);
+    const entry = normalizeList(parsed?.manifest?.entry, fallback.manifest.entry);
+    const patchTargets = normalizeList(parsed?.manifest?.patchTargets, fallback.manifest.patchTargets);
+    const requiredFiles = Array.from(new Set([
+      ...dataLayer,
+      ...styles,
+      ...components,
+      ...entry,
+      'src/pages/HomePage.tsx',
+      'src/pages/AppPages.tsx',
+    ]));
+
+    const collections = Array.isArray(parsed.collections) && parsed.collections.length > 0
+      ? parsed.collections.map((c: any) => String(c).toLowerCase().replace(/[^a-z0-9_]/g, '')).filter(Boolean).slice(0, 6)
+      : fallback.manifest.collections;
+
+    return {
+      appTitle,
+      summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : fallback.summary,
+      tasks: normalizedTasks.length >= 2 ? normalizedTasks : fallback.tasks,
+      manifest: {
+        appTitle,
+        userGoal: params.userPrompt.slice(0, 240),
+        domain: typeof parsed.domain === 'string' ? parsed.domain : fallback.manifest.domain,
+        isGame: typeof parsed.isGame === 'boolean' ? parsed.isGame : fallback.manifest.isGame,
+        isEditMode: fallback.manifest.isEditMode,
+        mountId: 'app',
+        routes: normalizedRoutes,
+        components,
+        dataLayer,
+        styles,
+        entry,
+        patchTargets,
+        requiredFiles,
+        collections,
+      },
+      plannerSource: 'gemini-json',
+    };
+  } catch (err) {
+    console.warn('[GenesisPlanner] Falling back to prompt analyzer:', err);
+    return fallback;
+  }
+}
+
+export function toLegacyGenesisManifest(plan: GenesisDynamicPlan): GenesisManifest {
+  return {
+    appTitle: plan.manifest.appTitle,
+    userGoal: plan.manifest.userGoal,
+    isGame: plan.manifest.isGame,
+    mountId: plan.manifest.mountId || 'app',
+    routes: plan.manifest.routes,
+    requiredFiles: plan.manifest.requiredFiles,
+  };
+}

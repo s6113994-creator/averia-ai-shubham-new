@@ -8,6 +8,22 @@ import {
   synthesizeDeterministicProject,
   runGenesisVerifyAndAutoRepairLoop,
 } from '@/lib/genesisDirectEngine';
+import {
+  buildPromptDrivenFallbackPlan,
+  sanitizePromptForTitle,
+} from '@/lib/genesisPlanner';
+import {
+  WorkspaceVfs,
+  extractFilePatchesFromOutput,
+} from '@/lib/workspaceVfs';
+import {
+  buildZeroConfigDataSdkRuntimeScript,
+} from '@/lib/genesisOrchestrator';
+import { buildPreviewSandboxHtml } from '@/lib/previewSandbox';
+import {
+  auditUnresolvedImports,
+  buildStructuredWalkthrough,
+} from '@/lib/qaGuard';
 
 describe('Genesis Architecture & Verification Pipeline', () => {
   afterEach(() => {
@@ -135,5 +151,79 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(result.repairAttempts).toBe(1);
     const repairedHome = result.files.find(f => f.path === 'src/pages/HomePage.tsx');
     expect(repairedHome?.content).toContain('export default HomePage');
+  });
+
+  it('builds prompt-driven plans without game-loop tasks on non-game prompts and sanitizes raw code', () => {
+    const plan = buildPromptDrivenFallbackPlan({
+      userPrompt: 'Build a personal portfolio website with case studies and contact form',
+      folderName: 'my-portfolio',
+    });
+    expect(plan.manifest.isGame).toBe(false);
+    expect(plan.manifest.domain).toBe('portfolio');
+    expect(plan.manifest.routes.some(r => r.route === '/projects')).toBe(true);
+    expect(plan.manifest.routes.some(r => r.route === '/cart')).toBe(false);
+    expect(plan.tasks.some(t => /game|snake|loop/i.test(t.label))).toBe(false);
+    expect(sanitizePromptForTitle('```tsx\nconst x = 1;\n```\nBuild fitness tracker')).toBe('fitness tracker');
+  });
+
+  it('supports surgical search-and-replace diff patching in WorkspaceVfs', () => {
+    const vfs = new WorkspaceVfs([
+      { path: 'src/pages/HomePage.tsx', content: 'export function HomePage() {\n  return <h1>Hello Old</h1>;\n}\n' },
+    ]);
+    const rawPatch = `===PATCH: src/pages/HomePage.tsx===
+<<<SEARCH
+  return <h1>Hello Old</h1>;
+===REPLACE
+  return <h1>Hello Upgraded</h1>;
+>>>
+===END_PATCH===`;
+
+    const parsed = extractFilePatchesFromOutput(rawPatch);
+    expect(parsed).toHaveLength(1);
+    const res = vfs.patchFile(parsed[0].path, parsed[0].patches);
+    expect(res.ok).toBe(true);
+    expect(res.appliedCount).toBe(1);
+    expect(vfs.readFile('src/pages/HomePage.tsx')?.content).toContain('Hello Upgraded');
+  });
+
+  it('compiles ES module preview sandbox without raw try/MODULE code leaks and injects DataSDK + error bridge', () => {
+    const plan = buildPromptDrivenFallbackPlan({ userPrompt: 'Build a task tracker' });
+    const files = synthesizeDeterministicProject('TaskFlow', 'Build a task tracker');
+    const html = buildPreviewSandboxHtml({
+      files,
+      plan,
+      supabaseConfig: { url: 'https://demo.supabase.co', anonKey: 'anon-123' },
+    });
+
+    expect(html).not.toContain('try {\n  // === MODULE:');
+    expect(html).toContain('id="averia-vfs-payload"');
+    expect(html).toContain('data-averia-esm-loader="true"');
+    expect(html).toContain('AVERIA_RUNTIME_ERROR');
+    expect(html).toContain('https://demo.supabase.co');
+
+    const sdkScript = buildZeroConfigDataSdkRuntimeScript(plan, null);
+    expect(sdkScript).toContain('window.DataSDK = sdk');
+    expect(sdkScript).toContain('averia_app_db_');
+  });
+
+  it('audits unresolved imports and builds a thorough structured walkthrough', () => {
+    const importErrs = auditUnresolvedImports([
+      { path: 'src/pages/HomePage.tsx', content: `import React from 'react';\nimport { Missing } from './doesNotExist';\nexport default function HomePage() { return null; }` },
+    ]);
+    expect(importErrs).toHaveLength(1);
+    expect(importErrs[0].rule).toBe('unresolved-import');
+
+    const plan = buildPromptDrivenFallbackPlan({ userPrompt: 'Build a CRM dashboard', folderName: 'crm-app' });
+    const walkthrough = buildStructuredWalkthrough({
+      plan,
+      files: [{ path: 'src/pages/HomePage.tsx', content: 'export default function HomePage() { return null; }' }],
+      createdOrUpdatedPaths: ['src/pages/HomePage.tsx'],
+      repairAttempts: 0,
+      verifyOk: true,
+      localFolderName: 'crm-app',
+    });
+    expect(walkthrough).toContain('Pages & Routes Wired');
+    expect(walkthrough).toContain('Files Created');
+    expect(walkthrough).toContain('crm-app');
   });
 });

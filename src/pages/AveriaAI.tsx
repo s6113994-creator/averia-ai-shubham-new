@@ -55,6 +55,35 @@ import {
   GenesisManifest,
   SurvivorInfo,
 } from '@/lib/genesisDirectEngine';
+import {
+  runGenesisDynamicPlanner,
+  buildPromptDrivenFallbackPlan,
+  GenesisDynamicPlan,
+  toLegacyGenesisManifest,
+} from '@/lib/genesisPlanner';
+import {
+  WorkspaceVfs,
+  saveCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+  loadVfsProjectState,
+  persistVfsProjectState,
+  syncVfsToLocalFolder,
+  WorkspaceCheckpoint,
+} from '@/lib/workspaceVfs';
+import {
+  orchestrateGenesisBuild,
+  ORCHESTRATOR_WORKERS,
+  getUserSupabaseConfig,
+  saveUserSupabaseConfig,
+  clearUserSupabaseConfig,
+  UserSupabaseConfig,
+} from '@/lib/genesisOrchestrator';
+import { buildPreviewSandboxHtml } from '@/lib/previewSandbox';
+import {
+  runQaVerificationAndSelfHeal,
+  repairFromRuntimeError,
+} from '@/lib/qaGuard';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
@@ -104,6 +133,8 @@ export interface GenesisTelemetry {
   userPrompt?: string;
   brandTitle?: string;
   builtFiles?: string[];
+  dynamicPlan?: GenesisDynamicPlan | null;
+  hasProseWalkthrough?: boolean;
 }
 
 interface Message {
@@ -1879,88 +1910,61 @@ ${cleanCode}
   return doc;
 }
 
-function buildPreviewHTML(code: string, allFiles: ParsedProjectFile[] = []): string {
-  if (!code) return '';
+function buildPreviewHTML(
+  code: string,
+  allFiles: ParsedProjectFile[] = [],
+  options?: { plan?: GenesisDynamicPlan | null; supabaseConfig?: UserSupabaseConfig | null; brandTitle?: string }
+): string {
+  if (!code && allFiles.length === 0) return '';
 
-  const trimmed = code.trim();
+  // Multi-file project -> always compile through real ES module Preview Sandbox
+  if (allFiles.length > 0 && allFiles.some(f => /\.(tsx|ts|jsx|js)$/i.test(f.path))) {
+    return buildPreviewSandboxHtml({
+      files: allFiles,
+      plan: options?.plan,
+      supabaseConfig: options?.supabaseConfig,
+      brandTitle: options?.brandTitle,
+    });
+  }
+
+  const trimmed = (code || '').trim();
   const isHTMLDoc =
     /<!DOCTYPE\s+html/i.test(trimmed) ||
     /<html[\s>]/i.test(trimmed) ||
     (/<head[\s>]/i.test(trimmed) && /<body[\s>]/i.test(trimmed)) ||
     (trimmed.startsWith('<') && (trimmed.includes('</html>') || trimmed.includes('</body>')));
 
-  // Case 1: Standalone HTML Document -> Zero-Babel direct rendering with inlined companions
+  // Standalone HTML document (already sandboxed or pure HTML)
   if (isHTMLDoc) {
-    return bundleZeroCORSHtml(trimmed, allFiles);
+    if (trimmed.includes('AVERIA_SANDBOX_HEAD_START')) return trimmed;
+    return buildPreviewSandboxHtml({
+      files: [{ path: 'index.html', content: trimmed }, ...allFiles.filter(f => f.path !== 'index.html')],
+      plan: options?.plan,
+      supabaseConfig: options?.supabaseConfig,
+      brandTitle: options?.brandTitle,
+    });
   }
 
-  // Case 2: Pure HTML fragment
+  // Pure HTML fragment
   if (trimmed.startsWith('<') && !trimmed.includes('function ') && !trimmed.includes('const ') && !trimmed.includes('import ')) {
     const wrapped = `<!DOCTYPE html><html><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="https://cdn.tailwindcss.com"></script>
-<style>body{margin:0;font-family:system-ui,sans-serif;}*{box-sizing:border-box;}</style>
-</head><body>${trimmed}</body></html>`;
-    return bundleZeroCORSHtml(wrapped, allFiles);
+</head><body><main id="app">${trimmed}</main></body></html>`;
+    return buildPreviewSandboxHtml({
+      files: [{ path: 'index.html', content: wrapped }],
+      plan: options?.plan,
+      supabaseConfig: options?.supabaseConfig,
+      brandTitle: options?.brandTitle,
+    });
   }
 
-  // Case 3: React JSX/TSX Component
-  const cleaned = cleanCodeForBrowser(code);
-  const componentName = detectComponentName(cleaned);
-
-  return `<!DOCTYPE html><html><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<script src="https://cdn.tailwindcss.com"></script>
-<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-<style>
-body{margin:0;font-family:system-ui,sans-serif;background:#fff;}
-*{box-sizing:border-box;}
-.error-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.88);display:flex;align-items:center;justify-content:center;z-index:9999;padding:2rem;}
-.error-card{background:#181824;border:1px solid #ef4444;border-radius:12px;padding:1.5rem;max-width:520px;width:100%;color:#f8f8f2;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;}
-.error-card h3{color:#ef4444;font-size:14px;margin:0 0 8px;font-weight:600;}
-.error-card pre{font-size:12px;white-space:pre-wrap;word-break:break-word;margin:0;color:#ff6b6b;line-height:1.5;max-height:200px;overflow-y:auto;}
-.error-card .hint{font-size:11px;color:#94a3b8;margin-top:12px;border-top:1px solid #334155;padding-top:8px;}
-</style>
-</head><body>
-<div id="root"></div>
-<script type="text/babel">
-try {
-  const { useState, useEffect, useRef, useCallback, useMemo, Fragment, createContext, useContext, useReducer } = React;
-  ${cleaned}
-  const _Component = typeof ${componentName} !== 'undefined' ? ${componentName} : null;
-  if (_Component) {
-    const root = ReactDOM.createRoot(document.getElementById('root'));
-    root.render(React.createElement(React.StrictMode, null, React.createElement(_Component)));
-  } else {
-    document.getElementById('root').innerHTML = '<div style="padding:2rem;color:#888;text-align:center;font-family:system-ui;">Preview ready — waiting for a renderable component.</div>';
-  }
-} catch(e) {
-  const root = document.getElementById('root');
-  if (root) {
-    const overlay = document.createElement('div');
-    overlay.className = 'error-overlay';
-    const card = document.createElement('div');
-    card.className = 'error-card';
-    const h3 = document.createElement('h3');
-    h3.textContent = '⚠️ Syntax / Render Error';
-    const pre = document.createElement('pre');
-    pre.textContent = e && e.message ? e.message : String(e);
-    const hint = document.createElement('div');
-    hint.className = 'hint';
-    hint.textContent = 'The AI-generated component had an issue. Ask Averia to fix it.';
-    card.appendChild(h3);
-    card.appendChild(pre);
-    card.appendChild(hint);
-    overlay.appendChild(card);
-    root.innerHTML = '';
-    root.appendChild(overlay);
-  }
-  console.error('Preview Error:', e);
-}
-</script>
-</body></html>`;
+  // Single React JSX/TSX component -> compile cleanly in the ES Module Sandbox
+  return buildPreviewSandboxHtml({
+    files: [{ path: 'src/pages/HomePage.tsx', content: code }],
+    plan: options?.plan,
+    supabaseConfig: options?.supabaseConfig,
+    brandTitle: options?.brandTitle,
+  });
 }
 
 function extractRoutesFromCode(code: string): string[] {
@@ -2494,64 +2498,32 @@ TOPOLOGICAL LOAD ORDER IN index.html:
 ==========================================================`;
 }
 
-function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null): {
+function deriveGenesisTaskPlan(
+  prompt?: string,
+  localFolderName?: string | null,
+  dynamicPlan?: GenesisDynamicPlan | null
+): {
   headline: string;
   steps: Array<{ id: string; label: string; minStage: number }>;
 } {
-  const raw = (prompt || '').replace(/\s+/g, ' ').trim();
-  const cleanedGoal = raw
-    .replace(/^(please\s+)?(build|create|make|design|develop|generate|code|fix|update|modify|add|implement)\s+(me\s+)?(a|an|the)?\s*/i, '')
-    .trim();
-  const shortGoal = cleanedGoal
-    ? cleanedGoal.slice(0, 64) + (cleanedGoal.length > 64 ? '…' : '')
-    : 'requested project';
-  const lower = raw.toLowerCase();
-  const isRepair = /\b(fix|repair|bug|error|update|edit|add|enhance|refactor|change|improve)\b/i.test(lower);
-
-  // Extract concrete, prompt-specific clauses/features directly from the user's prompt
-  const stopWords = new Set(['please', 'build', 'create', 'make', 'design', 'develop', 'generate', 'with', 'that', 'this', 'from', 'into', 'have', 'using', 'modern', 'clean', 'full', 'website', 'webapp', 'application', 'app', 'page', 'site']);
-  const clauseMatches = raw
-    .split(/(?:,|\band\b|\bwith\b|\bincluding\b|\bfeaturing\b)/i)
-    .map(s => s.replace(/^(please\s+)?(build|create|make|design|develop|generate|code|a|an|the|me)\s+/i, '').trim())
-    .filter(s => s.length >= 4 && s.length <= 44);
-
-  const meaningfulClauses = clauseMatches.filter(c => {
-    const words = c.toLowerCase().split(/\s+/);
-    return words.some(w => w.length > 2 && !stopWords.has(w));
+  const plan = dynamicPlan || buildPromptDrivenFallbackPlan({
+    userPrompt: prompt || 'Workspace App',
+    folderName: localFolderName,
   });
-
-  const step2Label = meaningfulClauses.length > 1
-    ? `${isRepair ? 'Update' : 'Implement'} ${meaningfulClauses.slice(0, 2).join(' & ')}`
-    : `${isRepair ? 'Update' : 'Implement'} ${shortGoal}`;
-
+  const stageMap: Record<string, number> = {
+    planning: 1,
+    generating: 2,
+    auditing: 3,
+    repairing: 4,
+    verified: 4,
+  };
   return {
-    headline: shortGoal,
-    steps: [
-      {
-        id: 'plan',
-        label: localFolderName
-          ? `Analyze "${localFolderName}" & plan ${shortGoal}`
-          : `Plan structure & layout for ${shortGoal}`,
-        minStage: 1,
-      },
-      {
-        id: 'build',
-        label: step2Label,
-        minStage: 2,
-      },
-      {
-        id: 'audit',
-        label: 'Verify syntax, navigation & responsive behavior',
-        minStage: 3,
-      },
-      {
-        id: 'deliver',
-        label: localFolderName
-          ? `Sync files to "${localFolderName}" & ready preview`
-          : 'Finalize live preview',
-        minStage: 4,
-      },
-    ],
+    headline: plan.appTitle,
+    steps: plan.tasks.map((t, idx) => ({
+      id: t.id || `task_${idx + 1}`,
+      label: t.label,
+      minStage: stageMap[t.stage] ?? Math.min(4, idx + 1),
+    })),
   };
 }
 
@@ -2567,6 +2539,8 @@ function GenesisSwarmConsole({
   userPrompt,
   brandTitle,
   builtFiles = [],
+  dynamicPlan,
+  hasProseWalkthrough = false,
 }: {
   workers?: GenesisWorkerStatus[];
   collaborationLogs?: CollaborationLogEntry[];
@@ -2583,6 +2557,8 @@ function GenesisSwarmConsole({
   userPrompt?: string;
   brandTitle?: string;
   builtFiles?: string[];
+  dynamicPlan?: GenesisDynamicPlan | null;
+  hasProseWalkthrough?: boolean;
   steps?: any[];
   files?: any[];
 }) {
@@ -2608,7 +2584,7 @@ function GenesisSwarmConsole({
   const isAllWorkersDone = doneCount === activeWorkers.length;
   const isComplete = !isActive && (stage === 'verified' || hasCanvas || isAllWorkersDone);
   const stageNumeric = stage === 'verified' ? 5 : stage === 'repairing' ? 4 : stage === 'auditing' ? 3 : stage === 'generating' ? 2 : isAllWorkersDone ? 4 : 1;
-  const taskPlan = deriveGenesisTaskPlan(userPrompt || brandTitle, localFolderName);
+  const taskPlan = deriveGenesisTaskPlan(userPrompt || brandTitle, localFolderName, dynamicPlan);
   const displayFiles = builtFiles.length > 0
     ? builtFiles
     : activeWorkers.filter(w => w.lines > 0).map(w => w.targetFile);
@@ -2715,8 +2691,8 @@ function GenesisSwarmConsole({
         </div>
       )}
 
-      {/* Deep Structured Completion Summary (Antigravity Walkthrough Style) */}
-      {isComplete && (
+      {/* Deep Structured Completion Summary (only shown if message doesn't already include the full walkthrough prose) */}
+      {isComplete && !hasProseWalkthrough && (
         <div className="pt-2.5 mt-1 border-t border-white/[0.07] space-y-2 text-[12.5px] leading-relaxed text-foreground/90 min-w-0 max-w-full break-words">
           <div className="font-semibold text-foreground">Summary</div>
           <p className="text-muted-foreground break-words">
@@ -3016,6 +2992,14 @@ export default function AveriaAI() {
   const [workersStatus, setWorkersStatus] = useState<GenesisWorkerStatus[]>([]);
   const [collaborationLogs, setCollaborationLogs] = useState<CollaborationLogEntry[]>([]);
   const [swarmContract, setSwarmContract] = useState<string | null>(null);
+  const vfsRef = useRef<WorkspaceVfs>(new WorkspaceVfs());
+  const activePlanRef = useRef<GenesisDynamicPlan | null>(null);
+  const [activePlan, setActivePlan] = useState<GenesisDynamicPlan | null>(null);
+  const [checkpoints, setCheckpoints] = useState<WorkspaceCheckpoint[]>([]);
+  const [connectedSupabase, setConnectedSupabase] = useState<UserSupabaseConfig | null>(null);
+  const [supabaseUrlInput, setSupabaseUrlInput] = useState('');
+  const [supabaseAnonInput, setSupabaseAnonInput] = useState('');
+  const [expandedPrompts, setExpandedPrompts] = useState<Record<number, boolean>>({});
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQueryHandled = useRef(false);
   const handledProjectRef = useRef<string | null>(null);
@@ -3026,6 +3010,28 @@ export default function AveriaAI() {
     ? conversations.filter(c => c.title.toLowerCase().includes(chatSearch.toLowerCase()))
     : conversations;
   const userFirstName = (user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email?.split('@')[0] || 'Friend').split(' ')[0];
+
+  // Restore per-conversation VFS files, checkpoints & optional Supabase connect config
+  useEffect(() => {
+    const projectKey = activeConvId || 'default';
+    const sbCfg = getUserSupabaseConfig(projectKey);
+    setConnectedSupabase(sbCfg);
+    setSupabaseUrlInput(sbCfg?.url || '');
+    setSupabaseAnonInput(sbCfg?.anonKey || '');
+    setExpandedPrompts({});
+    listCheckpoints(projectKey).then(list => setCheckpoints(list)).catch(() => setCheckpoints([]));
+    if (activeConvId) {
+      loadVfsProjectState(activeConvId).then(savedFiles => {
+        if (savedFiles.length > 0) {
+          vfsRef.current.loadFiles(savedFiles);
+        } else {
+          vfsRef.current.loadFiles([]);
+        }
+      }).catch(() => {});
+    } else {
+      vfsRef.current.loadFiles([]);
+    }
+  }, [activeConvId]);
 
   // Broadcast the active conversation so the global sidebar can highlight it
   useEffect(() => {
@@ -3165,8 +3171,19 @@ export default function AveriaAI() {
   useEffect(() => {
     const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
     if (lastAssistant) {
+      if (lastAssistant.genesisTelemetry?.hasCanvas) {
+        if (lastAssistant.genesisTelemetry.dynamicPlan) {
+          activePlanRef.current = lastAssistant.genesisTelemetry.dynamicPlan;
+          setActivePlan(lastAssistant.genesisTelemetry.dynamicPlan);
+        }
+        return;
+      }
       const code = extractCodeForPreview(lastAssistant.content);
       if (code && code !== canvasContent) {
+        const parsedFiles = extractProjectFiles(lastAssistant.content);
+        if (parsedFiles.length > 0 && vfsRef.current.listFiles().length === 0) {
+          vfsRef.current.loadFiles(parsedFiles);
+        }
         setCanvasContent(code);
         setPreviewKey(k => k + 1); // force iframe remount for hot-reload
         const discovered = extractRoutesFromCode(code);
@@ -3178,15 +3195,15 @@ export default function AveriaAI() {
         if (localFolderHandle && (code || lastAssistant.content)) {
           (async () => {
             try {
-              const parsedFiles = extractProjectFiles(lastAssistant.content);
               const savedList: string[] = [];
 
               if (parsedFiles.length > 0) {
-                // Write all generated project files into local folder (creating subdirectories)
                 for (const file of parsedFiles) {
-                  // If it's index.html, write self-contained Zero-CORS bundle so double clicking file:// works with zero white screen
                   if (/^(?:\.\/|public\/|src\/)?index\.html$/i.test(file.path) || file.path.endsWith('/index.html')) {
-                    const bundledHtml = bundleZeroCORSHtml(file.content, parsedFiles);
+                    const bundledHtml = buildPreviewHTML(file.content, parsedFiles, {
+                      plan: activePlanRef.current,
+                      supabaseConfig: connectedSupabase,
+                    });
                     await writeFileToHandle(localFolderHandle, 'index.html', bundledHtml);
                   } else {
                     await writeFileToHandle(localFolderHandle, file.path, file.content);
@@ -3853,26 +3870,20 @@ export default function AveriaAI() {
       }).catch(() => {});
       toast.success(`Folder opened: ${dirHandle.name}`);
 
-      // Immediately sync current project files to newly opened folder
+      // Immediately sync current VFS / project files to newly opened folder
+      const vfsFiles = vfsRef.current.listFiles();
       const lastAssistant = messages.filter(m => m.role === 'assistant').pop();
-      if (lastAssistant && lastAssistant.content) {
-        const parsed = extractProjectFiles(lastAssistant.content);
-        if (parsed.length > 0) {
-          for (const file of parsed) {
-            if (/^(?:\.\/|public\/|src\/)?index\.html$/i.test(file.path) || file.path.endsWith('/index.html')) {
-              const bundledHtml = bundleZeroCORSHtml(file.content, parsed);
-              await writeFileToHandle(dirHandle, 'index.html', bundledHtml);
-            } else {
-              await writeFileToHandle(dirHandle, file.path, file.content);
-            }
-          }
-          if (!parsed.some(f => /^(?:\.\/|public\/|src\/)?index\.html$/i.test(f.path) || f.path.endsWith('/index.html')) && canvasContent) {
-            const rootHtml = buildPreviewHTML(canvasContent, parsed);
-            await writeFileToHandle(dirHandle, 'index.html', rootHtml);
-          }
-          setWrittenFiles(parsed.map(f => f.path));
-          toast.success(`Synced ${parsed.length} files to ${dirHandle.name}`);
-        }
+      const filesToSync = vfsFiles.length > 0 ? vfsFiles : (lastAssistant?.content ? extractProjectFiles(lastAssistant.content) : []);
+      if (filesToSync.length > 0) {
+        const sandboxHtml = buildPreviewSandboxHtml({
+          files: filesToSync,
+          plan: activePlanRef.current,
+          supabaseConfig: connectedSupabase,
+          brandTitle: activePlanRef.current?.appTitle,
+        });
+        const written = await syncVfsToLocalFolder(dirHandle, filesToSync, sandboxHtml);
+        setWrittenFiles(written);
+        toast.success(`Synced ${written.length} files to ${dirHandle.name}`);
       }
       return dirHandle;
     } catch (err: any) {
@@ -3927,154 +3938,68 @@ export default function AveriaAI() {
     toast.info('Folder detached from chat');
   };
 
-  // Surgical Single-File Self-Healing Loop (Zero Error 546)
+  // Surgical Single-File Self-Healing Loop via qaGuard + 10-Key Gemini Pool
   const healSingleFile = useCallback(async (err: { message?: string; lineno?: number; filename?: string }) => {
     if (isLoadingRef.current || repairCountRef.current >= 2) return;
     repairCountRef.current += 1;
     const attempt = repairCountRef.current;
 
-    const fn = (err.filename || '').toLowerCase();
-    const msg = (err.message || '').toLowerCase();
-    const errText = `${fn} ${msg}`;
+    const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
+    const existingFiles = vfsRef.current.listFiles().length > 0
+      ? vfsRef.current.listFiles()
+      : (lastAssistant ? extractProjectFiles(lastAssistant.content) : []);
+    if (existingFiles.length === 0) return;
 
-    let targetFile = 'src/pages/AppPages.tsx';
-    let agentRole = 'sub_pages';
-    let keySlot = 8;
+    vfsRef.current.loadFiles(existingFiles);
+    const plan = activePlanRef.current || buildPromptDrivenFallbackPlan({
+      userPrompt: messages.slice().reverse().find(m => m.role === 'user')?.content || 'Workspace App',
+      workspaceFileTree: vfsRef.current.listPaths(),
+      folderName: localFolderName,
+    });
 
-    if (fn.includes('homepage') || errText.includes('homepage') || errText.includes('home') || errText.includes('hero') || errText.includes('canvas') || errText.includes('game')) {
-      targetFile = 'src/pages/HomePage.tsx';
-      agentRole = 'home_view';
-      keySlot = 7;
-    } else if (fn.includes('router') || errText.includes('router') || errText.includes('navigate') || errText.includes('route')) {
-      targetFile = 'src/router.tsx';
-      agentRole = 'spa_router';
-      keySlot = 6;
-    } else if (fn.includes('engine') || errText.includes('engine') || errText.includes('physics') || errText.includes('averiaengine')) {
-      targetFile = 'src/lib/engine.ts';
-      agentRole = 'logic_engine';
-      keySlot = 4;
-    } else if (fn.includes('data') || errText.includes('store') || errText.includes('data') || errText.includes('averiadb') || errText.includes('averiastore')) {
-      targetFile = 'src/lib/dataSdk.ts';
-      agentRole = 'data_sdk';
-      keySlot = 3;
-    } else if (fn.includes('qaguard') || errText.includes('qaguard') || errText.includes('guard') || errText.includes('xss') || errText.includes('svg')) {
-      targetFile = 'src/lib/qaGuard.ts';
-      agentRole = 'qa_security';
-      keySlot = 9;
-    } else if (fn.includes('index.html') || errText.includes('index.html') || errText.includes('domcontentloaded') || errText.includes('navbar')) {
-      targetFile = 'index.html';
-      agentRole = 'ui_shell';
-      keySlot = 5;
-    } else if (fn.includes('apppages') || errText.includes('apppages') || errText.includes('page') || errText.includes('view')) {
-      targetFile = 'src/pages/AppPages.tsx';
-      agentRole = 'sub_pages';
-      keySlot = 8;
-    }
-
-    toast.info(`Autonomous Self-Healing (${attempt}/2): Surgically repairing ${targetFile}...`);
+    toast.info(`QA Self-Healing (${attempt}/2): Inspecting ${err.filename || 'preview runtime'}...`);
 
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const authToken = sessionData?.session?.access_token || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-      const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
-      const existingFiles = lastAssistant ? extractProjectFiles(lastAssistant.content) : [];
-      const currentFile = existingFiles.find(f => f.path === targetFile);
-
-      const resp = await fetch(CHAT_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-          apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-          'x-client-info': 'averia-ai-client',
-        },
-        body: JSON.stringify({
-          messages: [
-            {
-              role: 'user',
-              content: `Fix runtime error in ${targetFile}: ${err.message || 'Script error'}${err.lineno ? ` at line ${err.lineno}` : ''}. Output ONLY the complete corrected file in valid browser JS (no TypeScript, no syntax errors).`
-            }
-          ],
-          model: 'genesis',
-          agentRole: agentRole,
-          keySlot: keySlot,
-          sharedContract: swarmContract || '',
-          workspaceContext: {
-            folderName: 'Repair',
-            files: currentFile ? [currentFile] : [],
-            tree: [targetFile]
-          }
-        }),
+      const availableKeys = await getAllAvailableGeminiKeys(supabase);
+      const { repairedPath, files: updatedFiles } = await repairFromRuntimeError({
+        vfs: vfsRef.current,
+        plan,
+        runtimeError: err,
+        availableKeys,
       });
 
-      if (!resp.ok) throw new Error(`Repair worker HTTP ${resp.status}`);
-      if (!resp.body) throw new Error('No repair stream body');
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let repairedText = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let newlineIdx: number;
-        while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
-          let line = buffer.slice(0, newlineIdx);
-          buffer = buffer.slice(newlineIdx + 1);
-          if (line.endsWith('\r')) line = line.slice(0, -1);
-          if (!line.startsWith('data: ')) continue;
-          const jsonStr = line.slice(6).trim();
-          if (jsonStr === '[DONE]') break;
-          try {
-            const parsed = JSON.parse(jsonStr);
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (delta) repairedText += delta;
-          } catch {}
-        }
-      }
-
-      const repairedFiles = extractProjectFiles(repairedText);
-      const newFileContent = repairedFiles.length > 0 ? repairedFiles[0].content : repairedText.trim();
-
-      if (newFileContent.length > 20) {
-        const updatedFiles = existingFiles.map(f => f.path === targetFile ? { ...f, content: newFileContent } : f);
-        if (!updatedFiles.some(f => f.path === targetFile)) {
-          updatedFiles.push({ path: targetFile, content: newFileContent });
-        }
-
-        const indexFile = updatedFiles.find(f => /^(?:public\/|src\/)?index\.html$/i.test(f.path) || f.path.endsWith('.html'));
-        if (indexFile) {
-          const bundled = bundleZeroCORSHtml(indexFile.content, updatedFiles);
-          setCanvasContent(bundled);
-          setCanvasMode('preview');
-          setPreviewKey(k => k + 1);
-        }
-
-        if (localFolderHandle && folderPermissionGranted) {
-          await writeFileToHandle(localFolderHandle, targetFile, newFileContent);
-          if (indexFile) {
-            const bundled = bundleZeroCORSHtml(indexFile.content, updatedFiles);
-            await writeFileToHandle(localFolderHandle, 'index.html', bundled);
-          }
-        }
-
-        let newCombined = '';
-        for (const f of updatedFiles) {
-          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : 'javascript');
-          newCombined += `\`\`\`${lang}:${f.path}\n${f.content}\n\`\`\`\n\n`;
-        }
-        setMessages(prev => prev.map((m, i) => i === prev.length - 1 && m.role === 'assistant' ? { ...m, content: newCombined } : m));
-
+      if (repairedPath) {
+        const sandboxHtml = buildPreviewSandboxHtml({
+          files: updatedFiles,
+          plan,
+          supabaseConfig: connectedSupabase,
+          brandTitle: plan.appTitle,
+        });
+        setCanvasContent(sandboxHtml);
+        setCanvasMode('preview');
+        setPreviewKey(k => k + 1);
         setPreviewError(null);
-        toast.success(`Autonomous Self-Healing: Successfully repaired ${targetFile}!`);
+
+        if (activeConvId) {
+          await persistVfsProjectState(activeConvId, updatedFiles);
+        }
+        if (localFolderHandle && folderPermissionGranted) {
+          await syncVfsToLocalFolder(localFolderHandle, updatedFiles, sandboxHtml);
+        }
+
+        const prosePrefix = lastAssistant?.content ? cleanProseFromCode(lastAssistant.content) : '';
+        const codePart = updatedFiles.map(f => {
+          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : f.path.endsWith('.css') ? 'css' : f.path.endsWith('.tsx') ? 'tsx' : 'typescript');
+          return `\`\`\`${lang}:${f.path}\n${f.content}\n\`\`\``;
+        }).join('\n\n');
+        const newCombined = prosePrefix ? `${prosePrefix}\n\n${codePart}` : codePart;
+        setMessages(prev => prev.map((m, i) => i === prev.length - 1 && m.role === 'assistant' ? { ...m, content: newCombined } : m));
+        toast.success(`QA Self-Healing: Repaired ${repairedPath}!`);
       }
     } catch (healErr) {
       console.error('[Self-Healing Error]', healErr);
     }
-  }, [messages, swarmContract, localFolderHandle, folderPermissionGranted]);
+  }, [messages, activeConvId, connectedSupabase, localFolderHandle, folderPermissionGranted, localFolderName]);
 
   const healSingleFileRef = useRef(healSingleFile);
   useEffect(() => { healSingleFileRef.current = healSingleFile; }, [healSingleFile]);
@@ -4111,23 +4036,14 @@ export default function AveriaAI() {
 
     // Genesis Chat Mode vs Task Mode:
     // - In Chat mode: force conversational chat without project generation.
-    // - In Task mode: require an attached local folder before starting project generation.
+    // - In Task mode: build or surgically patch in Workspace VFS (and auto-sync if a local folder is attached).
     if (selectedModel === 'genesis') {
       if (genesisMode === 'chat') {
         intent = 'chat';
       } else {
-        if (!localFolderHandle) {
-          toast.info('Select a project folder in File Explorer to start Genesis Task mode.');
-          const picked = await handleOpenFolder();
-          if (!picked) {
-            activeAbortCtrlRef.current = null;
-            activeGeneratingConvIdRef.current = null;
-            return;
-          }
-        } else if (!folderPermissionGranted) {
-          toast.info('Re-grant folder access to continue in Genesis Task mode.');
+        if (localFolderHandle && !folderPermissionGranted) {
+          toast.info('Re-grant folder access to sync files to your attached folder.');
           await handleReconnectFolder();
-          return;
         }
         const isPureGreeting = /^(hi|hello|hey|sup|greetings|namaste|good\s*(morning|afternoon|evening)|help|who are you)[\s!.]*$/i.test((textContent || '').trim());
         if (!isPureGreeting && intent !== 'verify_news' && intent !== 'generate_media') {
@@ -4338,7 +4254,7 @@ export default function AveriaAI() {
         activeWorkspace = {
           folderName: 'Virtual Project Workspace',
           files: virtualFiles,
-          tree: virtualFiles.map(f => f.path),
+          fileTree: virtualFiles.map(f => f.path),
         };
         setWorkspaceContext(activeWorkspace);
       }
@@ -4358,455 +4274,113 @@ export default function AveriaAI() {
         messages.length > 2
       );
 
-      // ── GENESIS: 10-Agent Collaborative Parallel Swarm across 10 Direct Gemini Keys ──
+      // ── GENESIS: Runtime Planner -> Workspace VFS -> Parallel Orchestrator -> ES Module Preview -> QA Guard ──
       if (effectiveModel === 'genesis') {
-        const brandTitle = textContent.replace(/^(build|create|make|design)\s+(a|an|the)?/i, '').trim().slice(0, 30) || 'AveriaApp';
         setGenesisStage('planning');
         setGenesisRepairAttempts(0);
-        const genesisManifest: GenesisManifest = buildGenesisManifestContract(textContent, brandTitle);
+
+        // Seed Workspace VFS from persisted state / attached folder / prior assistant files
+        if (vfsRef.current.listFiles().length === 0 && activeWorkspace?.files?.length) {
+          vfsRef.current.loadFiles(activeWorkspace.files.map(f => ({ path: f.path, content: f.content })));
+        }
+
+        const availableKeys = await getAllAvailableGeminiKeys(supabase);
+        clearQuarantinedKeys();
+
+        // 1. Runtime Prompt-Driven Dynamic Planner
+        const plan = await runGenesisDynamicPlanner({
+          userPrompt: textContent,
+          workspaceFileTree: vfsRef.current.listPaths().length > 0
+            ? vfsRef.current.listPaths()
+            : (activeWorkspace?.fileTree || []),
+          folderName: localFolderName,
+          availableKeys,
+          isFollowUpEdit: hasExistingFiles,
+          signal: abortController.signal,
+        });
+
+        activePlanRef.current = plan;
+        setActivePlan(plan);
+
+        const brandTitle = plan.appTitle;
+        const genesisManifest: GenesisManifest = toLegacyGenesisManifest(plan);
         const routeContractLines = genesisManifest.routes
           .map(r => `  - "${r.route}" -> ${r.componentName} (${r.filePath}) [${r.label}]`)
           .join('\n');
         const contract = `${generateSharedContract(textContent, brandTitle)}\n\nMANIFEST ROUTE CONTRACT:\n${routeContractLines}`;
         setSwarmContract(contract);
 
-        const availableKeys = await getAllAvailableGeminiKeys(supabase);
-        if (availableKeys.length === 0) {
-          setShowApiKeysModal(true);
-          toast.error('No Google Gemini API keys detected. Please add your key to proceed.');
-          throw new Error('No Google Gemini API keys detected. Please add at least 1 Gemini key in the API Keys Manager.');
-        }
-
         const now = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        const initialWorkers: GenesisWorkerStatus[] = GENESIS_SWARM_ROLES.map(r => ({
-          ...r,
+        const workerIcons: Record<string, string> = {
+          architecture_router: '🧭',
+          data_state: '💾',
+          ui_design: '🎨',
+          primary_views: '🏠',
+          secondary_views: '📑',
+        };
+        const initialWorkers: GenesisWorkerStatus[] = ORCHESTRATOR_WORKERS.map((w, idx) => ({
+          role: w.id,
+          workerIndex: idx + 1,
+          keySlot: w.keySlot,
+          name: w.name,
+          icon: workerIcons[w.id] || '⚡',
+          targetFile: w.targetFiles.join(', '),
           status: 'pending',
-          bytes: 0,
           bytesReceived: 0,
           lines: 0,
           speedKbps: 0,
-          currentAction: `Awaiting 3-batch dispatch...`,
+          currentAction: `Planned (${plan.tasks.length} tasks)`,
         }));
         setWorkersStatus(initialWorkers);
-
-        clearQuarantinedKeys();
 
         setCollaborationLogs([
           {
             time: now(),
-            from: 'System Architect',
-            to: 'Genesis 3-Batch Swarm',
-            action: `Contract published for "${brandTitle}" — 3 Consolidated Batches across ${availableKeys.length} Gemini keys (7 failover reserves)`,
-            icon: '📜',
-          },
-          {
-            time: now(),
-            from: 'Direct Swarm Orchestrator',
-            to: 'Batch Engine',
-            action: `Executing 3 multi-file batches (max 2 concurrent, 2500ms stagger, 16K token window, zero 429 limits)`,
-            icon: '🚀',
+            from: 'Genesis Planner',
+            to: 'Workspace VFS',
+            action: `${plan.plannerSource === 'gemini-json' ? 'AI Plan' : 'Prompt Plan'} ready for "${brandTitle}" (${plan.manifest.isEditMode ? 'Surgical Patch' : 'Full Build'}, ${plan.manifest.routes.length} routes)`,
+            icon: '🧭',
           },
         ]);
 
-        const survivorPool: SurvivorInfo[] = [];
-
+        // 2. Parallel Multi-Agent Synthesizer or Surgical Patcher
         setGenesisStage('generating');
-        const runBatch = async (batch: GenesisBatchDefinition, batchIdx: number) => {
-          const batchStartTime = Date.now();
-          let batchBytes = 0;
-          let batchText = '';
-
-          // Mark owned subagents as active
-          setWorkersStatus(prev => prev.map(w => batch.workerRoles.includes(w.role) ? {
-            ...w,
-            status: 'active',
-            currentAction: `Synthesizing in ${batch.batchName.split('(')[0].trim()}...`,
-          } : w));
-
-          try {
-            const batchResult = await streamGenesisBatchDirect({
-              batch,
-              userGoal: textContent,
-              resolvedTitle: brandTitle,
-              sharedContract: contract,
-              availableKeys,
-              manifest: genesisManifest,
-              onChunk: (delta, bytes, filesSoFar) => {
-                if (bytes) {
-                  batchBytes += bytes;
-                  setStreamBytes(prev => prev + bytes);
-                }
-                if (delta) {
-                  batchText += delta;
-                  const elapsedSec = Math.max(0.1, (Date.now() - batchStartTime) / 1000);
-                  const speed = Math.round((batchBytes / 1024) / elapsedSec * 10) / 10;
-
-                  // Update line counts for each worker based on their files
-                  setWorkersStatus(prev => prev.map(w => {
-                    if (!batch.workerRoles.includes(w.role)) return w;
-                    const matchingFile = filesSoFar.find(f => {
-                      const targets = w.targetFile.split(',').map(s => s.trim().toLowerCase());
-                      const p = f.path.toLowerCase();
-                      return targets.some(t => p.endsWith(t) || p.includes(t.replace('src/', '')));
-                    });
-                    const fileLines = matchingFile ? matchingFile.content.split('\n').length : Math.round(batchText.split('\n').length / batch.workerRoles.length);
-                    return {
-                      ...w,
-                      bytes: Math.round(batchBytes / batch.workerRoles.length),
-                      lines: fileLines,
-                      speedKbps: speed,
-                    };
-                  }));
-                }
-              },
-              onModelCascade: (model) => {
-                setWorkersStatus(prev => prev.map(w => batch.workerRoles.includes(w.role) ? {
-                  ...w,
-                  currentAction: `Model: ${model}`,
-                } : w));
-              },
-              onKeyRotate: (newSlot) => {
-                setWorkersStatus(prev => prev.map(w => batch.workerRoles.includes(w.role) ? {
-                  ...w,
-                  currentAction: `Failover key slot #${newSlot + 1}...`,
-                } : w));
-              },
-            });
-
-            // Mark all owned subagents as done
-            const parsedFiles = batchResult.files;
-            if (batchResult.modelUsed) {
-              survivorPool.push({
-                apiKey: (batchResult as any).apiKeyUsed || availableKeys[batch.primaryKeySlot % availableKeys.length],
-                model: batchResult.modelUsed,
-                keyIndex: (batchResult as any).keyIndexUsed ?? (batch.primaryKeySlot % availableKeys.length),
-              });
-            }
-
-            setWorkersStatus(prev => prev.map(w => {
-              if (!batch.workerRoles.includes(w.role)) return w;
-              const matchingFile = parsedFiles.find(f => {
-                const targets = w.targetFile.split(',').map(s => s.trim().toLowerCase());
-                const p = f.path.toLowerCase();
-                return targets.some(t => p.endsWith(t) || p.includes(t.replace('src/', '')));
-              });
-              const lines = matchingFile ? matchingFile.content.split('\n').length : Math.round(batchResult.content.split('\n').length / batch.workerRoles.length);
-              return {
-                ...w,
-                status: 'done',
-                lines,
-                currentAction: `Complete (${batchResult.modelUsed || 'Gemini'})`,
-              };
-            }));
-
-            // Log completion for each role
-            for (const roleId of batch.workerRoles) {
-              const rDef = GENESIS_SWARM_ROLES.find(r => r.role === roleId);
-              if (rDef) {
-                setCollaborationLogs(prev => [
-                  ...prev,
-                  {
-                    time: now(),
-                    from: rDef.name,
-                    to: 'Shared Bus',
-                    action: `Delivered ${rDef.targetFile} via ${batchResult.modelUsed || 'Gemini'}`,
-                    icon: '✓',
-                  },
-                ]);
-              }
-            }
-
-            return { role: batch.batchId, files: batchResult.files, content: batchResult.content, modelUsed: batchResult.modelUsed, apiKeyUsed: (batchResult as any).apiKeyUsed };
-          } catch (err: any) {
-            console.error(`[Batch Failed] ${batch.batchId}:`, err);
-            setWorkersStatus(prev => prev.map(w => batch.workerRoles.includes(w.role) ? {
-              ...w,
-              status: 'failed',
-              currentAction: err.message ? `Error: ${err.message.slice(0, 45)}` : 'Batch failed',
-            } : w));
-            return { role: batch.batchId, files: [], content: '', error: err.message };
-          }
-        };
-
-        // Dispatch 3 consolidated batches with maxConcurrent = 2 and 2500ms launch stagger
-        const poolResults = await runSwarmConcurrencyPool(
-          GENESIS_SWARM_BATCHES as any,
-          2, // maxConcurrent = 2
-          2500, // 2500ms launch stagger
-          (batch, idx) => runBatch(batch, idx)
-        );
-
-        // ── STRICT COMPLETION GATE ──
-        const results = poolResults.map(val => ({ status: 'fulfilled' as const, value: val }));
-
-        // Collect all files across 3 batches
-        const filesMap = new Map<string, ProjectFile>();
-        let completedBatchesCount = 0;
-        const batchErrors: string[] = [];
-
-        for (const res of results) {
-          if (res.status === 'fulfilled' && res.value) {
-            if (res.value.files && res.value.files.length > 0) {
-              completedBatchesCount++;
-              for (const f of res.value.files) {
-                if (f.content.length < 60 && f.content.includes('Auto-generated module for')) continue;
-                const rawPath = (f.path.includes('ui_shell') || (res.value.role === 'ui_shell' && f.path.endsWith('.html'))) ? 'index.html' : f.path;
-                const normalizedPath = ensureCanonicalFileExtension(rawPath, f.content);
-                filesMap.set(normalizedPath.toLowerCase(), {
-                  ...f,
-                  path: normalizedPath,
-                  content: deduplicateFileContent(f.content, normalizedPath),
-                });
-              }
-            }
-            if (res.value.error) {
-              batchErrors.push(`[${res.value.role}]: ${res.value.error}`);
-            }
-          }
-        }
-
-        // ── 1-SURVIVOR TOTAL SWARM TAKEOVER PROTOCOL ──
-        // If 1 or 2 batches failed, the proven surviving (apiKey, model) takes over missing work
-        const missingBatches = (GENESIS_SWARM_BATCHES as GenesisBatchDefinition[]).filter(batch => {
-          const result = poolResults.find(r => r.role === batch.batchId);
-          if (!result || (result as any).error || !result.files || result.files.length === 0) {
-            return true;
-          }
-          const targets = batch.targetFilesSummary.split(',').map(s => s.trim().toLowerCase());
-          const hasAllFiles = targets.every(t => {
-            return Array.from(filesMap.keys()).some(k => {
-              const kl = k.toLowerCase();
-              return kl.endsWith(t) || kl.includes(t.replace('src/', ''));
-            });
-          });
-          return !hasAllFiles;
-        });
-
-        if (missingBatches.length > 0) {
-          let survivor: SurvivorInfo = survivorPool.length > 0
-            ? survivorPool[survivorPool.length - 1]
-            : { apiKey: availableKeys[0], model: 'gemini-2.5-flash', keyIndex: 0 };
-
-          setCollaborationLogs(prev => [
-            ...prev,
-            {
-              time: now(),
-              from: '1-Survivor Protocol',
-              to: 'Genesis Swarm',
-              action: `Survivor takeover engaged via ${survivor.model}. Recovering ${missingBatches.length} missing batch deliverables...`,
-              icon: '🛡️',
-            },
-          ]);
-
-          for (const missingBatch of missingBatches) {
-            setWorkersStatus(prev => prev.map(w => missingBatch.workerRoles.includes(w.role) ? {
-              ...w,
-              status: 'active',
-              currentAction: `Survivor takeover: generating ${missingBatch.batchName.split('(')[0].trim()}...`,
-            } : w));
-
-            try {
-              const recoveredResult = await recoverMissingDeliverablesWithSurvivor({
-                survivor,
-                missingBatch,
-                existingFiles: Array.from(filesMap.values()) as any,
-                userGoal: textContent,
-                resolvedTitle: brandTitle,
-                sharedContract: contract,
-                availableKeys,
-                manifest: genesisManifest,
-                onModelCascade: (m) => {
-                  setWorkersStatus(prev => prev.map(w => missingBatch.workerRoles.includes(w.role) ? {
-                    ...w,
-                    currentAction: `Survivor Model: ${m}`,
-                  } : w));
-                },
-              });
-
-              if (recoveredResult.files && recoveredResult.files.length > 0) {
-                completedBatchesCount++;
-                for (const f of recoveredResult.files) {
-                  const rawPath = (f.path.includes('ui_shell') || (recoveredResult.role === 'ui_shell' && f.path.endsWith('.html'))) ? 'index.html' : f.path;
-                  const normalizedPath = ensureCanonicalFileExtension(rawPath, f.content);
-                  filesMap.set(normalizedPath.toLowerCase(), {
-                    ...f,
-                    path: normalizedPath,
-                    content: deduplicateFileContent(f.content, normalizedPath),
-                  });
-                }
-
-                if (recoveredResult.modelUsed && recoveredResult.apiKeyUsed) {
-                  survivor = {
-                    apiKey: recoveredResult.apiKeyUsed,
-                    model: recoveredResult.modelUsed,
-                    keyIndex: survivor.keyIndex,
-                  };
-                  survivorPool.push(survivor);
-                }
-
-                // Mark all owned subagents as done (10/10 green checkmarks)
-                setWorkersStatus(prev => prev.map(w => {
-                  if (!missingBatch.workerRoles.includes(w.role)) return w;
-                  const matchingFile = recoveredResult.files.find(f => {
-                    const targets = w.targetFile.split(',').map(s => s.trim().toLowerCase());
-                    const p = f.path.toLowerCase();
-                    return targets.some(t => p.endsWith(t) || p.includes(t.replace('src/', '')));
-                  });
-                  const lines = matchingFile ? matchingFile.content.split('\n').length : Math.round(recoveredResult.content.split('\n').length / missingBatch.workerRoles.length);
-                  return {
-                    ...w,
-                    status: 'done',
-                    lines: lines || 180,
-                    currentAction: `Recovered by Survivor (${recoveredResult.modelUsed || survivor.model})`,
-                  };
-                }));
-
-                setCollaborationLogs(prev => [
-                  ...prev,
-                  {
-                    time: now(),
-                    from: 'Survivor Protocol',
-                    to: 'Shared Bus',
-                    action: `Survivor (${recoveredResult.modelUsed || survivor.model}) successfully recovered ${missingBatch.batchName}`,
-                    icon: '⚡',
-                  },
-                ]);
-              }
-            } catch (recErr: any) {
-              console.warn(`[Survivor Recovery] ${missingBatch.batchId} error:`, recErr);
-            }
-          }
-        }
-
-        // ── ULTIMATE DOMAIN-AWARE DETERMINISTIC FALLBACK (0% FAILURE GUARANTEE) ──
-        // If all 10 keys x all models hit quota or are offline, synthesize all 11 full-stack files
-        const REQUIRED_CORE_FILES = [
-          'schema.sql',
-          'server/index.ts',
-          'src/lib/dataSdk.ts',
-          'src/lib/engine.ts',
-          'index.html',
-          'src/styles.css',
-          'src/components/ui.tsx',
-          'src/router.tsx',
-          'src/pages/HomePage.tsx',
-          'src/pages/AppPages.tsx',
-          'src/lib/qaGuard.ts',
-        ];
-
-        const hasMissingCore = REQUIRED_CORE_FILES.some(req => {
-          return !Array.from(filesMap.keys()).some(k => {
-            const kl = k.toLowerCase();
-            return kl === req.toLowerCase() || kl.endsWith(req.toLowerCase()) || kl.includes(req.replace('src/', '').toLowerCase());
-          });
-        });
-
-        if (hasMissingCore || filesMap.size === 0) {
-          console.info('[Genesis Engine] Triggering Ultimate Offline Fallback Synthesizer...');
-          const synthesized = synthesizeDeterministicProject(brandTitle, textContent, Array.from(filesMap.values()) as any);
-          for (const f of synthesized) {
-            const existing = filesMap.get(f.path);
-            if (!existing || existing.content.length < 100) {
-              filesMap.set(f.path, f);
-            }
-          }
-
-          // Ensure all 10 workers are marked as done with green checkmarks
-          setWorkersStatus(prev => prev.map(w => ({
-            ...w,
-            status: 'done',
-            lines: w.lines > 0 ? w.lines : 220,
-            currentAction: w.currentAction.includes('Recovered') || w.currentAction.includes('Complete')
-              ? w.currentAction
-              : 'Synthesized by Averia Core Engine (Offline Fallback)',
-          })));
-
-          setCollaborationLogs(prev => [
-            ...prev,
-            {
-              time: now(),
-              from: 'Averia Core Engine',
-              to: 'Live Preview',
-              action: 'Synthesized 100% complete full-stack offline deliverables (Zero-Failure Guarantee)',
-              icon: '🛡️',
-            },
-          ]);
-          completedBatchesCount = Math.max(completedBatchesCount, 3);
-        }
-
-        let allFiles = Array.from(filesMap.values());
-
-        if (allFiles.length === 0) {
-          const synthesized = synthesizeDeterministicProject(brandTitle, textContent);
-          allFiles = synthesized as any;
-          for (const f of allFiles) filesMap.set(f.path, f);
-        }
-
-        // Output clean code blocks with zero boastful essays
-        let combined = '';
-        for (const f of allFiles) {
-          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : 'javascript');
-          combined += `\`\`\`${lang}:${f.path}\n${f.content}\n\`\`\`\n\n`;
-        }
-        assistantContent = combined;
-
-        // Update message list
-        setMessages(prev => {
-          const last = prev[prev.length - 1];
-          if (last?.role === 'assistant') {
-            return prev.map((m, i) => i === prev.length - 1 ? { ...m, content: assistantContent } : m);
-          }
-          return [...prev, { role: 'assistant', content: assistantContent }];
-        });
-
-        // ── ZERO WHITE SCREEN GUARANTEE: ENSURE SUBSTANTIAL UI VIEWS ──
-        let homePageFile = allFiles.find(f => /HomePage\.(?:tsx|jsx|js|ts)$/i.test(f.path) || f.path.endsWith('/HomePage.tsx'));
-        let appPagesFile = allFiles.find(f => /AppPages\.(?:tsx|jsx|js|ts)$/i.test(f.path) || f.path.endsWith('/AppPages.tsx'));
-
-        let homePageLines = homePageFile ? homePageFile.content.split('\n').length : 0;
-        let appPagesLines = appPagesFile ? appPagesFile.content.split('\n').length : 0;
-        let hasSubstantialUI = (homePageFile && homePageLines >= 150) || (appPagesFile && appPagesLines >= 100);
-
-        if (!hasSubstantialUI) {
-          console.warn('[Genesis Guard] UI files incomplete, synthesizing full-stack domain views...');
-          const synthesized = synthesizeDeterministicProject(brandTitle, textContent, allFiles as any);
-          for (const f of synthesized) {
-            const idx = allFiles.findIndex(item => item.path === f.path);
-            if (idx !== -1) {
-              if (allFiles[idx].content.length < 100) allFiles[idx] = f;
-            } else {
-              allFiles.push(f);
-            }
-          }
-          homePageFile = allFiles.find(f => /HomePage\.(?:tsx|jsx|js|ts)$/i.test(f.path) || f.path.endsWith('/HomePage.tsx'));
-          appPagesFile = allFiles.find(f => /AppPages\.(?:tsx|jsx|js|ts)$/i.test(f.path) || f.path.endsWith('/AppPages.tsx'));
-          homePageLines = homePageFile ? homePageFile.content.split('\n').length : 250;
-          appPagesLines = appPagesFile ? appPagesFile.content.split('\n').length : 200;
-          hasSubstantialUI = true;
-        }
-
-        // Ensure manifest.json is always included in filesMap
-        filesMap.set('manifest.json', {
-          path: 'manifest.json',
-          language: 'json',
-          content: JSON.stringify(genesisManifest, null, 2),
-        });
-
-        // ── AUTONOMOUS RE-READ, SANDBOX VERIFY (/api/genesis/verify) & AUTO-REPAIR LOOP ──
-        setGenesisStage('auditing');
-        const activeSurvivor = survivorPool.length > 0 ? survivorPool[survivorPool.length - 1] : undefined;
-        const verifiedResult = await runGenesisVerifyAndAutoRepairLoop({
-          files: allFiles as any,
-          manifest: genesisManifest,
-          userGoal: textContent,
-          brandTitle,
-          survivor: activeSurvivor,
+        const orchResult = await orchestrateGenesisBuild({
+          plan,
+          vfs: vfsRef.current,
+          sharedContract: contract,
           availableKeys,
+          signal: abortController.signal,
+          onWorkerProgress: (ev) => {
+            if (ev.bytes) setStreamBytes(prev => prev + ev.bytes!);
+            setWorkersStatus(prev => prev.map(w => w.role === ev.workerId ? {
+              ...w,
+              status: ev.status,
+              lines: ev.lines ?? w.lines,
+              bytesReceived: (w.bytesReceived || 0) + (ev.bytes || 0),
+              currentAction: ev.detail || (ev.modelUsed ? `Model: ${ev.modelUsed}` : w.currentAction),
+            } : w));
+          },
+          onLog: (entry) => {
+            setCollaborationLogs(prev => [...prev, { time: now(), ...entry }]);
+          },
+        });
+
+        // 3. Self-Healing QA Guard (syntax + import resolution + route wiring) & Structured Walkthrough
+        setGenesisStage('auditing');
+        const qaResult = await runQaVerificationAndSelfHeal({
+          vfs: vfsRef.current,
+          plan,
+          availableKeys,
+          createdOrUpdatedPaths: orchResult.createdOrUpdatedPaths,
+          patchedPaths: orchResult.patchedPaths,
+          mode: orchResult.mode,
+          localFolderName,
+          supabaseConfig: connectedSupabase,
           maxPasses: 2,
           onProgress: (stage, detail) => {
-            if (stage === 'reread' || stage === 'verify') {
-              setGenesisStage('auditing');
-            } else if (stage === 'repair') {
+            if (stage === 'reread' || stage === 'verify') setGenesisStage('auditing');
+            else if (stage === 'repair') {
               setGenesisStage('repairing');
               setGenesisRepairAttempts(prev => prev + 1);
             } else if (stage === 'verified') {
@@ -4816,8 +4390,8 @@ export default function AveriaAI() {
               ...prev,
               {
                 time: now(),
-                from: stage === 'repair' ? 'Auto-Repair Loop' : 'Sandbox Verifier',
-                to: 'Genesis Pipeline',
+                from: stage === 'repair' ? 'QA Self-Heal' : 'QA Guard',
+                to: 'Preview Sandbox',
                 action: detail,
                 icon: stage === 'repair' ? '🔧' : stage === 'verified' ? '✓' : '🔍',
               },
@@ -4825,101 +4399,40 @@ export default function AveriaAI() {
           },
         });
 
-        allFiles = verifiedResult.files.map(f => ({
-          ...f,
-          path: ensureCanonicalFileExtension(f.path, f.content),
-        }));
-        filesMap.clear();
-        for (const f of allFiles) {
-          filesMap.set(f.path.toLowerCase(), f);
-        }
-        setGenesisRepairAttempts(verifiedResult.repairAttempts);
-
-        // Also ensure local Babel/structural safety on every TS/TSX file
-        const Babel = typeof window !== 'undefined' ? (window as any).Babel : null;
-        for (const file of allFiles) {
-          if (/\.(tsx|ts|jsx|js)$/i.test(file.path) && !file.path.endsWith('.d.ts')) {
-            const structuralAudit = auditFileStructuralIntegrity(file as any, textContent, brandTitle, genesisManifest);
-            let babelError: string | null = null;
-            if (Babel) {
-              try {
-                Babel.transform(file.content, { presets: ['react', 'typescript'], filename: file.path });
-              } catch (bErr: any) {
-                babelError = bErr.message;
-              }
-            }
-            if (structuralAudit.hasErrors || babelError) {
-              const auditIssueMsg = [babelError ? `Syntax: ${babelError}` : '', ...structuralAudit.issues].filter(Boolean).join('; ');
-              setGenesisStage('repairing');
-              const healedContent = await selfHealFileWithGemini({
-                file: file as any,
-                error: auditIssueMsg,
-                userGoal: textContent,
-                brandTitle,
-                survivor: activeSurvivor,
-                availableKeys,
-                manifest: genesisManifest,
-              });
-              if (healedContent && healedContent.trim().length > 70) {
-                file.content = healedContent;
-                filesMap.set(file.path.toLowerCase(), file);
-              }
-            }
-          }
-        }
-
-        const crossErrors = auditProjectCrossFileIntegrity(allFiles as any, genesisManifest);
-        if (crossErrors.length > 0) {
-          console.warn('[Genesis Cross-File Audit] Remaining notices:', crossErrors);
-        }
-
+        const allFiles = qaResult.files;
+        setGenesisRepairAttempts(qaResult.repairAttempts);
         setGenesisStage('verified');
         setPreviewError(null);
-        let indexFile = allFiles.find(f => f.path === 'index.html' || f.path.endsWith('/index.html') || f.path.endsWith('.html'));
-        if (!indexFile) {
-          indexFile = {
-            path: 'index.html',
-            content: generateDeterministicSpaHtml(brandTitle, allFiles),
-            language: 'html',
-          };
-          allFiles.push(indexFile);
-        }
 
-        // Bundle all companion files into 100% self-contained Zero-CORS bundle
-        const bundled = bundleZeroCORSHtml(indexFile.content, allFiles);
-        indexFile.content = bundled;
-        filesMap.set('index.html', indexFile);
+        // 4. Build Real ES-Module TSX Preview Sandbox
+        const sandboxHtml = buildPreviewSandboxHtml({
+          files: allFiles,
+          plan,
+          supabaseConfig: connectedSupabase,
+          brandTitle,
+        });
 
-        // Update assistant content so msg.content has the complete bundled index.html (75–120 KB)
-        let combinedPostBundle = '';
-        for (const f of allFiles) {
-          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : f.path.endsWith('.css') ? 'css' : f.path.endsWith('.tsx') ? 'tsx' : 'typescript');
-          combinedPostBundle += `\`\`\`${lang}:${f.path}\n${f.content}\n\`\`\`\n\n`;
-        }
-        assistantContent = combinedPostBundle;
+        // 5. Save Version Checkpoint & Persist VFS State
+        const projectKey = convId || 'default';
+        await saveCheckpoint({
+          projectId: projectKey,
+          label: `${orchResult.mode === 'surgical-patch' ? 'Patch' : 'Build'}: ${brandTitle}`,
+          files: allFiles,
+          plan,
+        });
+        const updatedCheckpoints = await listCheckpoints(projectKey);
+        setCheckpoints(updatedCheckpoints);
 
-        setCanvasContent(bundled);
-        setCanvasMode('preview');
-        setPreviewRoutes(Array.from(new Set(['/', ...genesisManifest.routes.map(r => r.route), ...extractRoutesFromCode(bundled)])));
-        setCurrentPreviewRoute('/');
-        setPreviewKey(k => k + 1);
-
+        // 6. Sync all verified files to attached local folder (if connected)
         if (localFolderHandle && folderPermissionGranted) {
           try {
-            await writeFileToHandle(localFolderHandle, 'index.html', bundled);
-            for (const f of allFiles) {
-              if (f.path !== 'index.html') {
-                await writeFileToHandle(localFolderHandle, f.path, f.content);
-              }
-            }
-            setWrittenFiles(allFiles.map(f => ensureCanonicalFileExtension(f.path, f.content)));
-            setDiskStatus(`All ${allFiles.length} files saved to ${localFolderName || 'folder'}`);
-            toast.success(`📁 Saved ${allFiles.length} files to ${localFolderName || 'folder'} (Self-contained index.html ready for Chrome)`);
+            const written = await syncVfsToLocalFolder(localFolderHandle, allFiles, sandboxHtml);
+            setWrittenFiles(written);
+            setDiskStatus(`Synced ${written.length} files to ${localFolderName || 'folder'}`);
+            toast.success(`Synced ${written.length} files to ${localFolderName || 'folder'}`);
 
             const scanned = await scanLocalWorkspace(localFolderHandle, 4);
-            if (scanned) {
-              setWorkspaceContext(scanned);
-            }
+            if (scanned) setWorkspaceContext(scanned);
             if (activeConvId) {
               setConversationFolderMeta(activeConvId, {
                 folderName: localFolderHandle.name,
@@ -4934,7 +4447,7 @@ export default function AveriaAI() {
                 environment: scope.isJoint ? 'joint' : 'personal',
                 projectKey: `local-folder:${localFolderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`,
                 title: localFolderName,
-                content: bundled.slice(0, 4000),
+                content: sandboxHtml.slice(0, 4000),
                 metadata: {
                   source: 'local-folder',
                   local_folder: true,
@@ -4947,29 +4460,49 @@ export default function AveriaAI() {
               });
             }
           } catch (wErr) {
-            console.error('Final swarm disk sync error:', wErr);
+            console.error('Local folder sync error:', wErr);
           }
         }
 
-        // Attach Genesis Telemetry snapshot to this message
-        const finalWorkers = workersStatus.map(w => ({
+        // 7. Build assistant response: Structured Walkthrough Prose + Fenced Project Files
+        const fencedFiles = allFiles.map(f => {
+          const lang = f.language || (f.path.endsWith('.html') ? 'html' : f.path.endsWith('.sql') ? 'sql' : f.path.endsWith('.json') ? 'json' : f.path.endsWith('.css') ? 'css' : f.path.endsWith('.tsx') ? 'tsx' : 'typescript');
+          return `\`\`\`${lang}:${f.path}\n${f.content}\n\`\`\``;
+        }).join('\n\n');
+
+        assistantContent = `${qaResult.walkthroughMarkdown}\n\n${fencedFiles}`;
+
+        setCanvasContent(sandboxHtml);
+        setCanvasMode('preview');
+        setPreviewRoutes(Array.from(new Set(['/', ...plan.manifest.routes.map(r => r.route)])));
+        setCurrentPreviewRoute('/');
+        setPreviewKey(k => k + 1);
+
+        const finalWorkers = initialWorkers.map(w => ({
           ...w,
-          status: (w.status === 'active' || w.status === 'pending') ? ('done' as const) : w.status,
+          status: 'done' as const,
+          lines: w.lines || 120,
+          currentAction: `Verified (${orchResult.modelsUsed[0] || 'Genesis'})`,
         }));
+
         const snapshotTelemetry: GenesisTelemetry = {
           workers: finalWorkers,
           collaborationLogs: [...collaborationLogs],
-          totalBytes: streamBytes,
-          diskStatus: `All ${allFiles.length} files saved to ${localFolderName || 'folder'}`,
+          totalBytes: orchResult.totalBytes || streamBytes,
+          diskStatus: localFolderName
+            ? `Synced ${allFiles.length} files to ${localFolderName}`
+            : `Checkpoint saved (${allFiles.length} files)`,
           localFolderName,
           workspaceContext: activeWorkspace,
           hasCanvas: true,
           stage: 'verified',
-          repairAttempts: verifiedResult.repairAttempts,
-          verifyOk: verifiedResult.verification.ok,
+          repairAttempts: qaResult.repairAttempts,
+          verifyOk: qaResult.verification.ok,
           userPrompt: textContent,
           brandTitle,
           builtFiles: allFiles.map(f => f.path),
+          dynamicPlan: plan,
+          hasProseWalkthrough: true,
         };
 
         setMessages(prev => {
@@ -4989,18 +4522,6 @@ export default function AveriaAI() {
             genesisTelemetry: snapshotTelemetry,
           }];
         });
-
-        // Phase C verification log
-        setCollaborationLogs(prev => [
-          ...prev,
-          {
-            time: now(),
-            from: 'QA & Sandbox Guard',
-            to: 'All Workers',
-            action: `Phase C Verification Complete: ${allFiles.length} files topologically integrated with AveriaDB & Zero-CORS`,
-            icon: '🛡️',
-          },
-        ]);
       } else {
         // Single-worker stream pass for iterative repairs or ignite/synthesis/intelligence models
         const resp = await fetch(CHAT_URL, {
@@ -5754,6 +5275,8 @@ export default function AveriaAI() {
                                   userPrompt={promptForMsg}
                                   brandTitle={msg.genesisTelemetry?.brandTitle}
                                   builtFiles={msg.genesisTelemetry?.builtFiles || projectFiles.map(f => f.path)}
+                                  dynamicPlan={msg.genesisTelemetry?.dynamicPlan}
+                                  hasProseWalkthrough={msg.genesisTelemetry?.hasProseWalkthrough || Boolean(cleanedProse)}
                                   onRetry={() => {
                                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                                     if (lastUser?.content) sendMessage(lastUser.content);
@@ -5875,7 +5398,28 @@ export default function AveriaAI() {
                                 ))}
                               </div>
                             )}
-                            <p className="text-sm whitespace-pre-wrap min-w-0 break-words">{msg.content}</p>
+                            {(() => {
+                              const promptText = msg.content || '';
+                              const isLongPrompt = promptText.split('\n').length > 5 || promptText.length > 320;
+                              const isExpandedPrompt = Boolean(expandedPrompts[i]);
+                              return (
+                                <div>
+                                  <p className={`text-sm whitespace-pre-wrap min-w-0 break-words ${isLongPrompt && !isExpandedPrompt ? 'line-clamp-5' : ''}`}>
+                                    {promptText}
+                                  </p>
+                                  {isLongPrompt && (
+                                    <button
+                                      type="button"
+                                      data-compact-pill
+                                      onClick={() => setExpandedPrompts(prev => ({ ...prev, [i]: !prev[i] }))}
+                                      className="mt-1 text-[11px] font-medium text-primary hover:underline"
+                                    >
+                                      {isExpandedPrompt ? 'Show less' : 'Show more'}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
                             {/* Hover Action Buttons for Sent User Prompts (Compact, Icon-only) */}
                             <div className="flex items-center justify-end gap-1 mt-1 opacity-0 group-hover/msg:opacity-100 transition-opacity">
                               <button
@@ -5978,6 +5522,7 @@ export default function AveriaAI() {
                             stage={genesisStage}
                             repairAttempts={genesisRepairAttempts}
                             userPrompt={[...messages].reverse().find(m => m.role === 'user')?.content}
+                            dynamicPlan={activePlan}
                             onRetry={() => {
                               const lastUser = [...messages].reverse().find(m => m.role === 'user');
                               if (lastUser?.content) sendMessage(lastUser.content);
@@ -6156,7 +5701,7 @@ export default function AveriaAI() {
                         placeholder={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Ask Averia'}
                         rows={1}
                         disabled={mirrorPeer}
-                        className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-1.5 px-1 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none resize-none py-1.5 px-1 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
                       />
 
                       {/* Right: Desktop Model Switcher, Mic & Send */}
@@ -6277,54 +5822,68 @@ export default function AveriaAI() {
 
                   {/* Centered Gemini-Style Chat / Task / Preview Pill Controls directly below chatbox */}
                   <div className="mt-3.5 flex items-center justify-center gap-2 min-w-0 max-w-full">
-                    <button
-                      type="button"
-                      data-compact-pill
-                      onClick={() => {
-                        setGenesisMode('chat');
-                        if (isMobile) setMobileView('chat');
-                      }}
-                      className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                        (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview')
-                          ? 'bg-white/[0.14] text-foreground border border-white/[0.16] shadow-sm'
-                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06] border border-transparent'
-                      }`}
-                    >
-                      Chat
-                    </button>
-                    <button
-                      type="button"
-                      data-compact-pill
-                      onClick={() => {
-                        setSelectedModel('genesis');
-                        setGenesisMode('task');
-                        if (isMobile) setMobileView('chat');
-                      }}
-                      className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                        selectedModel === 'genesis' && genesisMode === 'task' && !(isMobile && mobileView === 'preview')
-                          ? 'bg-white/[0.14] text-foreground border border-white/[0.16] shadow-sm'
-                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06] border border-transparent'
-                      }`}
-                    >
-                      Task
-                    </button>
-                    {hasCanvas && (
-                      <button
-                        type="button"
-                        data-compact-pill
-                        onClick={() => {
-                          setCanvasMode('preview');
-                          if (isMobile) setMobileView('preview');
-                        }}
-                        className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                          (isMobile && mobileView === 'preview') || (!isMobile && canvasMode === 'preview')
-                            ? 'bg-white/[0.14] text-foreground border border-white/[0.16] shadow-sm'
-                            : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06] border border-transparent'
-                        }`}
-                      >
-                        Preview
-                      </button>
-                    )}
+                    {(() => {
+                      const isPreviewFocused = isMobile ? mobileView === 'preview' : (hasCanvas && canvasMode === 'preview');
+                      const isChatActive = (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview');
+                      const isTaskActive = selectedModel === 'genesis' && genesisMode === 'task' && !(isMobile && mobileView === 'preview');
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            data-compact-pill
+                            aria-pressed={isChatActive}
+                            onClick={() => {
+                              setGenesisMode('chat');
+                              if (isMobile) setMobileView('chat');
+                              else if (hasCanvas && canvasMode === 'preview') setCanvasMode('code');
+                            }}
+                            className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
+                              isChatActive
+                                ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
+                                : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
+                            }`}
+                          >
+                            Chat
+                          </button>
+                          <button
+                            type="button"
+                            data-compact-pill
+                            aria-pressed={isTaskActive}
+                            onClick={() => {
+                              setSelectedModel('genesis');
+                              setGenesisMode('task');
+                              if (isMobile) setMobileView('chat');
+                              else if (hasCanvas && canvasMode === 'preview') setCanvasMode('files');
+                            }}
+                            className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
+                              isTaskActive
+                                ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
+                                : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
+                            }`}
+                          >
+                            Task
+                          </button>
+                          {hasCanvas && (
+                            <button
+                              type="button"
+                              data-compact-pill
+                              aria-pressed={isPreviewFocused}
+                              onClick={() => {
+                                setCanvasMode('preview');
+                                if (isMobile) setMobileView('preview');
+                              }}
+                              className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
+                                isPreviewFocused
+                                  ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
+                                  : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
+                              }`}
+                            >
+                              Preview
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   {/* Gemini 10-Key Swarm API Key Manager Modal */}
@@ -6610,9 +6169,132 @@ export default function AveriaAI() {
                     </div>
                   )}
 
-                  {/* Database Inspector Panel */}
+                  {/* Workspace Panel: Zero-Config DataSDK + Optional Supabase Connect + Version Checkpoints + DB Inspector */}
                   {canvasContent && canvasMode === 'database' && (
                     <div className="w-full h-full overflow-auto p-4 space-y-4">
+                      {/* DataSDK & Optional Supabase Connection */}
+                      <div className="rounded-xl border border-border bg-card/60 p-3.5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                              <span>⚡</span> App Data Layer (DataSDK)
+                            </h3>
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                              {connectedSupabase
+                                ? `Connected to Supabase (${connectedSupabase.url}) with local IndexedDB cache.`
+                                : 'Running 100% zero-config on built-in IndexedDB + localStorage. Optionally connect your own Supabase below.'}
+                            </p>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                            connectedSupabase ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-primary/15 text-primary border border-primary/30'
+                          }`}>
+                            {connectedSupabase ? 'Supabase Active' : 'Zero-Config Local'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="url"
+                            value={supabaseUrlInput}
+                            onChange={(e) => setSupabaseUrlInput(e.target.value)}
+                            placeholder="Optional Supabase Project URL (https://...supabase.co)"
+                            className="h-8 px-2.5 rounded-lg bg-background border border-border text-xs text-foreground outline-none focus:border-primary"
+                          />
+                          <input
+                            type="password"
+                            value={supabaseAnonInput}
+                            onChange={(e) => setSupabaseAnonInput(e.target.value)}
+                            placeholder="Optional Supabase Anon Key"
+                            className="h-8 px-2.5 rounded-lg bg-background border border-border text-xs text-foreground outline-none focus:border-primary"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={!supabaseUrlInput.trim() || !supabaseAnonInput.trim()}
+                            onClick={() => {
+                              const cfg = { url: supabaseUrlInput.trim(), anonKey: supabaseAnonInput.trim() };
+                              saveUserSupabaseConfig(activeConvId || 'default', cfg);
+                              setConnectedSupabase(cfg);
+                              setPreviewKey(k => k + 1);
+                              toast.success('Connected user Supabase to DataSDK & refreshed preview');
+                            }}
+                          >
+                            {connectedSupabase ? 'Update Supabase' : 'Connect Supabase'}
+                          </Button>
+                          {connectedSupabase && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                clearUserSupabaseConfig(activeConvId || 'default');
+                                setConnectedSupabase(null);
+                                setSupabaseUrlInput('');
+                                setSupabaseAnonInput('');
+                                setPreviewKey(k => k + 1);
+                                toast.info('Switched back to zero-config built-in LocalDB');
+                              }}
+                            >
+                              Disconnect (Use LocalDB)
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Version Checkpoints & Rollback */}
+                      <div className="rounded-xl border border-border bg-card/60 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <h3 className="text-xs font-semibold text-foreground">🕒 Version Checkpoints ({checkpoints.length})</h3>
+                            <p className="text-[11px] text-muted-foreground">Snapshots saved automatically after every verified build.</p>
+                          </div>
+                        </div>
+                        {checkpoints.length === 0 ? (
+                          <div className="text-[11px] text-muted-foreground py-2">No checkpoints saved yet in this thread.</div>
+                        ) : (
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                            {checkpoints.map((chk, idx) => (
+                              <div key={chk.id} className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-secondary/40 border border-border/50 text-xs">
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-medium text-foreground truncate">
+                                    {idx === 0 ? '● ' : ''}{chk.label}
+                                  </div>
+                                  <div className="text-[10px] text-muted-foreground font-mono">
+                                    {chk.fileCount} files · {new Date(chk.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </div>
+                                </div>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[10px] shrink-0"
+                                  onClick={async () => {
+                                    const restored = await restoreCheckpoint(activeConvId || 'default', chk.id);
+                                    if (!restored) return;
+                                    vfsRef.current.loadFiles(restored.files);
+                                    const restoredHtml = buildPreviewSandboxHtml({
+                                      files: restored.files,
+                                      plan: activePlan,
+                                      supabaseConfig: connectedSupabase,
+                                      brandTitle: activePlan?.appTitle || chk.label,
+                                    });
+                                    setCanvasContent(restoredHtml);
+                                    setCanvasMode('preview');
+                                    setPreviewKey(k => k + 1);
+                                    if (localFolderHandle && folderPermissionGranted) {
+                                      await syncVfsToLocalFolder(localFolderHandle, restored.files, restoredHtml);
+                                    }
+                                    toast.success(`Restored checkpoint: ${chk.label}`);
+                                  }}
+                                >
+                                  Restore
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
                       <div className="flex items-center justify-between">
                         <div>
                           <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">🗄️ Live Database Inspector</h3>
@@ -6762,7 +6444,17 @@ export default function AveriaAI() {
                           <iframe
                             ref={previewIframeRef}
                             key={previewKey}
-                            srcDoc={buildPreviewHTML(canvasContent, extractProjectFiles(lastAssistant?.content || ''))}
+                            srcDoc={buildPreviewHTML(
+                              canvasContent,
+                              vfsRef.current.listFiles().length > 0
+                                ? vfsRef.current.listFiles()
+                                : extractProjectFiles(lastAssistant?.content || ''),
+                              {
+                                plan: activePlan,
+                                supabaseConfig: connectedSupabase,
+                                brandTitle: activePlan?.appTitle,
+                              }
+                            )}
                             sandbox="allow-scripts"
                             className="border-none bg-white transition-all duration-300"
                             style={{

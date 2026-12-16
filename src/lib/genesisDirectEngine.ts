@@ -998,7 +998,7 @@ export function extractFencedProjectFiles(text: string): GenesisProjectFile[] {
  * 2. Target 2: ${SUPABASE_URL}/functions/v1/gemini-stream (Supabase Edge stateless proxy with CORS headers)
  * 3. Target 3: https://generativelanguage.googleapis.com (Direct Google Gemini API fallback)
  */
-async function fetchGeminiStreamWithFailover({
+export async function fetchGeminiStreamWithFailover({
   model,
   apiKey,
   requestPayload,
@@ -1092,6 +1092,7 @@ export async function streamGeminiRoleDirect({
   onChunk,
   onModelCascade,
   onKeyRotate,
+  signal,
 }: {
   role: string;
   userGoal: string;
@@ -1102,6 +1103,7 @@ export async function streamGeminiRoleDirect({
   onChunk: (delta: string, bytes: number) => void;
   onModelCascade?: (model: string) => void;
   onKeyRotate?: (newSlot: number) => void;
+  signal?: AbortSignal;
 }): Promise<GenesisWorkerResult> {
   if (!availableKeys || availableKeys.length === 0) {
     throw new Error('No Gemini API keys available. Please add at least 1 Gemini API key in settings or .env');
@@ -3394,6 +3396,7 @@ export async function recoverMissingDeliverablesWithSurvivor({
   manifest,
   onChunk,
   onModelCascade,
+  signal,
 }: {
   survivor: SurvivorInfo;
   missingBatch: GenesisBatchDefinition;
@@ -3405,6 +3408,7 @@ export async function recoverMissingDeliverablesWithSurvivor({
   manifest?: GenesisManifest;
   onChunk?: (delta: string, fullText: string, speedKbps?: number) => void;
   onModelCascade?: (model: string) => void;
+  signal?: AbortSignal;
 }): Promise<GenesisWorkerResult> {
   const batchConfig = getGenesisBatchPrompt(
     missingBatch.batchId,
@@ -3534,4 +3538,196 @@ Every file must be complete, 100% production-ready, matching existing architectu
     apiKeyUsed: survivor.apiKey,
   };
 }
+
+/**
+ * Shared 10-key Gemini pool executor for structured planning, specialized parallel workers,
+ * and targeted patch/repair calls without duplicating key rotation or SSE parsing.
+ */
+export async function streamGeminiPromptWithPool({
+  systemInstruction,
+  userPrompt,
+  availableKeys,
+  keySlot = 0,
+  maxOutputTokens = 12288,
+  temperature = 0.2,
+  responseMimeType,
+  signal,
+  onChunk,
+  onModelCascade,
+  onKeyRotate,
+}: {
+  systemInstruction: string;
+  userPrompt: string;
+  availableKeys: string[];
+  keySlot?: number;
+  maxOutputTokens?: number;
+  temperature?: number;
+  responseMimeType?: string;
+  signal?: AbortSignal;
+  onChunk?: (delta: string, bytes: number, fullText: string) => void;
+  onModelCascade?: (model: string) => void;
+  onKeyRotate?: (newSlot: number) => void;
+}): Promise<{ text: string; modelUsed: string; apiKeyUsed: string; keyIndexUsed: number }> {
+  if (!availableKeys || availableKeys.length === 0) {
+    throw new Error('No Gemini API keys available.');
+  }
+
+  const getHealthyKeys = () => {
+    const healthy = availableKeys.filter(k => !quarantinedKeys.has(k));
+    return healthy.length > 0 ? healthy : availableKeys;
+  };
+
+  let healthy = getHealthyKeys();
+  let currentSlot = Math.abs(keySlot) % healthy.length;
+  const maxAttempts = Math.max(availableKeys.length * 3, 12);
+  let attempts = 0;
+  let lastErrorMsg = '';
+
+  const discovered = await discoverSupportedGeminiModels(healthy[currentSlot % healthy.length]);
+  const modelsToTry = discovered.length > 0 ? discovered : GEMINI_CASCADE_MODELS;
+
+  while (attempts < maxAttempts) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    healthy = getHealthyKeys();
+    const apiKey = healthy[currentSlot % healthy.length];
+    attempts++;
+    let hit429 = false;
+
+    for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const model = modelsToTry[(mIdx + keySlot) % modelsToTry.length];
+      onModelCascade?.(model);
+
+      const generationConfig: Record<string, any> = {
+        maxOutputTokens,
+        temperature,
+        topP: 0.95,
+      };
+      if (responseMimeType) {
+        generationConfig.responseMimeType = responseMimeType;
+      }
+
+      const requestPayload = {
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig,
+      };
+
+      try {
+        const response = await fetchGeminiStreamWithFailover({
+          model,
+          apiKey,
+          requestPayload,
+          signal,
+        });
+
+        if (response.status === 404) {
+          lastErrorMsg = `HTTP 404: Model ${model} not available`;
+          continue;
+        }
+
+        if (response.status === 400 || response.status === 403) {
+          const errBody = await response.text().catch(() => '');
+          lastErrorMsg = `HTTP ${response.status}: ${errBody.slice(0, 100)}`;
+          const isKeyError =
+            response.status === 403 ||
+            errBody.includes('API_KEY_INVALID') ||
+            errBody.includes('PERMISSION_DENIED') ||
+            errBody.includes('API key not valid') ||
+            errBody.includes('CONSUMER_INVALID') ||
+            errBody.includes('Key not found');
+          if (isKeyError) {
+            quarantinedKeys.add(apiKey);
+            healthy = getHealthyKeys();
+            currentSlot = (currentSlot + 1) % healthy.length;
+            onKeyRotate?.(currentSlot);
+            break;
+          }
+          // If responseMimeType caused 400 on an older model, retry without it on next model
+          continue;
+        }
+
+        if (response.status === 429) {
+          hit429 = true;
+          lastErrorMsg = `HTTP 429 on key #${currentSlot + 1}`;
+          healthy = getHealthyKeys();
+          currentSlot = (currentSlot + 1) % healthy.length;
+          onKeyRotate?.(currentSlot);
+          await new Promise(r => setTimeout(r, 1000));
+          break;
+        }
+
+        if (!response.ok || !response.body) {
+          const errText = await response.text().catch(() => `HTTP ${response.status}`);
+          lastErrorMsg = `HTTP ${response.status}: ${errText.slice(0, 100)}`;
+          continue;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullText = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const bytes = value ? value.byteLength : 0;
+          buffer += decoder.decode(value, { stream: true });
+
+          let nl: number;
+          while ((nl = buffer.indexOf('\n')) !== -1) {
+            let line = buffer.slice(0, nl);
+            buffer = buffer.slice(nl + 1);
+            if (line.endsWith('\r')) line = line.slice(0, -1);
+            if (!line.startsWith('data: ')) continue;
+            const jsonStr = line.slice(6).trim();
+            if (jsonStr === '[DONE]') break;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              const parts = parsed?.candidates?.[0]?.content?.parts;
+              if (Array.isArray(parts)) {
+                let delta = '';
+                for (const p of parts) {
+                  if (p?.text) delta += p.text;
+                }
+                if (delta) {
+                  fullText += delta;
+                  onChunk?.(delta, bytes, fullText);
+                }
+              }
+            } catch {
+              // partial SSE frame
+            }
+          }
+        }
+
+        if (fullText.trim().length > 0) {
+          return {
+            text: fullText,
+            modelUsed: model,
+            apiKeyUsed: apiKey,
+            keyIndexUsed: currentSlot,
+          };
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        lastErrorMsg = err?.message || String(err);
+      }
+    }
+
+    if (!hit429) {
+      healthy = getHealthyKeys();
+      currentSlot = (currentSlot + 1) % healthy.length;
+      onKeyRotate?.(currentSlot);
+      await new Promise(r => setTimeout(r, 350));
+    }
+  }
+
+  throw new Error(`Gemini pool call failed (${lastErrorMsg || 'quota/network error'})`);
+}
+
 
