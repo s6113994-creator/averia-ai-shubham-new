@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw } from 'lucide-react';
+import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, EyeOff, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -38,6 +38,11 @@ import {
   streamConversationalDirect,
   saveCustomGeminiKeys,
   getCustomGeminiKeys,
+  validateCustomGeminiKey,
+  getCustomGeminiKey,
+  saveCustomGeminiKey,
+  clearCustomGeminiKey,
+  maskGeminiKey,
   GEMINI_CASCADE_MODELS,
   GENESIS_SWARM_BATCHES,
   GenesisBatchDefinition,
@@ -78,12 +83,17 @@ import {
   getUserSupabaseConfig,
   saveUserSupabaseConfig,
   clearUserSupabaseConfig,
+  verifyAndConnectSupabase,
+  syncLocalDataSdkToSupabase,
+  readLocalDataSdkCollections,
+  clearLocalDataSdkCollection,
   UserSupabaseConfig,
 } from '@/lib/genesisOrchestrator';
 import { buildPreviewSandboxHtml } from '@/lib/previewSandbox';
 import {
   runQaVerificationAndSelfHeal,
   repairFromRuntimeError,
+  runPreSyncValidationGate,
 } from '@/lib/qaGuard';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
@@ -2904,13 +2914,19 @@ export default function AveriaAI() {
   const [writtenFiles, setWrittenFiles] = useState<string[]>([]);
   const [workspaceContext, setWorkspaceContext] = useState<WorkspaceContext | null>(null);
 
-  // Gemini 10-Key Swarm API Key Manager
+  // Gemini Single-Key Override & Default 10-Key Swarm Pool Status
   const [showApiKeysModal, setShowApiKeysModal] = useState(false);
   const [customKeysInput, setCustomKeysInput] = useState('');
+  const [activeCustomKey, setActiveCustomKey] = useState<string | null>(() => getCustomGeminiKey());
+  const [showCustomKeyPlain, setShowCustomKeyPlain] = useState(false);
+  const [customKeyError, setCustomKeyError] = useState<string | null>(null);
   const [detectedKeysCount, setDetectedKeysCount] = useState(0);
+  const [supabaseConnecting, setSupabaseConnecting] = useState(false);
+  const [supabaseError, setSupabaseError] = useState<string | null>(null);
 
   const refreshDetectedKeys = useCallback(async () => {
     try {
+      setActiveCustomKey(getCustomGeminiKey());
       const keys = await getAllAvailableGeminiKeys(supabase);
       setDetectedKeysCount(keys.length);
     } catch {}
@@ -3642,16 +3658,36 @@ export default function AveriaAI() {
   const loadDbInspector = async (projId: string) => {
     setDbLoading(true);
     try {
-      const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-      const res = await fetch(`${AVERIA_BACKEND_URL}/inspect/${projId}`, {
-        headers: { 'apikey': ANON_KEY, 'Authorization': `Bearer ${ANON_KEY}` }
-      });
-      if (res.ok) {
-        const json = await res.json();
-        setDbData(json.data || {});
+      const combined: Record<string, any[]> = { ...readLocalDataSdkCollections() };
+      const sbCfg = connectedSupabase || getUserSupabaseConfig(activeConvId || 'default');
+      if (sbCfg) {
+        const tables = Array.from(new Set(['items', 'activity', 'settings', ...(activePlan?.manifest?.collections || [])]));
+        for (const tbl of tables) {
+          try {
+            const resp = await fetch(`${sbCfg.url}/rest/v1/${encodeURIComponent(tbl)}?select=*&limit=100`, {
+              headers: { apikey: sbCfg.anonKey, Authorization: `Bearer ${sbCfg.anonKey}` },
+            });
+            if (resp.ok) {
+              const rows = await resp.json();
+              if (Array.isArray(rows)) combined[tbl] = rows;
+            }
+          } catch {}
+        }
+      } else if (Object.keys(combined).length === 0) {
+        const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+        const res = await fetch(`${AVERIA_BACKEND_URL}/inspect/${projId}`, {
+          headers: { 'apikey': ANON_KEY, 'Authorization': `Bearer ${ANON_KEY}` }
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.data && typeof json.data === 'object') {
+            Object.assign(combined, json.data);
+          }
+        }
       }
+      setDbData(combined);
     } catch (_e) {
-      // silently fail — backend may not have data yet
+      // silently fail — store may not have data yet
     }
     setDbLoading(false);
   };
@@ -4409,6 +4445,18 @@ export default function AveriaAI() {
         });
 
         const allFiles = qaResult.files;
+        const preSyncCheck = runPreSyncValidationGate({
+          files: allFiles,
+          targetPaths: orchResult.createdOrUpdatedPaths,
+        });
+        if (!preSyncCheck.ok) {
+          const firstErr = preSyncCheck.errors[0];
+          const errMsg = `Pre-Sync Validation Gate blocked sync: ${firstErr.file}:${firstErr.line} — ${firstErr.message}`;
+          setPreviewError(errMsg);
+          toast.error('Pre-Sync QA Gate blocked broken file(s).');
+          throw new Error(errMsg);
+        }
+
         setGenesisRepairAttempts(qaResult.repairAttempts);
         setGenesisStage('verified');
         setPreviewError(null);
@@ -5673,18 +5721,24 @@ export default function AveriaAI() {
                                   type="button"
                                   data-compact-pill
                                   onClick={() => {
-                                    setCustomKeysInput(getCustomGeminiKeys().join('\n'));
+                                    const existing = getCustomGeminiKey();
+                                    setActiveCustomKey(existing);
+                                    setCustomKeysInput('');
+                                    setCustomKeyError(null);
+                                    setShowCustomKeyPlain(false);
                                     setShowApiKeysModal(true);
                                     setShowPlusMenu(false);
                                   }}
                                   className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
                                 >
                                   <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Key className={`h-4 w-4 ${detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+                                    <Key className={`h-4 w-4 ${activeCustomKey || detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
                                   </div>
                                   <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Gemini API Keys</div>
-                                    <div className="text-[10.5px] text-muted-foreground">{detectedKeysCount} active keys configured</div>
+                                    <div className="font-semibold text-xs">Gemini API Key</div>
+                                    <div className="text-[10.5px] text-muted-foreground">
+                                      {activeCustomKey ? `Custom Key Active (${maskGeminiKey(activeCustomKey)})` : `Default 10-Key Swarm Pool (${detectedKeysCount} active)`}
+                                    </div>
                                   </div>
                                 </button>
                                 <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
@@ -5895,18 +5949,22 @@ export default function AveriaAI() {
                     })()}
                   </div>
 
-                  {/* Gemini 10-Key Swarm API Key Manager Modal */}
+                  {/* Clean Single-Key Override Modal (preserves default 10-key pool when unset) */}
                   {showApiKeysModal && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-                      <div className="bg-card border border-border rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+                      <div className="bg-card border border-border rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
                         <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2.5">
                             <div className="w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
                               <Key className="h-4 w-4" />
                             </div>
                             <div>
-                              <h3 className="font-semibold text-foreground text-sm">Gemini 10-Key Swarm Manager</h3>
-                              <p className="text-xs text-muted-foreground">{detectedKeysCount} active keys detected</p>
+                              <h3 className="font-semibold text-foreground text-sm">Custom Gemini API Key</h3>
+                              <p className="text-xs text-muted-foreground">
+                                {activeCustomKey
+                                  ? 'Using your personal Google AI Studio key'
+                                  : `Default 10-key swarm pool active (${detectedKeysCount} keys)`}
+                              </p>
                             </div>
                           </div>
                           <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setShowApiKeysModal(false)}>
@@ -5914,40 +5972,98 @@ export default function AveriaAI() {
                           </Button>
                         </div>
 
-                        <div className="text-xs text-muted-foreground space-y-2">
-                          <p>Genesis dispatches <strong>10 parallel subagents directly from your browser</strong> across 10 Gemini API keys without any backend proxy bottlenecks.</p>
-                          <p>Paste up to 10 Google Gemini API keys below (one per line). Keys are safely stored in your browser's <code className="text-foreground">localStorage</code>.</p>
+                        {activeCustomKey && (
+                          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-400">
+                                  <span>•</span> Active
+                                </span>
+                                <span className="text-[11px] text-muted-foreground">Saved in browser</span>
+                              </div>
+                              <div className="font-mono text-xs text-foreground mt-1.5 truncate">
+                                {showCustomKeyPlain ? activeCustomKey : maskGeminiKey(activeCustomKey)}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                title={showCustomKeyPlain ? 'Hide key' : 'Show key'}
+                                onClick={() => setShowCustomKeyPlain(v => !v)}
+                              >
+                                {showCustomKeyPlain ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 text-[11px] text-destructive hover:text-destructive"
+                                onClick={() => {
+                                  clearCustomGeminiKey();
+                                  setActiveCustomKey(null);
+                                  setCustomKeysInput('');
+                                  setCustomKeyError(null);
+                                  getAllAvailableGeminiKeys(supabase).then(all => {
+                                    setDetectedKeysCount(all.length);
+                                    toast.info(`Custom key removed. Reverted to default ${all.length}-key swarm pool.`);
+                                  });
+                                }}
+                              >
+                                Remove Key
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="text-xs text-muted-foreground space-y-1.5">
+                          <p>
+                            Optional: Paste <strong>1 Google AI Studio Gemini API key</strong> (<code className="text-foreground">AIza...</code>) to override the default pool.
+                          </p>
+                          <p>When no custom key is saved, Genesis automatically runs on the built-in 10-key swarm pool.</p>
                         </div>
 
-                        <textarea
-                          value={customKeysInput}
-                          onChange={e => setCustomKeysInput(e.target.value)}
-                          placeholder="AQ.Ab8... or AIzaSy...&#10;AQ.Ab8...&#10;AIzaSy..."
-                          rows={6}
-                          className="w-full bg-background border border-border rounded-xl p-3 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        />
+                        <div className="space-y-1.5">
+                          <input
+                            type="password"
+                            value={customKeysInput}
+                            onChange={e => {
+                              setCustomKeysInput(e.target.value);
+                              if (customKeyError) setCustomKeyError(null);
+                            }}
+                            placeholder="AIzaSy..."
+                            autoComplete="off"
+                            className="w-full h-9 bg-background border border-border rounded-xl px-3 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          />
+                          {customKeyError && (
+                            <p className="text-[11px] text-rose-400">{customKeyError}</p>
+                          )}
+                        </div>
 
-                        <div className="flex items-center justify-between pt-2">
-                          <span className="text-[11px] text-muted-foreground">
-                            {customKeysInput.split(/[\n,]+/).map(k => k.trim()).filter(Boolean).length} custom keys entered
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <Button variant="outline" size="sm" onClick={() => setShowApiKeysModal(false)}>Cancel</Button>
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                const keys = customKeysInput.split(/[\n,]+/).map(k => k.trim()).filter(Boolean);
-                                saveCustomGeminiKeys(keys);
-                                getAllAvailableGeminiKeys(supabase).then(all => {
-                                  setDetectedKeysCount(all.length);
-                                  toast.success(`Saved ${keys.length} custom keys (${all.length} total active)`);
-                                });
-                                setShowApiKeysModal(false);
-                              }}
-                            >
-                              Save Keys
-                            </Button>
-                          </div>
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          <Button variant="outline" size="sm" onClick={() => setShowApiKeysModal(false)}>Cancel</Button>
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              const saved = saveCustomGeminiKey(customKeysInput);
+                              if (!saved.ok) {
+                                setCustomKeyError(saved.error || 'Invalid Gemini API key.');
+                                toast.error(saved.error || 'Invalid Gemini API key.');
+                                return;
+                              }
+                              const savedKey = getCustomGeminiKey();
+                              setActiveCustomKey(savedKey);
+                              setCustomKeysInput('');
+                              setCustomKeyError(null);
+                              getAllAvailableGeminiKeys(supabase).then(all => {
+                                setDetectedKeysCount(all.length);
+                                toast.success('Custom Gemini API key saved & active');
+                              });
+                              setShowApiKeysModal(false);
+                            }}
+                          >
+                            Save Key
+                          </Button>
                         </div>
                       </div>
                     </div>
@@ -6204,32 +6320,58 @@ export default function AveriaAI() {
                           <input
                             type="url"
                             value={supabaseUrlInput}
-                            onChange={(e) => setSupabaseUrlInput(e.target.value)}
+                            onChange={(e) => {
+                              setSupabaseUrlInput(e.target.value);
+                              if (supabaseError) setSupabaseError(null);
+                            }}
                             placeholder="Optional Supabase Project URL (https://...supabase.co)"
                             className="h-8 px-2.5 rounded-lg bg-background border border-border text-xs text-foreground outline-none focus:border-primary"
                           />
                           <input
                             type="password"
                             value={supabaseAnonInput}
-                            onChange={(e) => setSupabaseAnonInput(e.target.value)}
-                            placeholder="Optional Supabase Anon Key"
+                            onChange={(e) => {
+                              setSupabaseAnonInput(e.target.value);
+                              if (supabaseError) setSupabaseError(null);
+                            }}
+                            placeholder="Optional Supabase Anon Key (eyJ...)"
                             className="h-8 px-2.5 rounded-lg bg-background border border-border text-xs text-foreground outline-none focus:border-primary"
                           />
                         </div>
+                        {supabaseError && (
+                          <div className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-2.5 py-1.5">
+                            {supabaseError}
+                          </div>
+                        )}
                         <div className="flex items-center gap-2">
                           <Button
                             size="sm"
                             className="h-7 text-xs"
-                            disabled={!supabaseUrlInput.trim() || !supabaseAnonInput.trim()}
-                            onClick={() => {
-                              const cfg = { url: supabaseUrlInput.trim(), anonKey: supabaseAnonInput.trim() };
-                              saveUserSupabaseConfig(activeConvId || 'default', cfg);
-                              setConnectedSupabase(cfg);
+                            disabled={supabaseConnecting || !supabaseUrlInput.trim() || !supabaseAnonInput.trim()}
+                            onClick={async () => {
+                              setSupabaseConnecting(true);
+                              setSupabaseError(null);
+                              const result = await verifyAndConnectSupabase(supabaseUrlInput, supabaseAnonInput);
+                              setSupabaseConnecting(false);
+                              if (!result.ok || !result.config) {
+                                const msg = result.error || 'Invalid Supabase URL or Anon Key';
+                                setSupabaseError(msg);
+                                toast.error(msg);
+                                return;
+                              }
+                              saveUserSupabaseConfig(activeConvId || 'default', result.config);
+                              setConnectedSupabase(result.config);
+                              const syncRes = await syncLocalDataSdkToSupabase(result.config, ['items', 'activity', 'settings']);
                               setPreviewKey(k => k + 1);
-                              toast.success('Connected user Supabase to DataSDK & refreshed preview');
+                              if (dbProjectId) void loadDbInspector(dbProjectId);
+                              toast.success(
+                                syncRes.syncedRows > 0
+                                  ? `Supabase connected & synced ${syncRes.syncedRows} local row(s)`
+                                  : 'Supabase connected & verified (HTTP 200)'
+                              );
                             }}
                           >
-                            {connectedSupabase ? 'Update Supabase' : 'Connect Supabase'}
+                            {supabaseConnecting ? 'Verifying...' : connectedSupabase ? 'Update Supabase' : 'Connect Supabase'}
                           </Button>
                           {connectedSupabase && (
                             <Button
@@ -6241,6 +6383,7 @@ export default function AveriaAI() {
                                 setConnectedSupabase(null);
                                 setSupabaseUrlInput('');
                                 setSupabaseAnonInput('');
+                                setSupabaseError(null);
                                 setPreviewKey(k => k + 1);
                                 toast.info('Switched back to zero-config built-in LocalDB');
                               }}
@@ -6339,13 +6482,25 @@ export default function AveriaAI() {
                               variant="ghost"
                               className="h-6 text-[10px] text-destructive hover:text-destructive"
                               onClick={async () => {
-                                if (!dbProjectId) return;
-                                const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-                                await fetch(`${AVERIA_BACKEND_URL}/projects/${dbProjectId}/clear/${collection}`, {
-                                  method: 'DELETE',
-                                  headers: { 'apikey': ANON_KEY }
-                                });
-                                loadDbInspector(dbProjectId);
+                                clearLocalDataSdkCollection(collection);
+                                if (connectedSupabase) {
+                                  try {
+                                    await fetch(`${connectedSupabase.url}/rest/v1/${encodeURIComponent(collection)}?id=not.is.null`, {
+                                      method: 'DELETE',
+                                      headers: {
+                                        apikey: connectedSupabase.anonKey,
+                                        Authorization: `Bearer ${connectedSupabase.anonKey}`,
+                                      },
+                                    });
+                                  } catch {}
+                                } else if (dbProjectId) {
+                                  const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+                                  await fetch(`${AVERIA_BACKEND_URL}/projects/${dbProjectId}/clear/${collection}`, {
+                                    method: 'DELETE',
+                                    headers: { 'apikey': ANON_KEY }
+                                  }).catch(() => {});
+                                }
+                                if (dbProjectId) await loadDbInspector(dbProjectId);
                                 toast.info(`Cleared ${collection}`);
                               }}
                             >

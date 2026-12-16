@@ -137,26 +137,26 @@ export function buildGenesisManifestContract(userGoal: string, brandTitle: strin
   if (isRacing) {
     routes = [
       { route: '/', label: 'Race Arena', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Playable canvas racing arena & live telemetry HUD' },
-      { route: '/garage', label: 'Garage', componentName: 'GaragePage', filePath: 'src/pages/AppPages.tsx', description: 'Car selection, upgrades & customization' },
-      { route: '/tracks', label: 'Tracks', componentName: 'TracksPage', filePath: 'src/pages/AppPages.tsx', description: 'Circuit selector & lap records' },
-      { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'High scores & time trial rankings' },
-      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio, controls & difficulty preferences' },
+      { route: '/garage', label: 'Garage', componentName: 'GaragePage', filePath: 'src/pages/GaragePage.tsx', description: 'Car selection, upgrades & customization' },
+      { route: '/tracks', label: 'Tracks', componentName: 'TracksPage', filePath: 'src/pages/TracksPage.tsx', description: 'Circuit selector & lap records' },
+      { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/LeaderboardPage.tsx', description: 'High scores & time trial rankings' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Audio, controls & difficulty preferences' },
     ];
   } else if (isGame) {
     routes = [
       { route: '/', label: 'Play', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive game arena' },
-      { route: '/play', label: 'Arcade', componentName: 'PlayPage', filePath: 'src/pages/AppPages.tsx', description: 'Game arena wrapper' },
-      { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'High scores and rankings' },
-      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio & difficulty controls' },
+      { route: '/play', label: 'Arcade', componentName: 'PlayPage', filePath: 'src/pages/PlayPage.tsx', description: 'Game arena wrapper' },
+      { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/LeaderboardPage.tsx', description: 'High scores and rankings' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Audio & difficulty controls' },
     ];
   } else {
     routes = [
       { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive view' },
-      { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/AppPages.tsx', description: 'Searchable catalog & domain items' },
-      { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/AppPages.tsx', description: 'Active selection & line items' },
-      { route: '/checkout', label: 'Checkout', componentName: 'CheckoutPage', filePath: 'src/pages/AppPages.tsx', description: 'Confirmation & submission flow' },
-      { route: '/orders', label: 'Orders', componentName: 'OrdersPage', filePath: 'src/pages/AppPages.tsx', description: 'History & activity tracking' },
-      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Preferences & offline sync controls' },
+      { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/ExplorePage.tsx', description: 'Searchable catalog & domain items' },
+      { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/CartPage.tsx', description: 'Active selection & line items' },
+      { route: '/checkout', label: 'Checkout', componentName: 'CheckoutPage', filePath: 'src/pages/CheckoutPage.tsx', description: 'Confirmation & submission flow' },
+      { route: '/orders', label: 'Orders', componentName: 'OrdersPage', filePath: 'src/pages/OrdersPage.tsx', description: 'History & activity tracking' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Preferences & offline sync controls' },
     ];
   }
 
@@ -176,8 +176,7 @@ export function buildGenesisManifestContract(userGoal: string, brandTitle: strin
       'src/styles.css',
       'src/components/ui.tsx',
       'src/router.tsx',
-      'src/pages/HomePage.tsx',
-      'src/pages/AppPages.tsx',
+      ...routes.map(r => r.filePath),
       'src/lib/qaGuard.ts',
     ],
   };
@@ -464,14 +463,73 @@ export function saveCustomGeminiKeys(keys: string[]): void {
 }
 
 /**
+ * Validate a single optional Google AI Studio Gemini API key (`AIza...`, length >= 35).
+ */
+export function validateCustomGeminiKey(rawKey: string): { valid: boolean; cleanKey: string; error?: string } {
+  const cleanKey = (rawKey || '').trim();
+  if (!cleanKey) {
+    return { valid: false, cleanKey, error: 'Please enter a Google AI Studio Gemini API key.' };
+  }
+  if (!cleanKey.startsWith('AIza') || cleanKey.length < 35) {
+    return {
+      valid: false,
+      cleanKey,
+      error: 'Invalid Gemini API key format. Key must start with "AIza" and be at least 35 characters.',
+    };
+  }
+  return { valid: true, cleanKey };
+}
+
+/**
+ * Mask a Gemini API key for display (e.g., ••••••••••••XXXX).
+ */
+export function maskGeminiKey(key: string): string {
+  const clean = (key || '').trim();
+  if (clean.length <= 4) return '••••••••••••';
+  return `••••••••••••${clean.slice(-4)}`;
+}
+
+/**
+ * Retrieve the single active user custom Gemini API key, if any.
+ */
+export function getCustomGeminiKey(): string | null {
+  const keys = getCustomGeminiKeys();
+  const valid = keys.find(k => k.startsWith('AIza') && k.length >= 35);
+  return valid || null;
+}
+
+/**
+ * Save a single validated custom Gemini API key into localStorage.
+ */
+export function saveCustomGeminiKey(rawKey: string): { ok: boolean; error?: string } {
+  const check = validateCustomGeminiKey(rawKey);
+  if (!check.valid) return { ok: false, error: check.error };
+  saveCustomGeminiKeys([check.cleanKey]);
+  return { ok: true };
+}
+
+/**
+ * Remove the user's custom Gemini API key so the platform reverts to the default 10-key swarm pool.
+ */
+export function clearCustomGeminiKey(): void {
+  try {
+    localStorage.removeItem(LOCAL_STORAGE_KEY_GEMINI);
+  } catch (err) {
+    console.warn('[Genesis] Failed to clear custom Gemini key:', err);
+  }
+}
+
+/**
  * Load all available Gemini API keys from all sources:
- * 1. localStorage custom keys
- * 2. Vite env vars (VITE_GEMINI_KEY_1..10, VITE_GEMINI_API_KEYS, VITE_GEMINI_API_KEY)
- * 3. Optional Supabase DB lookup if client provided (all active keys: AQ.Ab8..., AIzaSy..., etc.)
- *
- * Prioritizes AIzaSy... keys first, followed by AQ.Ab8... auth keys across all slots.
+ * - If a single custom user API key is saved in localStorage, route exclusively through that key.
+ * - Otherwise, load the full 10-key default swarm pool from Vite env vars & optional Supabase DB lookup.
  */
 export async function getAllAvailableGeminiKeys(supabaseClient?: any): Promise<string[]> {
+  const customKey = getCustomGeminiKey();
+  if (customKey) {
+    return [customKey];
+  }
+
   const keys: string[] = [];
   const seen = new Set<string>();
 
@@ -485,7 +543,7 @@ export async function getAllAvailableGeminiKeys(supabaseClient?: any): Promise<s
     }
   };
 
-  // 1. From localStorage
+  // 1. From localStorage (legacy fallback)
   const localKeys = getCustomGeminiKeys();
   localKeys.forEach(addKey);
 
@@ -745,67 +803,43 @@ RULES: Start immediately on line 1 with \`\`\`tsx:src/router.tsx. ZERO conversat
       targetFiles: 'src/pages/HomePage.tsx',
       prompt: `You are the Lead Frontend View Architect in the Genesis full-stack compiler swarm.
 Your job is to generate the primary interactive Home / Storefront React component for "${resolvedTitle}" (${userGoal}):
-CRITICAL MANDATE: Output 300–700 lines of rich, complete, production-grade React TSX code. NEVER output stubs, placeholders, or empty sections.
+CRITICAL MODULARITY MANDATE: Keep src/pages/HomePage.tsx strictly under 250 lines! Never create monolithic multi-page files (AppPages.tsx, AllPages.tsx, Views.tsx are strictly forbidden).
 \`\`\`tsx:src/pages/HomePage.tsx — Primary React TSX storefront rendering into document.getElementById('app'):
-- Modern React component with hooks (useState, useEffect):
-  * High-impact Hero section with headline, search bar, and primary CTA
-  * Featured products / items grid with price, rating stars, tag badges, and "Add to Cart" / "View Details" buttons
-  * Live category filter tabs and quick sorting
-  * Promo banner / value proposition cards (Free Shipping, Secure Checkout, 24/7 Support)
-  * Customer review testimonials
-- Mount method:
-  HomePage.render = function(params) {
-    const container = document.getElementById('app');
-    if (!container) return;
-    if (window.ReactDOM && window.ReactDOM.createRoot) {
-      if (!window.__react_root__) window.__react_root__ = window.ReactDOM.createRoot(container);
-      window.__react_root__.render(<HomePage {...(params || {})} />);
-    }
-  };
+- Modern React component with hooks (useState, useEffect) wired to real dataSdk / window.DataSDK CRUD operations (list, create, update, remove) with state re-hydration on mount — NEVER dummy UI-only state.
 - REGISTRATION:
   if (typeof window !== 'undefined') {
     if ((window as any).__AVERIA_APP__) {
-      (window as any).__AVERIA_APP__.route('/', (params: any) => HomePage.render(params));
+      (window as any).__AVERIA_APP__.route('/', HomePage);
       (window as any).__AVERIA_APP__.register('home', HomePage);
     }
     (window as any).HomePage = HomePage;
+    (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { HomePage, '/': HomePage });
   }
   export default HomePage;
 
 SHARED ARCHITECTURAL CONTRACT:
 ${contract}
 
-RULES: Start immediately on line 1 with \`\`\`tsx:src/pages/HomePage.tsx. ZERO conversational prose. Full 300+ lines of production TypeScript React only.`
+RULES: Start immediately on line 1 with \`\`\`tsx:src/pages/HomePage.tsx. ZERO conversational prose. Keep under 250 lines.`
     },
 
     sub_pages: {
-      roleName: 'Sub-Pages & Nested Views Specialist',
-      targetFiles: 'src/pages/AppPages.tsx',
+      roleName: 'Modular Sub-Pages Specialist',
+      targetFiles: 'src/pages/ExplorePage.tsx, src/pages/CartPage.tsx, src/pages/CheckoutPage.tsx, src/pages/OrdersPage.tsx, src/pages/SettingsPage.tsx',
       prompt: `You are the Senior Application Views Engineer in the Genesis full-stack compiler swarm.
-Your job is to generate the deep secondary React TSX pages and detail views for "${resolvedTitle}" (${userGoal}):
-CRITICAL MANDATE: Output 400–800 lines of rich, complete, production-grade React TSX. Implement ALL secondary pages with full interactive controls, tables, forms, and modals. NEVER output stubs or placeholders.
-\`\`\`tsx:src/pages/AppPages.tsx — Complete multi-page views implementation rendering into document.getElementById('app'):
-- Implement all secondary React components:
-  1. ShopPage (or CatalogPage): Full searchable and filterable product catalog with price slider, category checkboxes, and grid/list toggle
-  2. ProductDetailPage: In-depth view for selected item with image gallery preview, specs table, quantity selector, add to cart / wishlist, and customer reviews
-  3. CartPage & CheckoutPage: Interactive cart drawer/page with line item quantity adjustments, promo code input, shipping options, and multi-step checkout form
-  4. OrdersPage: Order tracking and purchase history with delivery status timelines
-  5. WishlistPage: Saved items with one-click move-to-cart
-  6. AdminDashboard: Inventory management table, add/edit product modal, and revenue analytics charts
-- ZERO DEAD BUTTONS: Every navigation button calls window.__AVERIA_APP__.navigate(...)
-- REGISTRATION:
-  if (typeof window !== 'undefined') {
-    if ((window as any).__AVERIA_APP__) {
-      (window as any).__AVERIA_APP__.register('pages', AppPages);
-    }
-    (window as any).AppPages = AppPages;
-  }
-  export default AppPages;
+Your job is to generate STANDALONE, MODULAR React TSX page files in src/pages/ for "${resolvedTitle}" (${userGoal}):
+CRITICAL MODULARITY MANDATE:
+- STRICTLY FORBIDDEN: Do NOT create AppPages.tsx, AllPages.tsx, or Views.tsx!
+- EVERY secondary route MUST be its own standalone, self-contained file inside src/pages/<ComponentName>.tsx (e.g., src/pages/ExplorePage.tsx, src/pages/CartPage.tsx, src/pages/CheckoutPage.tsx, src/pages/OrdersPage.tsx, src/pages/SettingsPage.tsx).
+- Keep EVERY page file strictly under 250 lines.
+- REAL BUSINESS LOGIC RULE: Every form, settings page, inventory action, and checkout flow MUST wire real dataSdk / window.DataSDK CRUD operations (list, create, update, remove) with state re-hydration on mount/refresh — NEVER dummy UI-only state.
+- ZERO DEAD BUTTONS: Every navigation button calls window.__AVERIA_NAVIGATE__(...) or window.__AVERIA_APP__.navigate(...).
+- Attach each component to window.<ComponentName> and window.__AVERIA_PAGES__['/<route>'] = <ComponentName> and export default <ComponentName>.
 
 SHARED ARCHITECTURAL CONTRACT:
 ${contract}
 
-RULES: Start immediately on line 1 with \`\`\`tsx:src/pages/AppPages.tsx. ZERO conversational prose. Full 400+ lines of production TypeScript React only.`
+RULES: Output each standalone file using ===FILE: src/pages/<ComponentName>.tsx=== ... ===END_FILE===. ZERO conversational prose.`
     },
 
     qa_security: {
@@ -955,28 +989,33 @@ Output all 4 complete files in ===FILE: <path>=== ... ===END_FILE=== format imme
   }
 
   // batch_views_qa
-  const requiredComponentsList = appPageRoutes.map(r => `${r.componentName} (for route "${r.route}")`).join(', ');
+  const modularPageFiles = appPageRoutes.map((r, i) => `  ${i + 2}. ${r.filePath} — Standalone component ${r.componentName} for route "${r.route}" (STRICTLY < 250 lines).`).join('\n');
   return {
     batchName: 'Application Views & Runtime Guard',
     prompt: `You are the Lead Frontend & QA Architect for "${title}" (${goal}).
-YOUR MANDATE: Generate the primary interactive view, secondary multi-page views, and runtime security guard for "${title}".
+YOUR MANDATE: Generate the primary interactive view, standalone modular secondary page files, and runtime security guard for "${title}".
 Tailor all views strictly to the user's requested application: "${goal}".
-${isGame ? 'Create an authentic, fully playable HTML5 Canvas Game with live score HUD, controls, game-over screen, and secondary views.' : 'Create a rich, multi-page responsive application with authentic domain cards, forms, filters, and modal dialogs.'}
+${isGame ? 'Create an authentic, fully playable HTML5 Canvas Game with live score HUD, controls, game-over screen, and modular secondary views.' : 'Create a rich, multi-page responsive application with authentic domain cards, forms, filters, and modal dialogs.'}
 
 ${universalCodeStandards}
 
-MANIFEST ROUTE CONTRACT (EVERY ROUTE MUST HAVE A REAL EXPORTED COMPONENT):
+STRICT MODULARITY & REAL DATA RULES:
+- NEVER create monolithic multi-page files (AppPages.tsx, AllPages.tsx, Views.tsx are strictly FORBIDDEN).
+- EVERY route/page MUST be its own standalone file in src/pages/ and MUST be kept strictly under 250 lines.
+- Every form, settings page, inventory action, and checkout flow MUST wire real dataSdk / window.DataSDK CRUD operations (list, create, update, remove) with state re-hydration on mount/refresh — NEVER dummy UI-only state.
+
+MANIFEST ROUTE CONTRACT (EVERY ROUTE MUST HAVE A REAL EXPORTED COMPONENT IN ITS OWN FILE):
 ${routeContractText}
 
-MANDATORY FILES (EXACTLY these 3 complete files):
-  1. src/pages/HomePage.tsx — Exports HomePage for route "/". Attaches window.HomePage = HomePage; window.__AVERIA_PAGES__ = window.__AVERIA_PAGES__ || {}; window.__AVERIA_PAGES__.HomePage = HomePage; window.__AVERIA_PAGES__['/'] = HomePage; export default HomePage;
-  2. src/pages/AppPages.tsx — MUST implement and export EVERY secondary page component from the Manifest Route Contract: ${requiredComponentsList || 'ExplorePage, SettingsPage'}. Attach EVERY component individually on window AND in window.AppPages AND in window.__AVERIA_PAGES__ (including route keys like window.__AVERIA_PAGES__['/settings'] = SettingsPage). Every interactive action uses immutable React state updates and persists via window.LocalDB / window.AveriaStore.
-  3. src/lib/qaGuard.ts — Runtime security guard: sanitizeHTML, safeJSONParse, showToast, runHealthCheck.
+MANDATORY FILES:
+  1. src/pages/HomePage.tsx — Exports HomePage for route "/" (< 250 lines). Attaches window.HomePage = HomePage; window.__AVERIA_PAGES__ = window.__AVERIA_PAGES__ || {}; window.__AVERIA_PAGES__.HomePage = HomePage; window.__AVERIA_PAGES__['/'] = HomePage; export default HomePage;
+${modularPageFiles || '  2. src/pages/ExplorePage.tsx — Standalone ExplorePage component (< 250 lines).\n  3. src/pages/SettingsPage.tsx — Standalone SettingsPage component (< 250 lines).'}
+  ${appPageRoutes.length + 2}. src/lib/qaGuard.ts — Runtime security guard: sanitizeHTML, safeJSONParse, showToast, runHealthCheck.
 
 SHARED CONTRACT:
 ${contract}
 
-Output all 3 complete files in ===FILE: <path>=== ... ===END_FILE=== format immediately:`
+Output all complete files in ===FILE: <path>=== ... ===END_FILE=== format immediately:`
   };
 }
 
@@ -2066,7 +2105,13 @@ export default engine;`,
   <script type="text/babel" data-presets="react,typescript" src="src/lib/engine.ts"></script>
   <script type="text/babel" data-presets="react,typescript" src="src/router.tsx"></script>
   <script type="text/babel" data-presets="react,typescript" src="src/pages/HomePage.tsx"></script>
-  <script type="text/babel" data-presets="react,typescript" src="src/pages/AppPages.tsx"></script>
+${isGame ? `  <script type="text/babel" data-presets="react,typescript" src="src/pages/PlayPage.tsx"></script>
+  <script type="text/babel" data-presets="react,typescript" src="src/pages/LeaderboardPage.tsx"></script>
+  <script type="text/babel" data-presets="react,typescript" src="src/pages/SettingsPage.tsx"></script>` : `  <script type="text/babel" data-presets="react,typescript" src="src/pages/ExplorePage.tsx"></script>
+  <script type="text/babel" data-presets="react,typescript" src="src/pages/CartPage.tsx"></script>
+  <script type="text/babel" data-presets="react,typescript" src="src/pages/CheckoutPage.tsx"></script>
+  <script type="text/babel" data-presets="react,typescript" src="src/pages/OrdersPage.tsx"></script>
+  <script type="text/babel" data-presets="react,typescript" src="src/pages/SettingsPage.tsx"></script>`}
   <script type="text/babel" data-presets="react,typescript" src="src/lib/qaGuard.ts"></script>
 </body>
 </html>`,
@@ -2576,115 +2621,156 @@ if (typeof window !== 'undefined') {
 export default HomePage;`,
   });
 
-  // 10. src/pages/AppPages.tsx
-  files.push({
-    path: 'src/pages/AppPages.tsx',
-    language: 'tsx',
-    content: isGame ? `import React, { useState } from 'react';
+  // 10. Modular standalone secondary pages (strictly < 250 lines each, real DataSDK CRUD)
+  if (isGame) {
+    files.push({
+      path: 'src/pages/LeaderboardPage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function LeaderboardPage() {
-  const scores = [
-    { rank: 1, name: 'CyberSnake', score: 2450, date: 'Just now' },
-    { rank: 2, name: 'NeonPulse', score: 1980, date: '10m ago' },
-    { rank: 3, name: 'VectorGhost', score: 1420, date: '1h ago' },
-    { rank: 4, name: 'MatrixPilot', score: 1100, date: '3h ago' }
-  ];
-
-  const nav = (p: string) => {
-    if (typeof (window as any).__AVERIA_NAVIGATE__ === 'function') (window as any).__AVERIA_NAVIGATE__(p);
-    else window.location.hash = '#' + p;
-  };
+  const [scores, setScores] = useState<any[]>([]);
+  useEffect(() => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.list) sdk.list('scores').then((rows: any[]) => setScores(rows || []));
+  }, []);
+  const nav = (p: string) => (window as any).__AVERIA_NAVIGATE__ ? (window as any).__AVERIA_NAVIGATE__(p) : (window.location.hash = '#' + p);
 
   return (
     <div className="max-w-4xl mx-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold text-white">Arcade Leaderboard</h2>
-          <p className="text-xs text-slate-400 mt-1">Global high scores and rankings</p>
+          <p className="text-xs text-slate-400 mt-1">Persisted high scores and rankings</p>
         </div>
-        <button onClick={() => nav('/play')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs shadow-lg">
-          Play Now
-        </button>
+        <button onClick={() => nav('/play')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs shadow-lg">Play Now</button>
       </div>
       <div className="space-y-3">
-        {scores.map(s => (
-          <div key={s.rank} className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
+        {scores.map((s, idx) => (
+          <div key={s.id || idx} className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <span className={'w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs ' + (s.rank === 1 ? 'bg-amber-500/20 text-amber-400' : 'bg-slate-700 text-slate-300')}>
-                #{s.rank}
-              </span>
-              <span className="font-semibold text-white text-sm">{s.name}</span>
+              <span className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs bg-indigo-500/20 text-indigo-300">#{idx + 1}</span>
+              <span className="font-semibold text-white text-sm">{s.player || s.name || 'Pilot'}</span>
             </div>
-            <div className="flex items-center gap-4">
-              <span className="font-mono font-bold text-indigo-400 text-sm">{s.score.toLocaleString()} pts</span>
-              <span className="text-[11px] text-slate-400">{s.date}</span>
-            </div>
+            <span className="font-mono font-bold text-indigo-400 text-sm">{Number(s.score || 0).toLocaleString()} pts</span>
           </div>
         ))}
       </div>
     </div>
   );
 }
+if (typeof window !== 'undefined') {
+  (window as any).LeaderboardPage = LeaderboardPage;
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { LeaderboardPage, '/leaderboard': LeaderboardPage });
+}
+export default LeaderboardPage;`,
+    });
+
+    files.push({
+      path: 'src/pages/PlayPage.tsx',
+      language: 'tsx',
+      content: `import React from 'react';
 
 export function PlayPage() {
-  return typeof (window as any).HomePage === 'function' ? React.createElement((window as any).HomePage) : <LeaderboardPage />;
+  const Home = (window as any).HomePage;
+  if (typeof Home === 'function') return React.createElement(Home);
+  return <div className="p-8 text-center text-slate-400 text-sm">Loading game arena...</div>;
 }
+if (typeof window !== 'undefined') {
+  (window as any).PlayPage = PlayPage;
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { PlayPage, '/play': PlayPage });
+}
+export default PlayPage;`,
+    });
+
+    files.push({
+      path: 'src/pages/SettingsPage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function SettingsPage() {
   const [sound, setSound] = useState(true);
   const [difficulty, setDifficulty] = useState('Normal');
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.list) {
+      sdk.list('settings').then((rows: any[]) => {
+        const cfg = rows?.[0];
+        if (cfg) {
+          if (typeof cfg.sound === 'boolean') setSound(cfg.sound);
+          if (cfg.difficulty) setDifficulty(cfg.difficulty);
+        }
+      });
+    }
+  }, []);
+
+  const persist = async (nextSound: boolean, nextDiff: string) => {
+    setSound(nextSound);
+    setDifficulty(nextDiff);
+    const sdk = (window as any).DataSDK;
+    if (sdk?.list && sdk?.create && sdk?.update) {
+      const existing = await sdk.list('settings');
+      if (existing?.[0]?.id) await sdk.update('settings', existing[0].id, { sound: nextSound, difficulty: nextDiff });
+      else await sdk.create('settings', { sound: nextSound, difficulty: nextDiff });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl space-y-6">
-      <h2 className="text-2xl font-bold text-white">Game Preferences</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-white">Game Preferences</h2>
+        {saved && <span className="text-xs text-emerald-400 font-semibold">Saved to DataSDK</span>}
+      </div>
       <div className="space-y-4 text-xs text-slate-300">
         <div className="flex items-center justify-between p-4 rounded-xl bg-slate-800/60 border border-slate-700">
-          <div>
-            <span className="font-semibold text-white block">Synthesized Audio Effects</span>
-            <span className="text-slate-400 text-[11px]">Web Audio 60FPS sound effects</span>
-          </div>
-          <button onClick={() => setSound(!sound)} className={'px-3.5 py-1.5 rounded-lg text-xs font-semibold ' + (sound ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-400')}>
+          <div><span className="font-semibold text-white block">Synthesized Audio Effects</span><span className="text-slate-400 text-[11px]">Web Audio 60FPS sound effects</span></div>
+          <button onClick={() => persist(!sound, difficulty)} className={'px-3.5 py-1.5 rounded-lg text-xs font-semibold ' + (sound ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-400')}>
             {sound ? 'Enabled' : 'Muted'}
           </button>
         </div>
         <div className="flex items-center justify-between p-4 rounded-xl bg-slate-800/60 border border-slate-700">
-          <div>
-            <span className="font-semibold text-white block">Difficulty Level</span>
-            <span className="text-slate-400 text-[11px]">Controls game loop tick rate</span>
-          </div>
-          <select value={difficulty} onChange={e => setDifficulty(e.target.value)} className="px-3 py-1.5 rounded-lg bg-slate-700 border border-slate-600 text-white text-xs">
-            <option>Easy</option>
-            <option>Normal</option>
-            <option>Hard</option>
+          <div><span className="font-semibold text-white block">Difficulty Level</span><span className="text-slate-400 text-[11px]">Controls game loop tick rate</span></div>
+          <select value={difficulty} onChange={e => persist(sound, e.target.value)} className="px-3 py-1.5 rounded-lg bg-slate-700 border border-slate-600 text-white text-xs">
+            <option>Easy</option><option>Normal</option><option>Hard</option>
           </select>
         </div>
       </div>
     </div>
   );
 }
-
-const AppPages = { LeaderboardPage, PlayPage, SettingsPage };
 if (typeof window !== 'undefined') {
-  (window as any).LeaderboardPage = LeaderboardPage;
-  (window as any).PlayPage = PlayPage;
   (window as any).SettingsPage = SettingsPage;
-  (window as any).AppPages = AppPages;
-  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, AppPages);
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { SettingsPage, '/settings': SettingsPage });
 }
-export default AppPages;` : `import React, { useState } from 'react';
+export default SettingsPage;`,
+    });
+  } else {
+    files.push({
+      path: 'src/pages/ExplorePage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function ExplorePage() {
-  const catalog = [
-    { id: '1', title: 'Smart Sensor Matrix', category: 'Hardware', price: 149, rating: 4.9 },
-    { id: '2', title: 'Neural Gateway Adapter', category: 'Networking', price: 299, rating: 4.8 },
-    { id: '3', title: 'Quantum Storage Core', category: 'Storage', price: 499, rating: 5.0 },
-    { id: '4', title: 'Optical Interface Hub', category: 'Display', price: 199, rating: 4.7 }
-  ];
+  const [catalog, setCatalog] = useState<any[]>([]);
+  const [query, setQuery] = useState('');
+  const nav = (p: string) => (window as any).__AVERIA_NAVIGATE__ ? (window as any).__AVERIA_NAVIGATE__(p) : (window.location.hash = '#' + p);
 
-  const nav = (p: string) => {
-    if (typeof (window as any).__AVERIA_NAVIGATE__ === 'function') (window as any).__AVERIA_NAVIGATE__(p);
-    else window.location.hash = '#' + p;
+  useEffect(() => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.list) sdk.list('items').then((rows: any[]) => setCatalog(rows || []));
+  }, []);
+
+  const addToCart = async (item: any) => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.cart?.add) await sdk.cart.add(item, 1);
+    nav('/cart');
   };
+
+  const visible = catalog.filter(i => !query || String(i.title || '').toLowerCase().includes(query.toLowerCase()));
 
   return (
     <div className="max-w-6xl mx-auto p-6 space-y-6">
@@ -2693,21 +2779,22 @@ export function ExplorePage() {
           <h2 className="text-2xl font-bold text-white">Explore Catalog</h2>
           <p className="text-xs text-slate-400 mt-1">Discover available items, products, and services</p>
         </div>
-        <button onClick={() => nav('/cart')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold shadow-lg">
-          View Cart
-        </button>
+        <div className="flex items-center gap-2">
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search..." className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white" />
+          <button onClick={() => nav('/cart')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold shadow-lg">View Cart</button>
+        </div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        {catalog.map(item => (
+        {visible.map(item => (
           <div key={item.id} className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3 flex flex-col justify-between shadow-xl">
             <div>
-              <span className="text-[10px] font-semibold text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full">{item.category}</span>
+              <span className="text-[10px] font-semibold text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full">{item.category || 'Featured'}</span>
               <h3 className="font-semibold text-white text-sm mt-2">{item.title}</h3>
-              <span className="text-xs text-amber-400">★ {item.rating}</span>
+              <span className="text-xs text-amber-400">★ {item.rating || 4.8}</span>
             </div>
             <div className="flex items-center justify-between pt-3 border-t border-slate-800">
-              <span className="font-bold text-white text-base">\${item.price}</span>
-              <button onClick={() => nav('/cart')} className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">Add</button>
+              <span className="font-bold text-white text-base">\${item.price || 99}</span>
+              <button onClick={() => addToCart(item)} className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">Add</button>
             </div>
           </div>
         ))}
@@ -2715,34 +2802,98 @@ export function ExplorePage() {
     </div>
   );
 }
+if (typeof window !== 'undefined') {
+  (window as any).ExplorePage = ExplorePage;
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { ExplorePage, '/explore': ExplorePage });
+}
+export default ExplorePage;`,
+    });
+
+    files.push({
+      path: 'src/pages/CartPage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function CartPage() {
-  const nav = (p: string) => {
-    if (typeof (window as any).__AVERIA_NAVIGATE__ === 'function') (window as any).__AVERIA_NAVIGATE__(p);
-    else window.location.hash = '#' + p;
+  const [items, setItems] = useState<any[]>([]);
+  const nav = (p: string) => (window as any).__AVERIA_NAVIGATE__ ? (window as any).__AVERIA_NAVIGATE__(p) : (window.location.hash = '#' + p);
+
+  const loadCart = async () => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.cart?.list) setItems(await sdk.cart.list());
+  };
+
+  useEffect(() => { loadCart(); }, []);
+
+  const updateQty = async (id: string, qty: number) => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.cart?.updateQty) setItems(await sdk.cart.updateQty(id, qty));
   };
 
   return (
     <div className="max-w-4xl mx-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl space-y-6">
-      <h2 className="text-2xl font-bold text-white">Shopping Cart</h2>
-      <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
-        <div>
-          <h4 className="font-semibold text-white text-sm">Smart Sensor Matrix</h4>
-          <span className="text-indigo-400 font-bold text-xs">Qty: 1 • \$149</span>
-        </div>
-        <button onClick={() => nav('/checkout')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs shadow-lg">
-          Proceed to Checkout
-        </button>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-white">Shopping Cart</h2>
+        {items.length > 0 && (
+          <button onClick={() => nav('/checkout')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs shadow-lg">Proceed to Checkout</button>
+        )}
       </div>
+      {items.length === 0 ? (
+        <div className="text-center py-8 text-xs text-slate-400 space-y-3">
+          <p>Your cart is empty.</p>
+          <button onClick={() => nav('/explore')} className="px-4 py-2 rounded-xl bg-slate-800 text-white font-semibold">Browse Catalog</button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {items.map(c => (
+            <div key={c.id} className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
+              <div>
+                <h4 className="font-semibold text-white text-sm">{c.title}</h4>
+                <span className="text-indigo-400 font-bold text-xs">Qty: {c.qty || 1} • \${c.price || 0}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button onClick={() => updateQty(c.id, (c.qty || 1) - 1)} className="px-2.5 py-1 rounded-lg bg-slate-700 text-white text-xs">-</button>
+                <button onClick={() => updateQty(c.id, (c.qty || 1) + 1)} className="px-2.5 py-1 rounded-lg bg-slate-700 text-white text-xs">+</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
+if (typeof window !== 'undefined') {
+  (window as any).CartPage = CartPage;
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { CartPage, '/cart': CartPage });
+}
+export default CartPage;`,
+    });
+
+    files.push({
+      path: 'src/pages/CheckoutPage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function CheckoutPage() {
+  const [name, setName] = useState('Averia User');
+  const [address, setAddress] = useState('742 Evergreen Terrace');
+  const [cart, setCart] = useState<any[]>([]);
   const [done, setDone] = useState(false);
-  const nav = (p: string) => {
-    if (typeof (window as any).__AVERIA_NAVIGATE__ === 'function') (window as any).__AVERIA_NAVIGATE__(p);
-    else window.location.hash = '#' + p;
+  const nav = (p: string) => (window as any).__AVERIA_NAVIGATE__ ? (window as any).__AVERIA_NAVIGATE__(p) : (window.location.hash = '#' + p);
+
+  useEffect(() => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.cart?.list) sdk.cart.list().then((rows: any[]) => setCart(rows || []));
+  }, []);
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sdk = (window as any).DataSDK;
+    const total = cart.reduce((acc, c) => acc + Number(c.price || 0) * Number(c.qty || 1), 0);
+    if (sdk?.orders?.create) {
+      await sdk.orders.create({ customerName: name, address, total, itemsCount: cart.length || 1, status: 'Confirmed' });
+    }
+    setDone(true);
   };
 
   return (
@@ -2752,65 +2903,124 @@ export function CheckoutPage() {
         <div className="text-center py-8 space-y-3">
           <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xl font-bold">✓</div>
           <h3 className="font-bold text-white">Order Confirmed!</h3>
-          <p className="text-xs text-slate-400">Your order has been placed successfully.</p>
+          <p className="text-xs text-slate-400">Your order has been persisted to DataSDK.</p>
           <button onClick={() => nav('/orders')} className="mt-3 px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-xs">View Orders</button>
         </div>
       ) : (
-        <form onSubmit={e => { e.preventDefault(); setDone(true); }} className="space-y-4">
-          <div><label className="text-xs text-slate-400 block mb-1">Full Name</label><input required defaultValue="Averia User" className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white focus:outline-none" /></div>
-          <div><label className="text-xs text-slate-400 block mb-1">Shipping Address</label><input required defaultValue="742 Evergreen Terrace" className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white focus:outline-none" /></div>
+        <form onSubmit={handlePlaceOrder} className="space-y-4">
+          <div><label className="text-xs text-slate-400 block mb-1">Full Name</label><input required value={name} onChange={e => setName(e.target.value)} className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white focus:outline-none" /></div>
+          <div><label className="text-xs text-slate-400 block mb-1">Shipping Address</label><input required value={address} onChange={e => setAddress(e.target.value)} className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white focus:outline-none" /></div>
           <button type="submit" className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-lg">Confirm &amp; Place Order</button>
         </form>
       )}
     </div>
   );
 }
+if (typeof window !== 'undefined') {
+  (window as any).CheckoutPage = CheckoutPage;
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { CheckoutPage, '/checkout': CheckoutPage });
+}
+export default CheckoutPage;`,
+    });
+
+    files.push({
+      path: 'src/pages/OrdersPage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function OrdersPage() {
+  const [orders, setOrders] = useState<any[]>([]);
+  useEffect(() => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.orders?.list) sdk.orders.list().then((rows: any[]) => setOrders(rows || []));
+  }, []);
+
   return (
     <div className="max-w-4xl mx-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl space-y-6">
       <h2 className="text-2xl font-bold text-white">Order History &amp; Tracking</h2>
-      <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
-        <div>
-          <span className="font-mono font-bold text-white text-sm">#ORD-90214</span>
-          <span className="text-slate-400 text-xs block">Placed today • 1 item</span>
-        </div>
-        <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Delivered</span>
+      <div className="space-y-3">
+        {orders.map((ord, idx) => (
+          <div key={ord.id || idx} className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex items-center justify-between">
+            <div>
+              <span className="font-mono font-bold text-white text-sm">{ord.orderNumber || ord.id}</span>
+              <span className="text-slate-400 text-xs block">{ord.itemsCount || 1} item(s) • \${ord.total || 0}</span>
+            </div>
+            <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">{ord.status || 'Confirmed'}</span>
+          </div>
+        ))}
       </div>
     </div>
   );
 }
+if (typeof window !== 'undefined') {
+  (window as any).OrdersPage = OrdersPage;
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { OrdersPage, '/orders': OrdersPage });
+}
+export default OrdersPage;`,
+    });
+
+    files.push({
+      path: 'src/pages/SettingsPage.tsx',
+      language: 'tsx',
+      content: `import React, { useState, useEffect } from 'react';
 
 export function SettingsPage() {
+  const [workspaceName, setWorkspaceName] = useState('Averia Workspace');
+  const [notifications, setNotifications] = useState(true);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    const sdk = (window as any).DataSDK;
+    if (sdk?.list) {
+      sdk.list('settings').then((rows: any[]) => {
+        const cfg = rows?.[0];
+        if (cfg?.workspaceName) setWorkspaceName(cfg.workspaceName);
+        if (typeof cfg?.notifications === 'boolean') setNotifications(cfg.notifications);
+      });
+    }
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sdk = (window as any).DataSDK;
+    if (sdk?.list && sdk?.create && sdk?.update) {
+      const existing = await sdk.list('settings');
+      if (existing?.[0]?.id) await sdk.update('settings', existing[0].id, { workspaceName, notifications });
+      else await sdk.create('settings', { workspaceName, notifications });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1800);
+    }
+  };
+
   return (
     <div className="max-w-4xl mx-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl space-y-6">
-      <h2 className="text-2xl font-bold text-white">Settings</h2>
-      <div className="space-y-4 text-xs text-slate-300">
-        <div className="flex items-center justify-between p-4 rounded-xl bg-slate-800/60 border border-slate-700">
-          <span>Real-time Sync</span>
-          <span className="text-emerald-400 font-semibold">Active</span>
-        </div>
-        <div className="flex items-center justify-between p-4 rounded-xl bg-slate-800/60 border border-slate-700">
-          <span>Offline Persistence</span>
-          <span className="text-emerald-400 font-semibold">IndexedDB</span>
-        </div>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-white">Settings</h2>
+        {saved && <span className="text-xs text-emerald-400 font-semibold">Saved!</span>}
       </div>
+      <form onSubmit={handleSave} className="space-y-4 text-xs text-slate-300">
+        <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700 space-y-2">
+          <label className="block font-semibold text-white">Workspace Display Name</label>
+          <input value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white" />
+        </div>
+        <div className="flex items-center justify-between p-4 rounded-xl bg-slate-800/60 border border-slate-700">
+          <span>Real-time Notifications</span>
+          <button type="button" onClick={() => setNotifications(!notifications)} className={'px-3 py-1 rounded-lg font-semibold ' + (notifications ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-400')}>
+            {notifications ? 'Enabled' : 'Disabled'}
+          </button>
+        </div>
+        <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold">Save Preferences</button>
+      </form>
     </div>
   );
 }
-
-const AppPages = { ExplorePage, CartPage, CheckoutPage, OrdersPage, SettingsPage };
 if (typeof window !== 'undefined') {
-  (window as any).ExplorePage = ExplorePage;
-  (window as any).CartPage = CartPage;
-  (window as any).CheckoutPage = CheckoutPage;
-  (window as any).OrdersPage = OrdersPage;
   (window as any).SettingsPage = SettingsPage;
-  (window as any).AppPages = AppPages;
-  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, AppPages);
+  (window as any).__AVERIA_PAGES__ = Object.assign((window as any).__AVERIA_PAGES__ || {}, { SettingsPage, '/settings': SettingsPage });
 }
-export default AppPages;`,
-  });
+export default SettingsPage;`,
+    });
+  }
 
   // 11. src/lib/qaGuard.ts
   files.push({
@@ -3074,7 +3284,23 @@ export function auditFileStructuralIntegrity(
     }
   }
 
-  // 4. React / UI export & contract checks
+  // 4. Monolithic multi-page file prohibition & modular 250-line page limit
+  if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(path)) {
+    pushError(
+      `Monolithic multi-page file "${file.path}" is forbidden. Split each route into its own standalone file in src/pages/<ComponentName>.tsx.`,
+      'monolithic-pages-forbidden',
+      1
+    );
+  }
+  if (/^src\/pages\/.+\.(tsx|jsx)$/i.test(path) && totalLines > 250) {
+    pushError(
+      `Page file "${file.path}" has ${totalLines} lines (max 250 lines). Keep each route page modular and self-contained.`,
+      'page-line-limit-exceeded',
+      totalLines
+    );
+  }
+
+  // 5. React / UI export & contract checks
   if (path.endsWith('homepage.tsx') || path.endsWith('homepage.jsx')) {
     if (!content.includes('HomePage') && !content.includes('export default')) {
       pushError('HomePage does not export a primary component.', 'missing-homepage-export', 1);
@@ -3128,13 +3354,13 @@ export function auditProjectCrossFileIntegrity(
   manifest?: GenesisManifest
 ): GenesisVerifyError[] {
   const errors: GenesisVerifyError[] = [];
+  const pageFiles = files.filter(f => /(^|\/)src\/pages\/.+\.(tsx|jsx)$/i.test(f.path));
   const homeFile = files.find(f => /HomePage\.(tsx|jsx)$/i.test(f.path));
-  const appPagesFile = files.find(f => /AppPages\.(tsx|jsx)$/i.test(f.path));
   const indexFile = files.find(f => /(^|\/)index\.html$/i.test(f.path));
 
-  const pagesContent = `${homeFile?.content || ''}\n${appPagesFile?.content || ''}`;
+  const pagesContent = pageFiles.map(f => f.content || '').join('\n');
 
-  // Collect exported component names from HomePage & AppPages
+  // Collect exported component names from all modular src/pages/*.tsx files
   const exportedComponents = new Set<string>();
   const compMatches = pagesContent.matchAll(/(?:export\s+(?:default\s+)?function|function|const|class)\s+([A-Z][A-Za-z0-9_$]*)\b/g);
   for (const m of compMatches) {
@@ -3171,11 +3397,11 @@ export function auditProjectCrossFileIntegrity(
     const seg = routePath.replace(/^\//, '').split('/')[0];
     const inManifest = manifest?.routes.some(r => r.route.toLowerCase() === routePath);
     const hasMatchingComponent = Array.from(exportedComponents).some(c => c === seg || c === `${seg}page` || c === `${seg}view` || c.includes(seg));
-    if (!inManifest && !hasMatchingComponent && appPagesFile) {
+    if (!inManifest && !hasMatchingComponent && (homeFile || pageFiles[0])) {
       errors.push({
-        file: appPagesFile.path,
+        file: (homeFile || pageFiles[0]).path,
         line: 1,
-        message: `Navigation links reference route "${routePath}" which has no matching page component in AppPages.tsx.`,
+        message: `Navigation links reference route "${routePath}" which has no matching modular page component in src/pages/.`,
         rule: 'cross-file-unmapped-nav-route',
       });
     }

@@ -77,9 +77,9 @@ function detectDomainAndRoutes(goal: string): {
       collections: ['scores', 'vehicles', 'tracks'],
       routes: [
         { route: '/', label: 'Race Arena', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Playable canvas racing arena & HUD' },
-        { route: '/garage', label: 'Garage', componentName: 'GaragePage', filePath: 'src/pages/AppPages.tsx', description: 'Vehicle upgrades & customization' },
-        { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'Lap records & rankings' },
-        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio & control preferences' },
+        { route: '/garage', label: 'Garage', componentName: 'GaragePage', filePath: 'src/pages/GaragePage.tsx', description: 'Vehicle upgrades & customization' },
+        { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/LeaderboardPage.tsx', description: 'Lap records & rankings' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Audio & control preferences' },
       ],
     };
   }
@@ -91,8 +91,8 @@ function detectDomainAndRoutes(goal: string): {
       collections: ['scores', 'achievements'],
       routes: [
         { route: '/', label: 'Play', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive game arena' },
-        { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/AppPages.tsx', description: 'High scores & rankings' },
-        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Audio & difficulty controls' },
+        { route: '/leaderboard', label: 'Leaderboard', componentName: 'LeaderboardPage', filePath: 'src/pages/LeaderboardPage.tsx', description: 'High scores & rankings' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Audio & difficulty controls' },
       ],
     };
   }
@@ -104,11 +104,11 @@ function detectDomainAndRoutes(goal: string): {
       collections: ['items', 'cart', 'orders', 'reviews'],
       routes: [
         { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Featured storefront & search' },
-        { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/AppPages.tsx', description: 'Filterable catalog & item details' },
-        { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/AppPages.tsx', description: 'Active cart & quantities' },
-        { route: '/checkout', label: 'Checkout', componentName: 'CheckoutPage', filePath: 'src/pages/AppPages.tsx', description: 'Order confirmation flow' },
-        { route: '/orders', label: 'Orders', componentName: 'OrdersPage', filePath: 'src/pages/AppPages.tsx', description: 'Order history & status' },
-        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Account & data preferences' },
+        { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/ExplorePage.tsx', description: 'Filterable catalog & item details' },
+        { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/CartPage.tsx', description: 'Active cart & quantities' },
+        { route: '/checkout', label: 'Checkout', componentName: 'CheckoutPage', filePath: 'src/pages/CheckoutPage.tsx', description: 'Order confirmation flow' },
+        { route: '/orders', label: 'Orders', componentName: 'OrdersPage', filePath: 'src/pages/OrdersPage.tsx', description: 'Order history & status' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Account & data preferences' },
       ],
     };
   }
@@ -120,9 +120,9 @@ function detectDomainAndRoutes(goal: string): {
       collections: ['projects', 'testimonials', 'inquiries'],
       routes: [
         { route: '/', label: 'Overview', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Hero showcase, highlights & CTA' },
-        { route: '/projects', label: 'Projects', componentName: 'ProjectsPage', filePath: 'src/pages/AppPages.tsx', description: 'Filterable case studies & demos' },
-        { route: '/about', label: 'About', componentName: 'AboutPage', filePath: 'src/pages/AppPages.tsx', description: 'Experience, skills & timeline' },
-        { route: '/contact', label: 'Contact', componentName: 'ContactPage', filePath: 'src/pages/AppPages.tsx', description: 'Interactive inquiry form' },
+        { route: '/projects', label: 'Projects', componentName: 'ProjectsPage', filePath: 'src/pages/ProjectsPage.tsx', description: 'Filterable case studies & demos' },
+        { route: '/about', label: 'About', componentName: 'AboutPage', filePath: 'src/pages/AboutPage.tsx', description: 'Experience, skills & timeline' },
+        { route: '/contact', label: 'Contact', componentName: 'ContactPage', filePath: 'src/pages/ContactPage.tsx', description: 'Interactive inquiry form' },
       ],
     };
   }
@@ -134,9 +134,9 @@ function detectDomainAndRoutes(goal: string): {
       collections: ['tasks', 'projects', 'activity'],
       routes: [
         { route: '/', label: 'Workspace', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Active tasks, quick add & filters' },
-        { route: '/board', label: 'Board', componentName: 'BoardPage', filePath: 'src/pages/AppPages.tsx', description: 'Status columns & workflow management' },
-        { route: '/analytics', label: 'Analytics', componentName: 'AnalyticsPage', filePath: 'src/pages/AppPages.tsx', description: 'Completion metrics & velocity' },
-        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Workspace & sync preferences' },
+        { route: '/board', label: 'Board', componentName: 'BoardPage', filePath: 'src/pages/BoardPage.tsx', description: 'Status columns & workflow management' },
+        { route: '/analytics', label: 'Analytics', componentName: 'AnalyticsPage', filePath: 'src/pages/AnalyticsPage.tsx', description: 'Completion metrics & velocity' },
+        { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Workspace & sync preferences' },
       ],
     };
   }
@@ -147,9 +147,9 @@ function detectDomainAndRoutes(goal: string): {
     collections: ['items', 'activity', 'settings'],
     routes: [
       { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx', description: 'Primary interactive workspace' },
-      { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/AppPages.tsx', description: 'Searchable records & detail view' },
-      { route: '/analytics', label: 'Analytics', componentName: 'AnalyticsPage', filePath: 'src/pages/AppPages.tsx', description: 'Live metrics & activity log' },
-      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/AppPages.tsx', description: 'Preferences & data backend' },
+      { route: '/explore', label: 'Explore', componentName: 'ExplorePage', filePath: 'src/pages/ExplorePage.tsx', description: 'Searchable records & detail view' },
+      { route: '/analytics', label: 'Analytics', componentName: 'AnalyticsPage', filePath: 'src/pages/AnalyticsPage.tsx', description: 'Live metrics & activity log' },
+      { route: '/settings', label: 'Settings', componentName: 'SettingsPage', filePath: 'src/pages/SettingsPage.tsx', description: 'Preferences & data backend' },
     ],
   };
 }
@@ -203,9 +203,9 @@ function buildPromptSpecificTasks(params: {
     });
     tasks.push({
       id: 'views',
-      label: conciseWords(`Create ${routeNames || 'interactive'} views and styles`),
+      label: conciseWords(`Create ${routeNames || 'interactive'} modular views`),
       stage: 'generating',
-      targetFiles: ['index.html', 'src/pages/HomePage.tsx', 'src/pages/AppPages.tsx'],
+      targetFiles: ['index.html', ...routes.map(r => r.filePath).slice(0, 6)],
     });
   }
 
@@ -301,18 +301,26 @@ export function buildPromptDrivenFallbackPlan(params: {
   const dataLayer = ['schema.sql', 'server/index.ts', 'src/lib/dataSdk.ts', 'src/lib/engine.ts'];
   const styles = ['src/styles.css'];
   const entry = ['index.html', 'src/router.tsx', 'src/lib/qaGuard.ts', 'manifest.json'];
-  const viewFiles = ['src/pages/HomePage.tsx', 'src/pages/AppPages.tsx'];
+  const viewFiles = Array.from(new Set(routes.map(r => ensureCanonicalFileExtension(r.filePath))));
 
   const lower = (params.userPrompt || '').toLowerCase();
+  const matchedRouteFiles = routes
+    .filter(r => {
+      const slug = r.route.replace(/^\//, '').toLowerCase();
+      const label = (r.label || '').toLowerCase();
+      const comp = (r.componentName || '').toLowerCase();
+      return (slug && lower.includes(slug)) || (label && lower.includes(label)) || (comp && lower.includes(comp));
+    })
+    .map(r => ensureCanonicalFileExtension(r.filePath));
+
   const patchTargets = isEditMode
     ? (intent.detectedErrorFiles.length > 0
         ? intent.detectedErrorFiles
         : Array.from(new Set([
             ...( /\b(style|css|theme|color|dark|light|font|spacing)\b/i.test(lower) ? ['src/styles.css', 'src/components/ui.tsx'] : [] ),
-            ...( /\b(data|db|database|supabase|seed|store|auth|cart|order|crud)\b/i.test(lower) ? ['src/lib/dataSdk.ts', 'src/lib/engine.ts'] : [] ),
+            ...( /\b(data|db|database|supabase|seed|store|auth|crud)\b/i.test(lower) ? ['src/lib/dataSdk.ts', 'src/lib/engine.ts'] : [] ),
             ...( /\b(route|nav|menu|header|sidebar|link)\b/i.test(lower) ? ['src/router.tsx', 'index.html'] : [] ),
-            'src/pages/HomePage.tsx',
-            'src/pages/AppPages.tsx',
+            ...(matchedRouteFiles.length > 0 ? matchedRouteFiles : ['src/pages/HomePage.tsx']),
           ])))
     : [...dataLayer, ...styles, ...components, ...entry, ...viewFiles];
 
@@ -423,7 +431,7 @@ Inspect the user's request and current workspace files, then return STRICT JSON 
   "manifest": {
     "routes": [
       { "route": "/", "label": "Home", "componentName": "HomePage", "filePath": "src/pages/HomePage.tsx", "description": "..." },
-      { "route": "/...", "label": "...", "componentName": "...Page", "filePath": "src/pages/AppPages.tsx", "description": "..." }
+      { "route": "/explore", "label": "Explore", "componentName": "ExplorePage", "filePath": "src/pages/ExplorePage.tsx", "description": "..." }
     ],
     "components": ["src/components/ui.tsx"],
     "dataLayer": ["schema.sql", "server/index.ts", "src/lib/dataSdk.ts", "src/lib/engine.ts"],
@@ -436,7 +444,8 @@ RULES:
 - Tasks MUST be 3 to 6 concise bullets (~5-8 words each) strictly tailored to the user's actual prompt and folder context.
 - NEVER include game-loop steps unless the user asked for a game.
 - NEVER include e-commerce cart/checkout routes unless the prompt is a shop/store/marketplace.
-- Route "/" MUST always map to componentName "HomePage" in "src/pages/HomePage.tsx". Secondary routes map to named *Page components in "src/pages/AppPages.tsx".
+- STRICTLY FORBIDDEN: Never create monolithic multi-page files (AppPages.tsx, AllPages.tsx, Views.tsx). Every route MUST map to its own standalone file "src/pages/<ComponentName>.tsx" (under 250 lines).
+- In Follow-up Edit Mode, set "patchTargets" to ONLY the specific file(s) needed for the edit; leave untouched routes and src/router.tsx undisturbed.
 - Return valid JSON only, zero markdown prose.`;
 
   const userMessage = `User Prompt: ${params.userPrompt}
@@ -484,7 +493,7 @@ Follow-up Edit Mode: ${fallback.manifest.isEditMode ? 'YES (prefer surgical patc
         route: routePath,
         label: typeof r.label === 'string' && r.label.trim() ? r.label.trim() : (isRoot ? 'Home' : compName.replace(/Page$/, '')),
         componentName: compName,
-        filePath: isRoot ? 'src/pages/HomePage.tsx' : 'src/pages/AppPages.tsx',
+        filePath: isRoot ? 'src/pages/HomePage.tsx' : `src/pages/${compName}.tsx`,
         description: typeof r.description === 'string' ? r.description : undefined,
       });
     }
@@ -528,13 +537,13 @@ Follow-up Edit Mode: ${fallback.manifest.isEditMode ? 'YES (prefer surgical patc
     const styles = normalizeList(parsed?.manifest?.styles, fallback.manifest.styles);
     const entry = normalizeList(parsed?.manifest?.entry, fallback.manifest.entry);
     const patchTargets = normalizeList(parsed?.manifest?.patchTargets, fallback.manifest.patchTargets);
+    const effectiveRoutes = fallback.manifest.isEditMode ? fallback.manifest.routes : normalizedRoutes;
     const requiredFiles = Array.from(new Set([
       ...dataLayer,
       ...styles,
       ...components,
       ...entry,
-      'src/pages/HomePage.tsx',
-      'src/pages/AppPages.tsx',
+      ...effectiveRoutes.map(r => ensureCanonicalFileExtension(r.filePath)),
     ]));
 
     const preservedTitle = fallback.manifest.isEditMode

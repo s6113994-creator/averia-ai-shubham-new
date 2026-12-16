@@ -1,8 +1,10 @@
 import {
+  auditFileStructuralIntegrity,
   deduplicateFileContent,
   ensureCanonicalFileExtension,
   extractFencedProjectFiles,
   GenesisProjectFile,
+  getCustomGeminiKey,
   runSwarmConcurrencyPool,
   selfHealFileWithGemini,
   streamGeminiPromptWithPool,
@@ -22,6 +24,134 @@ export interface UserSupabaseConfig {
 }
 
 const SUPABASE_CFG_PREFIX = 'averia.genesis.supabase.v1.';
+const SUPABASE_URL_RE = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i;
+const SUPABASE_JWT_RE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+export function validateSupabaseCredentials(
+  url: string,
+  anonKey: string
+): { valid: boolean; cleanUrl: string; cleanKey: string; error?: string } {
+  const cleanUrl = (url || '').trim().replace(/\/+$/, '');
+  const cleanKey = (anonKey || '').trim();
+  if (!cleanUrl || !cleanKey) {
+    return { valid: false, cleanUrl, cleanKey, error: 'Invalid Supabase URL or Anon Key' };
+  }
+  if (!SUPABASE_URL_RE.test(cleanUrl)) {
+    return { valid: false, cleanUrl, cleanKey, error: 'Invalid Supabase URL or Anon Key (expected https://<project>.supabase.co)' };
+  }
+  if (cleanKey.length <= 100 || !SUPABASE_JWT_RE.test(cleanKey)) {
+    return { valid: false, cleanUrl, cleanKey, error: 'Invalid Supabase URL or Anon Key (expected valid JWT anon key > 100 chars)' };
+  }
+  return { valid: true, cleanUrl, cleanKey };
+}
+
+export async function verifyAndConnectSupabase(
+  url: string,
+  anonKey: string
+): Promise<{ ok: boolean; config?: UserSupabaseConfig; error?: string }> {
+  const check = validateSupabaseCredentials(url, anonKey);
+  if (!check.valid) {
+    return { ok: false, error: check.error || 'Invalid Supabase URL or Anon Key' };
+  }
+
+  try {
+    const resp = await fetch(`${check.cleanUrl}/rest/v1/`, {
+      method: 'GET',
+      headers: {
+        apikey: check.cleanKey,
+        Authorization: `Bearer ${check.cleanKey}`,
+      },
+    });
+    if (resp.status === 200 || resp.status === 204) {
+      return {
+        ok: true,
+        config: {
+          url: check.cleanUrl,
+          anonKey: check.cleanKey,
+          connectedAt: new Date().toISOString(),
+        },
+      };
+    }
+    return {
+      ok: false,
+      error: `Supabase handshake failed (HTTP ${resp.status}). Verify your Project URL and Anon Key.`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: `Supabase connection error: ${err?.message || 'Network unreachable'}`,
+    };
+  }
+}
+
+export function readLocalDataSdkCollections(): Record<string, any[]> {
+  const result: Record<string, any[]> = {};
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return result;
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith('__averia_localdb_')) continue;
+      const parts = k.split('__');
+      const col = parts[parts.length - 1];
+      if (!col || col === 'current_user') continue;
+      const raw = window.localStorage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        result[col] = parsed;
+      }
+    }
+  } catch {}
+  return result;
+}
+
+export function clearLocalDataSdkCollection(collection: string): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    const keysToClear: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('__averia_localdb_') && k.endsWith(`__${collection}`)) {
+        keysToClear.push(k);
+      }
+    }
+    for (const k of keysToClear) {
+      window.localStorage.setItem(k, '[]');
+    }
+  } catch {}
+}
+
+export async function syncLocalDataSdkToSupabase(
+  config: UserSupabaseConfig,
+  collectionsToSync: string[] = ['items', 'activity', 'settings']
+): Promise<{ syncedTables: string[]; syncedRows: number }> {
+  const localData = readLocalDataSdkCollections();
+  const syncedTables: string[] = [];
+  let syncedRows = 0;
+
+  for (const col of collectionsToSync) {
+    const rows = localData[col];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    try {
+      const resp = await fetch(`${config.url}/rest/v1/${encodeURIComponent(col)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: config.anonKey,
+          Authorization: `Bearer ${config.anonKey}`,
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify(rows),
+      });
+      if (resp.ok) {
+        syncedTables.push(col);
+        syncedRows += rows.length;
+      }
+    } catch {}
+  }
+
+  return { syncedTables, syncedRows };
+}
 
 export function getUserSupabaseConfig(projectId?: string | null): UserSupabaseConfig | null {
   if (typeof window === 'undefined') return null;
@@ -30,10 +160,12 @@ export function getUserSupabaseConfig(projectId?: string | null): UserSupabaseCo
     const raw = window.localStorage.getItem(key) || window.localStorage.getItem(`${SUPABASE_CFG_PREFIX}default`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.url === 'string' && parsed.url.trim() && typeof parsed.anonKey === 'string' && parsed.anonKey.trim()) {
+    if (parsed && typeof parsed.url === 'string' && typeof parsed.anonKey === 'string') {
+      const check = validateSupabaseCredentials(parsed.url, parsed.anonKey);
+      if (!check.valid) return null;
       return {
-        url: parsed.url.trim().replace(/\/+$/, ''),
-        anonKey: parsed.anonKey.trim(),
+        url: check.cleanUrl,
+        anonKey: check.cleanKey,
         connectedAt: parsed.connectedAt,
       };
     }
@@ -98,7 +230,7 @@ export const ORCHESTRATOR_WORKERS: OrchestratorWorkerSpec[] = [
     id: 'secondary_views',
     name: 'Secondary & Interactive Views',
     keySlot: 4,
-    targetFiles: ['src/pages/AppPages.tsx', 'src/lib/qaGuard.ts'],
+    targetFiles: ['src/pages/ExplorePage.tsx', 'src/pages/SettingsPage.tsx', 'src/lib/qaGuard.ts'],
   },
 ];
 
@@ -191,7 +323,8 @@ export function buildZeroConfigDataSdkRuntimeScript(
 ): string {
   const slug = (plan.appTitle || 'averia-app').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || 'averia_app';
   const seedJson = JSON.stringify(buildDomainSeedData(plan)).replace(/<\//g, '<\\/');
-  const sbConfigJson = supabaseConfig
+  const sbValid = supabaseConfig ? validateSupabaseCredentials(supabaseConfig.url, supabaseConfig.anonKey).valid : false;
+  const sbConfigJson = sbValid && supabaseConfig
     ? JSON.stringify({ url: supabaseConfig.url, anonKey: supabaseConfig.anonKey }).replace(/<\//g, '<\\/')
     : 'null';
 
@@ -386,7 +519,15 @@ export function buildZeroConfigDataSdkRuntimeScript(
     },
     clear: async function(col) {
       saveStore(col, []);
+      if (USER_SUPABASE) {
+        await supabaseRequest('DELETE', encodeURIComponent(col) + '?id=not.is.null');
+      }
       return { success: true };
+    },
+    inspectAll: function() {
+      var out = {};
+      Object.keys(SEED).forEach(function(col) { out[col] = getStore(col); });
+      return out;
     },
     search: async function(col, query) {
       return sdk.list(col, { search: query });
@@ -603,12 +744,16 @@ function buildWorkerPrompts(
   const routesText = plan.manifest.routes
     .map(r => `  - "${r.route}" -> ${r.componentName} (${r.filePath}) [${r.label}]`)
     .join('\n');
-  const appPageRoutes = plan.manifest.routes.filter(r => r.filePath.endsWith('AppPages.tsx'));
-  const secondaryList = appPageRoutes.map(r => `${r.componentName} (for "${r.route}")`).join(', ') || 'ExplorePage, SettingsPage';
+  const secondaryRoutes = plan.manifest.routes.filter(r => r.route !== '/' && r.filePath !== 'src/pages/HomePage.tsx');
+  const secondaryList = secondaryRoutes
+    .map(r => `${r.componentName} in ${r.filePath} (for "${r.route}")`)
+    .join(', ') || 'ExplorePage in src/pages/ExplorePage.tsx, SettingsPage in src/pages/SettingsPage.tsx';
 
   const rules = `STRICT CODE STANDARDS:
 - Output every file using: ===FILE: <path>=== followed by complete code and ===END_FILE===.
 - NEVER truncate mid-line, NEVER emit TODO/FIXME/placeholders, NEVER write duplicate top-level declarations.
+- MODULAR PAGE RULE: STRICTLY FORBIDDEN to create monolithic files (AppPages.tsx, AllPages.tsx, Views.tsx). Every route/page MUST be its own standalone file in src/pages/<ComponentName>.tsx and MUST be strictly under 250 lines.
+- REAL BUSINESS LOGIC RULE: Every form, settings page, inventory action, and checkout flow MUST wire real DataSDK CRUD operations (window.DataSDK.list / create / update / remove or cart/orders) with state re-hydration on mount/refresh — NEVER dummy UI-only state.
 - Use valid JSX (className=, never class=) and immutable React state updates.
 - NEVER call ReactDOM.render; mount via React 18 createRoot on #app or export components cleanly.
 - Use window.DataSDK / window.LocalDB for persistence and window.__AVERIA_NAVIGATE__('/route') for navigation.`;
@@ -637,13 +782,13 @@ Contract:\n${sharedContract}`;
       };
     case 'primary_views':
       return {
-        system: `You are the Primary View Specialist.\n${rules}\nGenerate src/pages/HomePage.tsx implementing the primary interactive view for "${plan.manifest.userGoal}". Use React hooks, live DataSDK persistence, responsive Tailwind layout, and zero dead buttons. Export HomePage (named + default) and register window.HomePage & window.__AVERIA_PAGES__['/'] = HomePage.`,
-        user: `${baseHeader}\nOutput complete production src/pages/HomePage.tsx now.`,
+        system: `You are the Primary View Specialist.\n${rules}\nGenerate src/pages/HomePage.tsx (strictly < 250 lines) implementing the primary interactive view for "${plan.manifest.userGoal}". Use React hooks, real DataSDK CRUD persistence with mount re-hydration, responsive Tailwind layout, and zero dead buttons. Export HomePage (named + default) and register window.HomePage & window.__AVERIA_PAGES__['/'] = HomePage.`,
+        user: `${baseHeader}\nOutput complete production src/pages/HomePage.tsx (< 250 lines) now.`,
       };
     case 'secondary_views':
       return {
-        system: `You are the Secondary & Interactive Views Specialist.\n${rules}\nGenerate src/pages/AppPages.tsx implementing ALL secondary route components: ${secondaryList}. Export each component by name and as default object AppPages, and register them on window & window.__AVERIA_PAGES__. Also generate src/lib/qaGuard.ts (sanitizeHTML, safeJSONParse, showToast, runHealthCheck).`,
-        user: `${baseHeader}\nOutput complete production src/pages/AppPages.tsx and src/lib/qaGuard.ts now.`,
+        system: `You are the Secondary & Interactive Views Specialist.\n${rules}\nGenerate EACH secondary route as its own standalone, self-contained file (< 250 lines each): ${secondaryList}. Export each component by name and as default, and register window.<ComponentName> and window.__AVERIA_PAGES__['/<route>'] = <ComponentName>. Also generate src/lib/qaGuard.ts (sanitizeHTML, safeJSONParse, showToast, runHealthCheck).`,
+        user: `${baseHeader}\nOutput standalone modular files (${secondaryRoutes.map(r => r.filePath).join(', ') || 'src/pages/ExplorePage.tsx, src/pages/SettingsPage.tsx'}) and src/lib/qaGuard.ts now.`,
       };
   }
 }
@@ -674,7 +819,8 @@ export async function orchestrateGenesisBuild(params: {
   if (canPatch) {
     const targetPaths = plan.manifest.patchTargets.length > 0
       ? plan.manifest.patchTargets
-      : ['src/pages/HomePage.tsx', 'src/pages/AppPages.tsx'];
+      : ['src/pages/HomePage.tsx'];
+    const allowedTargetSet = new Set(targetPaths.map(p => ensureCanonicalFileExtension(p).toLowerCase()));
 
     const targetFilesContext = targetPaths
       .map(p => {
@@ -739,8 +885,23 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
 
       const patchBlocks = extractFilePatchesFromOutput(res.text);
       for (const pb of patchBlocks) {
+        const canon = ensureCanonicalFileExtension(pb.path).toLowerCase();
+        if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(canon)) continue;
+        if (!allowedTargetSet.has(canon) && (canon === 'manifest.json' || canon === 'src/router.tsx' || canon.startsWith('src/pages/'))) {
+          continue;
+        }
+        const prevFile = vfs.readFile(pb.path);
         const applied = vfs.patchFile(pb.path, pb.patches);
         if (applied.ok && applied.appliedCount > 0) {
+          const patchedFile = vfs.readFile(applied.path);
+          if (patchedFile && prevFile) {
+            const audit = auditFileStructuralIntegrity(patchedFile, plan.manifest.userGoal, plan.appTitle);
+            if (audit.structuredErrors.some(e => e.rule === 'syntax-balance' || e.rule === 'jsx-tag-balance')) {
+              // Response Truncation Guard: restore previous working file
+              vfs.writeFile(prevFile.path, prevFile.content, prevFile.language);
+              continue;
+            }
+          }
           patchedPaths.add(applied.path);
           createdOrUpdatedPaths.add(applied.path);
         }
@@ -748,10 +909,19 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
 
       const fullFiles = extractFencedProjectFiles(res.text);
       for (const f of fullFiles) {
-        // Never overwrite router.tsx or manifest.json unless explicitly targeted
-        const lowerF = f.path.toLowerCase();
-        if ((lowerF === 'manifest.json' || lowerF === 'src/router.tsx') && !targetPaths.some(t => t.toLowerCase() === lowerF)) {
+        const canon = ensureCanonicalFileExtension(f.path, f.content).toLowerCase();
+        if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(canon)) continue;
+        // Never overwrite router.tsx, manifest.json, or untouched pages unless explicitly targeted
+        if ((canon === 'manifest.json' || canon === 'src/router.tsx' || canon.startsWith('src/pages/')) && !allowedTargetSet.has(canon)) {
           continue;
+        }
+        // Response Truncation Guard: never overwrite existing working file with truncated/broken output
+        const existing = vfs.readFile(f.path);
+        if (existing) {
+          const audit = auditFileStructuralIntegrity({ path: f.path, content: f.content }, plan.manifest.userGoal, plan.appTitle);
+          if (f.content.trim().length < 40 || audit.structuredErrors.some(e => e.rule === 'syntax-balance' || e.rule === 'jsx-tag-balance')) {
+            continue;
+          }
         }
         const written = vfs.writeFile(f.path, f.content, f.language);
         createdOrUpdatedPaths.add(written.path);
@@ -815,19 +985,25 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
     };
   }
 
-  // ── PATH B: PARALLEL MULTI-AGENT SYNTHESIS ACROSS 10-KEY POOL ──
+  // ── PATH B: PARALLEL MULTI-AGENT SYNTHESIS ACROSS 10-KEY POOL (OR CONTROLLED STAGGER ON CUSTOM KEY) ──
   if (availableKeys.length > 0) {
+    const isSingleCustomKey = Boolean(getCustomGeminiKey()) || availableKeys.length === 1;
+    const maxConcurrent = isSingleCustomKey ? 2 : Math.min(3, Math.max(2, availableKeys.length));
+    const launchStaggerMs = isSingleCustomKey ? 600 : 1200;
+
     onLog?.({
       from: 'Genesis Orchestrator',
       to: '5 Parallel Workers',
-      action: `Dispatching 5 specialized workers across ${availableKeys.length} Gemini keys for "${plan.appTitle}"`,
+      action: isSingleCustomKey
+        ? `Dispatching 5 workers via your custom Gemini API key (max 2 concurrent, 600ms stagger) for "${plan.appTitle}"`
+        : `Dispatching 5 specialized workers across ${availableKeys.length} Gemini keys for "${plan.appTitle}"`,
       icon: '🚀',
     });
 
     await runSwarmConcurrencyPool(
       ORCHESTRATOR_WORKERS,
-      Math.min(3, Math.max(2, availableKeys.length)),
-      1200,
+      maxConcurrent,
+      launchStaggerMs,
       async (worker) => {
         onWorkerProgress?.({
           workerId: worker.id,
@@ -871,8 +1047,17 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
           const parsed = extractFencedProjectFiles(res.text);
           for (const f of parsed) {
             const canonical = ensureCanonicalFileExtension(f.path, f.content);
+            if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(canonical)) continue;
             const clean = deduplicateFileContent(f.content, canonical);
             if (clean.length < 40) continue;
+            // Response Truncation Guard: if an existing working file is present, never overwrite with truncated code
+            const existing = vfs.readFile(canonical);
+            if (existing) {
+              const audit = auditFileStructuralIntegrity({ path: canonical, content: clean }, plan.manifest.userGoal, plan.appTitle);
+              if (audit.structuredErrors.some(e => e.rule === 'syntax-balance' || e.rule === 'jsx-tag-balance')) {
+                continue;
+              }
+            }
             vfs.writeFile(canonical, clean, f.language);
             createdOrUpdatedPaths.add(canonical);
           }

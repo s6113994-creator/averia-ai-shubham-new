@@ -99,7 +99,124 @@ export function auditUnresolvedImports(files: GenesisProjectFile[]): GenesisVeri
 }
 
 /**
- * Build-time Babel AST, balanced-brace, JSON, and SQL completeness gate.
+ * Checks balanced brackets, braces, parens, strings, and JSX tags to catch
+ * truncated JSX, unclosed tags, or missing brackets even without Babel.
+ */
+function checkJsxAndBracketBalance(filePath: string, content: string): GenesisVerifyError[] {
+  const errs: GenesisVerifyError[] = [];
+  const lines = content.split('\n');
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    const next = content[i + 1] || '';
+    const prev = content[i - 1] || '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && prev !== '\\') inSingle = false;
+      else if (ch === '\n') {
+        errs.push({ file: filePath, line: content.slice(0, i).split('\n').length, message: 'Unterminated single-quoted string literal.', rule: 'jsx-bracket-balance' });
+        inSingle = false;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"' && prev !== '\\') inDouble = false;
+      else if (ch === '\n') {
+        errs.push({ file: filePath, line: content.slice(0, i).split('\n').length, message: 'Unterminated double-quoted string literal.', rule: 'jsx-bracket-balance' });
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '`' && prev !== '\\') inTemplate = false;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') { inLineComment = true; i++; continue; }
+    if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+
+    if (ch === '(') paren++;
+    else if (ch === ')') paren--;
+    else if (ch === '{') brace++;
+    else if (ch === '}') brace--;
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket--;
+  }
+
+  const lastLine = lines.length || 1;
+  if (inTemplate) {
+    errs.push({ file: filePath, line: lastLine, message: 'Unterminated template literal (`).', rule: 'jsx-bracket-balance' });
+  }
+  if (paren !== 0 || brace !== 0 || bracket !== 0) {
+    errs.push({
+      file: filePath,
+      line: lastLine,
+      message: `Unbalanced delimiters (parens: ${paren}, braces: ${brace}, brackets: ${bracket}) — likely truncated output.`,
+      rule: 'jsx-bracket-balance',
+    });
+  }
+
+  // JSX tag balance check for .tsx/.jsx
+  if (/\.(tsx|jsx)$/i.test(filePath)) {
+    const tagStack: string[] = [];
+    const voidTags = new Set(['img', 'input', 'br', 'hr', 'meta', 'link', 'source', 'path', 'circle', 'rect', 'line', 'polygon']);
+    // Strip strings/comments roughly before tag scan
+    const stripped = content
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+      .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
+    const tagRe = /<\/?([A-Za-z][A-Za-z0-9_.]*)(?:\s[^<>]*?)?(\/?)>/g;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(stripped)) !== null) {
+      const full = m[0];
+      const tagName = m[1];
+      const selfClosing = m[2] === '/';
+      if (selfClosing || voidTags.has(tagName.toLowerCase())) continue;
+      if (full.startsWith('</')) {
+        if (tagStack.length > 0 && tagStack[tagStack.length - 1] === tagName) {
+          tagStack.pop();
+        }
+      } else {
+        tagStack.push(tagName);
+      }
+    }
+    if (tagStack.length > 0) {
+      errs.push({
+        file: filePath,
+        line: lastLine,
+        message: `Unterminated JSX contents: unclosed <${tagStack[tagStack.length - 1]}> tag.`,
+        rule: 'jsx-tag-balance',
+      });
+    }
+  }
+
+  return errs;
+}
+
+/**
+ * Build-time Babel AST, balanced-brace/JSX, JSON, and SQL completeness gate.
  * Runs before any generated or repaired files are synced to VFS, local disk, or Version Checkpoints.
  */
 export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): GenesisVerifyError[] {
@@ -116,6 +233,7 @@ export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): 
       if (structural.structuredErrors && structural.structuredErrors.length > 0) {
         errors.push(...structural.structuredErrors);
       }
+      errors.push(...checkJsxAndBracketBalance(cleanPath, file.content || ''));
       if (Babel && typeof Babel.transform === 'function') {
         try {
           Babel.transform(file.content || '', {
@@ -126,7 +244,9 @@ export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): 
           errors.push({
             file: cleanPath,
             line: bErr?.loc?.line || 1,
-            message: bErr?.message || 'Babel AST syntax/truncation error',
+            message: bErr?.loc?.column !== undefined
+              ? `${bErr?.message || 'Babel AST syntax error'} (col ${bErr.loc.column})`
+              : (bErr?.message || 'Babel AST syntax/truncation error'),
             rule: 'babel-ast-gate',
           });
         }
@@ -167,6 +287,37 @@ export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): 
 
   return errors;
 }
+/**
+ * Mandatory Pre-Sync Validation Gate:
+ * Runs strict AST/Babel syntax parse + bracket/JSX tag balance + import resolution
+ * before any generated or patched file is written to local disk or pushed to preview sandbox.
+ */
+export function runPreSyncValidationGate(params: {
+  files: GenesisProjectFile[];
+  targetPaths?: string[];
+}): { ok: boolean; errors: GenesisVerifyError[]; brokenPaths: string[] } {
+  const { files, targetPaths } = params;
+  const targetSet = targetPaths && targetPaths.length > 0
+    ? new Set(targetPaths.map(p => ensureCanonicalFileExtension(p).toLowerCase()))
+    : null;
+
+  const filesToCheck = targetSet
+    ? files.filter(f => targetSet.has(ensureCanonicalFileExtension(f.path, f.content).toLowerCase()))
+    : files;
+
+  const astErrors = validateBuildTimeAstAndSyntaxGate(filesToCheck);
+  const importErrors = auditUnresolvedImports(files).filter(e =>
+    !targetSet || targetSet.has(ensureCanonicalFileExtension(e.file).toLowerCase())
+  );
+  const errors = [...astErrors, ...importErrors];
+  const brokenPaths = Array.from(new Set(errors.map(e => e.file)));
+  return {
+    ok: errors.length === 0,
+    errors,
+    brokenPaths,
+  };
+}
+
 /**
  * Generates a thorough, structured build walkthrough for the Genesis assistant response.
  */
@@ -322,16 +473,18 @@ export async function runQaVerificationAndSelfHeal(params: {
     importErrors = auditUnresolvedImports(vfs.listFiles());
   }
 
-  // Build-time Babel AST + JSON/SQL completeness gate before finalizing VFS / disk / checkpoints
+  // Build-time Babel AST + JSX/bracket balance + JSON/SQL completeness gate before finalizing VFS / disk / checkpoints
   let astGateErrors = validateBuildTimeAstAndSyntaxGate(vfs.listFiles());
-  if (astGateErrors.length > 0) {
+  let astHealPass = 0;
+  while (astGateErrors.length > 0 && astHealPass < maxPasses) {
+    astHealPass++;
     const groupedAst = new Map<string, GenesisVerifyError[]>();
     for (const err of astGateErrors) {
       if (!groupedAst.has(err.file)) groupedAst.set(err.file, []);
       groupedAst.get(err.file)!.push(err);
     }
 
-    onProgress?.('repair', `Regenerating ${groupedAst.size} file(s) flagged by Babel AST & truncation gate...`);
+    onProgress?.('repair', `Targeted self-heal pass ${astHealPass}/${maxPasses} on ${groupedAst.size} broken file(s)...`);
     totalRepairs++;
 
     const deterministicFallback = synthesizeDeterministicProject(
@@ -349,7 +502,7 @@ export async function runQaVerificationAndSelfHeal(params: {
       if (availableKeys.length > 0) {
         regenerated = await selfHealFileWithGemini({
           file: target,
-          error: `BUILD-TIME AST & TRUNCATION GATE FAILURE:\n${errMsg}\nRegenerate the complete, syntactically valid file.`,
+          error: `PRE-SYNC VALIDATION GATE FAILURE:\n${errMsg}\nFix ONLY this file with complete, syntactically valid code.`,
           userGoal: plan.manifest.userGoal,
           brandTitle: plan.appTitle,
           survivor,
@@ -361,7 +514,7 @@ export async function runQaVerificationAndSelfHeal(params: {
       const recheck = validateBuildTimeAstAndSyntaxGate([{ ...target, content: regenerated }]);
       if (recheck.length === 0 && regenerated.trim().length > 40) {
         vfs.writeFile(target.path, regenerated, target.language);
-      } else {
+      } else if (astHealPass === maxPasses) {
         const fb = deterministicFallback.find(d => d.path.toLowerCase() === target.path.toLowerCase());
         if (fb) {
           vfs.writeFile(target.path, fb.content, fb.language);
@@ -423,7 +576,11 @@ export async function repairFromRuntimeError(params: {
   const combined = `${fn} ${msg}`;
 
   let targetPath = 'src/pages/HomePage.tsx';
-  if (combined.includes('apppages') || combined.includes('page')) targetPath = 'src/pages/AppPages.tsx';
+  const matchedRoute = plan.manifest.routes.find(r =>
+    combined.includes(r.componentName.toLowerCase()) ||
+    (r.route !== '/' && combined.includes(r.route.replace(/^\//, '').toLowerCase()))
+  );
+  if (matchedRoute) targetPath = matchedRoute.filePath;
   else if (combined.includes('router') || combined.includes('navigate')) targetPath = 'src/router.tsx';
   else if (combined.includes('datasdk') || combined.includes('store') || combined.includes('localdb')) targetPath = 'src/lib/dataSdk.ts';
   else if (combined.includes('engine')) targetPath = 'src/lib/engine.ts';

@@ -9,6 +9,8 @@ import {
   extractFencedProjectFiles,
   synthesizeDeterministicProject,
   runGenesisVerifyAndAutoRepairLoop,
+  validateCustomGeminiKey,
+  maskGeminiKey,
 } from '@/lib/genesisDirectEngine';
 import {
   buildPromptDrivenFallbackPlan,
@@ -20,11 +22,14 @@ import {
 } from '@/lib/workspaceVfs';
 import {
   buildZeroConfigDataSdkRuntimeScript,
+  validateSupabaseCredentials,
+  verifyAndConnectSupabase,
 } from '@/lib/genesisOrchestrator';
 import { buildPreviewSandboxHtml } from '@/lib/previewSandbox';
 import {
   auditUnresolvedImports,
   buildStructuredWalkthrough,
+  runPreSyncValidationGate,
   validateBuildTimeAstAndSyntaxGate,
 } from '@/lib/qaGuard';
 
@@ -96,19 +101,28 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(files[0].content).not.toContain('version = 1');
   });
 
-  it('enforces manifest 1-to-1 route coverage in cross-file audit', () => {
+  it('enforces manifest 1-to-1 route coverage in cross-file audit and forbids monolithic AppPages.tsx', () => {
     const manifest = buildGenesisManifestContract('Build a racing car game with garage', 'ApexDrift');
-    expect(manifest.routes.some(r => r.route === '/garage' && r.componentName === 'GaragePage')).toBe(true);
+    const garageRoute = manifest.routes.find(r => r.route === '/garage' && r.componentName === 'GaragePage');
+    expect(garageRoute).toBeTruthy();
+    expect(garageRoute?.filePath).toBe('src/pages/GaragePage.tsx');
 
     const errors = auditProjectCrossFileIntegrity(
       [
         { path: 'index.html', content: '<html><body><main id="app"></main></body></html>' },
         { path: 'src/pages/HomePage.tsx', content: 'export function HomePage() { return <div>Race</div>; }' },
-        { path: 'src/pages/AppPages.tsx', content: 'export function SettingsPage() { return <div>Settings</div>; }' },
+        { path: 'src/pages/SettingsPage.tsx', content: 'export function SettingsPage() { return <div>Settings</div>; }' },
       ],
       manifest
     );
     expect(errors.some(e => e.message.includes('GaragePage'))).toBe(true);
+
+    const monoAudit = auditFileStructuralIntegrity(
+      { path: 'src/pages/AppPages.tsx', content: 'export function ExplorePage() { return <div>Explore</div>; }' },
+      'Build an app',
+      'TestApp'
+    );
+    expect(monoAudit.structuredErrors.some(e => e.rule === 'monolithic-pages-forbidden')).toBe(true);
   });
 
   it('runs verify + auto-repair loop when /api/genesis/verify reports a truncated file', async () => {
@@ -192,10 +206,11 @@ describe('Genesis Architecture & Verification Pipeline', () => {
   it('compiles ES module preview sandbox without raw try/MODULE code leaks and injects DataSDK + error bridge', () => {
     const plan = buildPromptDrivenFallbackPlan({ userPrompt: 'Build a task tracker' });
     const files = synthesizeDeterministicProject('TaskFlow', 'Build a task tracker');
+    const validAnonJwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'a'.repeat(60) + '.' + 'b'.repeat(40);
     const html = buildPreviewSandboxHtml({
       files,
       plan,
-      supabaseConfig: { url: 'https://demo.supabase.co', anonKey: 'anon-123' },
+      supabaseConfig: { url: 'https://demo.supabase.co', anonKey: validAnonJwt },
     });
 
     expect(html).not.toContain('try {\n  // === MODULE:');
@@ -302,5 +317,33 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(errs.some(e => e.file === 'src/pages/HomePage.tsx')).toBe(true);
     expect(errs.some(e => e.file === 'manifest.json' && e.rule === 'json-ast-gate')).toBe(true);
     expect(errs.some(e => e.file === 'schema.sql' && e.rule === 'sql-completeness-gate')).toBe(true);
+  });
+
+  it('blocks pre-sync validation gate on unclosed JSX tags and validates Supabase & single Gemini key', async () => {
+    const preSync = runPreSyncValidationGate({
+      files: [
+        { path: 'src/pages/CartPage.tsx', content: 'export function CartPage() { return (<div className="p-4"><span>Item); }\nwindow.CartPage = CartPage;' },
+      ],
+    });
+    expect(preSync.ok).toBe(false);
+    expect(preSync.brokenPaths).toContain('src/pages/CartPage.tsx');
+
+    // Reject dummy Supabase credentials
+    expect(validateSupabaseCredentials('s', '.').valid).toBe(false);
+    const dummyHandshake = await verifyAndConnectSupabase('s', '.');
+    expect(dummyHandshake.ok).toBe(false);
+
+    // Valid Supabase credentials + live 200 handshake
+    const fakeJwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'a'.repeat(60) + '.' + 'b'.repeat(40);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('[]', { status: 200 }));
+    const realHandshake = await verifyAndConnectSupabase('https://myproject123.supabase.co', fakeJwt);
+    expect(realHandshake.ok).toBe(true);
+    expect(realHandshake.config?.url).toBe('https://myproject123.supabase.co');
+
+    // Single custom Gemini API key validation & masking
+    expect(validateCustomGeminiKey('invalid-key').valid).toBe(false);
+    const goodKey = 'AIzaSyD1234567890abcdefghijklmnopqrstuvwx';
+    expect(validateCustomGeminiKey(goodKey).valid).toBe(true);
+    expect(maskGeminiKey(goodKey)).toBe('••••••••••••uvwx');
   });
 });
