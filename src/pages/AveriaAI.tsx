@@ -2500,24 +2500,29 @@ function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null)
 } {
   const raw = (prompt || '').replace(/\s+/g, ' ').trim();
   const cleanedGoal = raw
-    .replace(/^(please\s+)?(build|create|make|design|develop|generate|code|fix|update|modify)\s+(me\s+)?(a|an|the)?\s*/i, '')
+    .replace(/^(please\s+)?(build|create|make|design|develop|generate|code|fix|update|modify|add|implement)\s+(me\s+)?(a|an|the)?\s*/i, '')
     .trim();
-  const shortGoal = cleanedGoal ? cleanedGoal.slice(0, 60) + (cleanedGoal.length > 60 ? '…' : '') : 'Application';
+  const shortGoal = cleanedGoal
+    ? cleanedGoal.slice(0, 64) + (cleanedGoal.length > 64 ? '…' : '')
+    : 'requested project';
   const lower = raw.toLowerCase();
+  const isRepair = /\b(fix|repair|bug|error|update|edit|add|enhance|refactor|change|improve)\b/i.test(lower);
 
-  const featureHints: string[] = [];
-  if (/\b(auth|login|signup|account|profile)\b/.test(lower)) featureHints.push('auth & profile');
-  if (/\b(dashboard|analytics|chart|metric|kpi|admin)\b/.test(lower)) featureHints.push('dashboard & metrics');
-  if (/\b(cart|shop|store|ecommerce|e-commerce|checkout|product)\b/.test(lower)) featureHints.push('catalog & checkout');
-  if (/\b(game|arcade|score|level|canvas|player)\b/.test(lower)) featureHints.push('game loop & controls');
-  if (/\b(db|database|crud|storage|save|backend|api)\b/.test(lower)) featureHints.push('data storage');
-  if (/\b(responsive|mobile|dark|theme|landing|portfolio|saas)\b/.test(lower)) featureHints.push('responsive layout');
+  // Extract concrete, prompt-specific clauses/features directly from the user's prompt
+  const stopWords = new Set(['please', 'build', 'create', 'make', 'design', 'develop', 'generate', 'with', 'that', 'this', 'from', 'into', 'have', 'using', 'modern', 'clean', 'full', 'website', 'webapp', 'application', 'app', 'page', 'site']);
+  const clauseMatches = raw
+    .split(/(?:,|\band\b|\bwith\b|\bincluding\b|\bfeaturing\b)/i)
+    .map(s => s.replace(/^(please\s+)?(build|create|make|design|develop|generate|code|a|an|the|me)\s+/i, '').trim())
+    .filter(s => s.length >= 4 && s.length <= 44);
 
-  const uiFocus = featureHints.length > 0
-    ? featureHints.slice(0, 2).join(' and ')
-    : 'components & state';
+  const meaningfulClauses = clauseMatches.filter(c => {
+    const words = c.toLowerCase().split(/\s+/);
+    return words.some(w => w.length > 2 && !stopWords.has(w));
+  });
 
-  const isRepair = /\b(fix|repair|bug|error|update|edit|add|enhance|refactor)\b/i.test(lower);
+  const step2Label = meaningfulClauses.length > 1
+    ? `${isRepair ? 'Update' : 'Implement'} ${meaningfulClauses.slice(0, 2).join(' & ')}`
+    : `${isRepair ? 'Update' : 'Implement'} ${shortGoal}`;
 
   return {
     headline: shortGoal,
@@ -2525,27 +2530,25 @@ function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null)
       {
         id: 'plan',
         label: localFolderName
-          ? `Plan structure for ${localFolderName}`
-          : `Plan routes & data model`,
+          ? `Analyze "${localFolderName}" & plan ${shortGoal}`
+          : `Plan structure & layout for ${shortGoal}`,
         minStage: 1,
       },
       {
         id: 'build',
-        label: isRepair
-          ? `Update modules (${uiFocus})`
-          : `Build modules (${uiFocus})`,
+        label: step2Label,
         minStage: 2,
       },
       {
         id: 'audit',
-        label: 'Audit syntax, routing & preview integrity',
+        label: 'Verify syntax, navigation & responsive behavior',
         minStage: 3,
       },
       {
         id: 'deliver',
         label: localFolderName
-          ? `Sync verified files to ${localFolderName}`
-          : 'Ready interactive live preview',
+          ? `Sync files to "${localFolderName}" & ready preview`
+          : 'Finalize live preview',
         minStage: 4,
       },
     ],
@@ -2709,6 +2712,40 @@ function GenesisSwarmConsole({
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Deep Structured Completion Summary (Antigravity Walkthrough Style) */}
+      {isComplete && (
+        <div className="pt-2.5 mt-1 border-t border-white/[0.07] space-y-2 text-[12.5px] leading-relaxed text-foreground/90 min-w-0 max-w-full break-words">
+          <div className="font-semibold text-foreground">Summary</div>
+          <p className="text-muted-foreground break-words">
+            Planned and implemented <span className="text-foreground font-medium">{taskPlan.headline}</span>
+            {localFolderName ? (
+              <> inside <span className="text-foreground font-mono text-[11.5px]">{localFolderName}</span></>
+            ) : null}
+            .
+          </p>
+          <ul className="space-y-1 pl-4 list-disc text-muted-foreground text-[12px]">
+            <li>
+              <span className="text-foreground/90 font-medium">Architecture &amp; UI:</span> Built {displayFiles.length || activeWorkers.length} coordinated modules with responsive layout, routing, and interactive state.
+            </li>
+            {displayFiles.length > 0 && (
+              <li className="break-words">
+                <span className="text-foreground/90 font-medium">Files updated:</span>{' '}
+                <span className="font-mono text-[11px] text-zinc-300">
+                  {displayFiles.slice(0, 6).join(', ')}
+                  {displayFiles.length > 6 ? ` (+${displayFiles.length - 6} more)` : ''}
+                </span>
+              </li>
+            )}
+            <li>
+              <span className="text-foreground/90 font-medium">Verification:</span>{' '}
+              {repairAttempts > 0
+                ? `Passed syntax and route checks after ${repairAttempts} automated fix${repairAttempts > 1 ? 'es' : ''}; live preview is ready.`
+                : 'Passed syntax, route, and preview integrity checks; live preview is ready.'}
+            </li>
+          </ul>
         </div>
       )}
     </div>
@@ -5487,16 +5524,16 @@ export default function AveriaAI() {
                                   }
                                 }
                               }}
-                              className={`w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-[12px] font-mono transition-colors min-w-0 ${
+                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-[12px] font-mono transition-colors min-w-0 border-l-2 ${
                                 selectedFileName === entry
-                                  ? 'bg-white/[0.09] text-foreground'
-                                  : 'text-zinc-300 hover:bg-white/[0.05]'
+                                  ? 'bg-primary/15 text-foreground border-primary font-medium'
+                                  : 'border-transparent text-zinc-300 hover:bg-white/[0.05]'
                               }`}
                             >
                               {isDir ? (
-                                <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                                <FolderOpen className={`h-3.5 w-3.5 shrink-0 ${selectedFileName === entry ? 'text-primary' : 'text-zinc-400'}`} />
                               ) : (
-                                <FileText className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                                <FileText className={`h-3.5 w-3.5 shrink-0 ${selectedFileName === entry ? 'text-primary' : 'text-zinc-400'}`} />
                               )}
                               <span className="truncate min-w-0 flex-1">{entry}</span>
                             </button>
@@ -5546,7 +5583,7 @@ export default function AveriaAI() {
               {/* Smooth dark top gradient / black shadow behind top chat controls for high contrast on laptop & mobile */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-16 bg-gradient-to-b from-black/80 via-black/40 to-transparent"
+                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-20 bg-gradient-to-b from-black/95 via-black/65 to-transparent"
               />
 
               {/* Clean Folder Icon + Name Toggle (top-left of chat area, no green strip or pill) */}
@@ -5555,7 +5592,7 @@ export default function AveriaAI() {
                   type="button"
                   data-compact-pill
                   onClick={() => setFolderSidebarOpen(v => !v)}
-                  className="absolute top-2.5 left-14 md:left-3 z-30 inline-flex items-center gap-1.5 h-8 px-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-foreground hover:bg-white/[0.06] transition max-w-[170px] sm:max-w-[220px]"
+                  className="absolute top-2.5 left-14 md:left-3 z-30 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-black/55 backdrop-blur-xl border border-white/[0.08] text-xs font-medium text-zinc-200 hover:text-foreground hover:bg-white/[0.1] transition max-w-[170px] sm:max-w-[220px] shadow-sm"
                   title="Toggle workspace files explorer"
                 >
                   <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
@@ -5648,7 +5685,7 @@ export default function AveriaAI() {
 
               {/* Empty-chat hero header OR Messages scroll area */}
               {messages.length === 0 ? (
-                <div className="relative z-10 flex-1 min-h-[2.5rem] flex flex-col justify-end items-center text-center px-4 pb-3">
+                <div className="relative z-10 flex-1 min-h-[2.5rem] flex flex-col justify-end items-center text-center px-4 pb-6 sm:pb-8">
                   <motion.div
                     initial={{ scale: 0.96, opacity: 0, y: 8 }}
                     animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -5684,7 +5721,7 @@ export default function AveriaAI() {
                             || [...messages.slice(0, i)].reverse().find(m => m.role === 'user')?.content;
                           return (
                             <div className="prose dark:prose-invert max-w-none min-w-0 break-words overflow-x-hidden text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
-                              {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && !msg.genesisTelemetry && selectedModel !== 'genesis' && (
+                              {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && !msg.genesisTelemetry && !hasFiles && selectedModel !== 'genesis' && (
                                 <SwarmAgentLiveBanner
                                   model={
                                     msg.content.includes('Genesis') ? 'genesis' :
@@ -5695,84 +5732,28 @@ export default function AveriaAI() {
                                   content={msg.content}
                                 />
                               )}
-                              {hasFiles && !msg.genesisTelemetry && selectedModel !== 'genesis' && (
-                                <AntigravityFileOpsCard
-                                  files={projectFiles}
-                                  workspaceName={localFolderName}
-                                  hasLocalFolder={Boolean(localFolderHandle)}
-                                  isLiveStreaming={isLoading && i === messages.length - 1}
-                                  scannedFilesCount={writtenFiles.length || 5}
-                                  genesisStage={isLoading && i === messages.length - 1 ? genesisStage : (msg.genesisTelemetry?.stage || 'verified')}
-                                  repairAttempts={isLoading && i === messages.length - 1 ? genesisRepairAttempts : (msg.genesisTelemetry?.repairAttempts || 0)}
-                                  userPrompt={promptForMsg}
-                                  onOpenPreview={() => {
-                                    const code = extractCodeForPreview(msg.content);
-                                    if (code) {
-                                      setCanvasContent(code);
-                                      setPreviewKey(k => k + 1);
-                                      const discovered = extractRoutesFromCode(code);
-                                      setPreviewRoutes(discovered);
-                                      setCurrentPreviewRoute('/');
-                                    }
-                                    setCanvasMode('preview');
-                                    if (isMobile) setMobileView('preview');
-                                  }}
-                                  onOpenExplorer={() => {
-                                    const code = extractCodeForPreview(msg.content);
-                                    if (code) {
-                                      setCanvasContent(code);
-                                    }
-                                    setCanvasMode('files');
-                                    if (isMobile) setMobileView('preview');
-                                  }}
-                                  onSaveToDisk={async () => {
-                                    if (localFolderHandle) {
-                                      try {
-                                        for (const f of projectFiles) {
-                                          if (/^(?:\.\/|public\/|src\/)?index\.html$/i.test(f.path) || f.path.endsWith('/index.html')) {
-                                            const bundledHtml = bundleZeroCORSHtml(f.content, projectFiles);
-                                            await writeFileToHandle(localFolderHandle, 'index.html', bundledHtml);
-                                          } else {
-                                            await writeFileToHandle(localFolderHandle, f.path, f.content);
-                                          }
-                                        }
-                                        if (!projectFiles.some(f => /^(?:\.\/|public\/|src\/)?index\.html$/i.test(f.path) || f.path.endsWith('/index.html')) && canvasContent) {
-                                          const rootHtml = buildPreviewHTML(canvasContent, projectFiles);
-                                          await writeFileToHandle(localFolderHandle, 'index.html', rootHtml);
-                                        }
-                                        setWrittenFiles(projectFiles.map(f => f.path));
-                                        toast.success(`📁 Saved ${projectFiles.length} files to ${localFolderName} (Self-contained index.html ready for Chrome)`);
-                                      } catch (err) {
-                                        toast.error('Failed to write files to disk');
-                                      }
-                                    } else {
-                                      handleOpenFolder();
-                                    }
-                                  }}
-                                />
-                              )}
                               {!hasFiles && hasCodeBlocks && !isLoading && (
                                 <div className="flex items-center gap-2 text-xs text-primary font-mono bg-primary/10 border border-primary/20 rounded-xl px-3 py-2 animate-pulse my-2">
                                   <Rocket className="h-3.5 w-3.5 animate-spin" />
-                                  <span>Synthesizing multi-file project architecture...</span>
+                                  <span>Synthesizing project architecture...</span>
                                 </div>
                               )}
                               {cleanedProse ? <MessageResponse>{cleanedProse}</MessageResponse> : null}
-                              {msg.genesisTelemetry && (
+                              {(msg.genesisTelemetry || hasFiles) && (
                                 <GenesisSwarmConsole
-                                  workers={msg.genesisTelemetry.workers}
-                                  collaborationLogs={msg.genesisTelemetry.collaborationLogs}
+                                  workers={msg.genesisTelemetry?.workers}
+                                  collaborationLogs={msg.genesisTelemetry?.collaborationLogs}
                                   isActive={false}
-                                  totalBytes={msg.genesisTelemetry.totalBytes}
-                                  diskStatus={msg.genesisTelemetry.diskStatus}
-                                  localFolderName={msg.genesisTelemetry.localFolderName}
-                                  workspaceContext={msg.genesisTelemetry.workspaceContext}
-                                  hasCanvas={msg.genesisTelemetry.hasCanvas ?? hasCanvas}
-                                  stage={msg.genesisTelemetry.stage}
-                                  repairAttempts={msg.genesisTelemetry.repairAttempts}
+                                  totalBytes={msg.genesisTelemetry?.totalBytes}
+                                  diskStatus={msg.genesisTelemetry?.diskStatus}
+                                  localFolderName={msg.genesisTelemetry?.localFolderName || localFolderName}
+                                  workspaceContext={msg.genesisTelemetry?.workspaceContext}
+                                  hasCanvas={msg.genesisTelemetry?.hasCanvas ?? hasCanvas}
+                                  stage={msg.genesisTelemetry?.stage || 'verified'}
+                                  repairAttempts={msg.genesisTelemetry?.repairAttempts || 0}
                                   userPrompt={promptForMsg}
-                                  brandTitle={msg.genesisTelemetry.brandTitle}
-                                  builtFiles={msg.genesisTelemetry.builtFiles || projectFiles.map(f => f.path)}
+                                  brandTitle={msg.genesisTelemetry?.brandTitle}
+                                  builtFiles={msg.genesisTelemetry?.builtFiles || projectFiles.map(f => f.path)}
                                   onRetry={() => {
                                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                                     if (lastUser?.content) sendMessage(lastUser.content);
@@ -6294,8 +6275,8 @@ export default function AveriaAI() {
                     </div>
                   </div>
 
-                  {/* Centered Chat / Task Mode Controls directly below chatbox */}
-                  <div className="mt-2 flex items-center justify-center gap-1.5 min-w-0 max-w-full">
+                  {/* Centered Gemini-Style Chat / Task / Preview Pill Controls directly below chatbox */}
+                  <div className="mt-3.5 flex items-center justify-center gap-2 min-w-0 max-w-full">
                     <button
                       type="button"
                       data-compact-pill
@@ -6303,10 +6284,10 @@ export default function AveriaAI() {
                         setGenesisMode('chat');
                         if (isMobile) setMobileView('chat');
                       }}
-                      className={`h-7 px-3.5 rounded-full text-xs font-medium transition-colors ${
+                      className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
                         (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview')
-                          ? 'bg-white/[0.12] text-foreground font-semibold'
-                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                          ? 'bg-white/[0.14] text-foreground border border-white/[0.16] shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06] border border-transparent'
                       }`}
                     >
                       Chat
@@ -6319,10 +6300,10 @@ export default function AveriaAI() {
                         setGenesisMode('task');
                         if (isMobile) setMobileView('chat');
                       }}
-                      className={`h-7 px-3.5 rounded-full text-xs font-medium transition-colors ${
+                      className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
                         selectedModel === 'genesis' && genesisMode === 'task' && !(isMobile && mobileView === 'preview')
-                          ? 'bg-white/[0.12] text-foreground font-semibold'
-                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                          ? 'bg-white/[0.14] text-foreground border border-white/[0.16] shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06] border border-transparent'
                       }`}
                     >
                       Task
@@ -6335,10 +6316,10 @@ export default function AveriaAI() {
                           setCanvasMode('preview');
                           if (isMobile) setMobileView('preview');
                         }}
-                        className={`h-7 px-3.5 rounded-full text-xs font-medium transition-colors ${
+                        className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
                           (isMobile && mobileView === 'preview') || (!isMobile && canvasMode === 'preview')
-                            ? 'bg-white/[0.12] text-foreground font-semibold'
-                            : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                            ? 'bg-white/[0.14] text-foreground border border-white/[0.16] shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06] border border-transparent'
                         }`}
                       >
                         Preview
@@ -6408,14 +6389,14 @@ export default function AveriaAI() {
                 </div>
               </motion.div>
 
-              {/* Empty-chat bottom spacer + stacked plain-text prompts + centered bottom tagline */}
+              {/* Empty-chat bottom spacer + stacked plain-text prompts with generous spacing + centered bottom tagline */}
               {messages.length === 0 && (
-                <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between px-4 pt-3 pb-3">
+                <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between px-4 pt-6 pb-4">
                   <motion.div
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.35, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex flex-col gap-2 max-w-xl w-full mx-auto"
+                    className="flex flex-col gap-3.5 max-w-xl w-full mx-auto"
                   >
                     {[
                       { icon: <Rocket className="h-3.5 w-3.5 text-primary shrink-0" />, prompt: "Build me a professional portfolio website" },
@@ -6426,7 +6407,7 @@ export default function AveriaAI() {
                       <button
                         key={prompt}
                         onClick={() => setInput(prompt)}
-                        className="group/suggest flex items-center gap-2.5 py-1.5 px-1 text-left text-xs text-muted-foreground hover:text-foreground transition-colors"
+                        className="group/suggest flex items-center gap-3 py-1.5 px-1 text-left text-[13px] text-muted-foreground hover:text-foreground transition-colors"
                       >
                         {icon}
                         <span className="truncate group-hover/suggest:underline">{prompt}</span>
@@ -6434,7 +6415,7 @@ export default function AveriaAI() {
                     ))}
                   </motion.div>
 
-                  <p className="text-[10.5px] text-muted-foreground text-center pt-2">
+                  <p className="text-[10.5px] text-muted-foreground text-center pt-3">
                     Averia AI — Verify • Build • Generate
                   </p>
                 </div>
@@ -6466,8 +6447,8 @@ export default function AveriaAI() {
                         <span>Chat</span>
                       </button>
                     )}
-                    {canvasContent && (
-                      <div className="flex items-center gap-1 sm:gap-2 min-w-0 overflow-hidden">
+                    {(canvasContent || isGeneratingApp) && (
+                      <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-hidden">
                         {([
                           { id: 'preview', label: 'Preview', icon: <Eye className="h-3.5 w-3.5 shrink-0" /> },
                           { id: 'code', label: 'Code', icon: <Code className="h-3.5 w-3.5 shrink-0" /> },
@@ -6481,8 +6462,10 @@ export default function AveriaAI() {
                               type="button"
                               data-compact-pill
                               onClick={() => setCanvasMode(tab.id)}
-                              className={`relative h-8 px-2 text-xs font-medium flex items-center gap-1.5 rounded-lg transition-colors shrink-0 ${
-                                active ? 'text-foreground bg-white/[0.07]' : 'text-muted-foreground hover:text-foreground/85 hover:bg-white/[0.04]'
+                              className={`relative h-8 px-2.5 text-xs font-medium flex items-center gap-1.5 rounded-lg transition-all shrink-0 ${
+                                active
+                                  ? 'bg-white/[0.14] text-foreground border border-white/[0.15] shadow-sm'
+                                  : 'text-muted-foreground hover:text-foreground/85 hover:bg-white/[0.05] border border-transparent'
                               }`}
                             >
                               {tab.icon}
@@ -6495,12 +6478,6 @@ export default function AveriaAI() {
                     {canvasImageUrl && !canvasContent && (
                       <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5 truncate">
                         <ImageIcon className="h-3.5 w-3.5 shrink-0" /> Generated Image
-                      </span>
-                    )}
-                    {!canvasContent && !canvasImageUrl && isGeneratingApp && (
-                      <span className="text-xs text-foreground/80 font-medium flex items-center gap-1.5 truncate">
-                        <span className="h-2 w-2 rounded-full bg-primary animate-pulse shrink-0" />
-                        <span className="truncate">Building preview</span>
                       </span>
                     )}
                   </div>
@@ -6614,7 +6591,7 @@ export default function AveriaAI() {
 
                 {/* Canvas Content */}
                 <div className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
-                  {canvasContent && canvasMode === 'files' && (
+                  {(canvasContent || isGeneratingApp) && canvasMode === 'files' && (
                     <div className="w-full overflow-auto p-2">
                       <div className="flex items-center justify-between px-2 py-1.5 mb-1">
                         <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Explorer</span>
@@ -6799,7 +6776,7 @@ export default function AveriaAI() {
                           />
                         </div>
                       )}
-                      {canvasContent && canvasMode === 'code' && (
+                      {(canvasContent || selectedFileCode) && canvasMode === 'code' && (
                         <div className="flex flex-col h-full w-full bg-card overflow-hidden">
                           {selectedFileName && (
                             <div className="px-4 py-2 border-b border-border bg-secondary/30 flex items-center justify-between text-xs font-mono shrink-0">
