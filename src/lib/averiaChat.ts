@@ -559,3 +559,39 @@ export async function persistScopedProject(params: {
     // Local index already persisted above
   }
 }
+
+export async function deleteScopedProject(params: {
+  userId?: string;
+  environment: 'personal' | 'joint';
+  projectId: string;
+}): Promise<boolean> {
+  const { userId, environment, projectId } = params;
+  try {
+    const key = `averia:scoped-projects:${userId || 'anon'}:${environment}`;
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter(
+            (p: any) => p.id !== projectId && p.metadata?.project_id !== projectId,
+          );
+          localStorage.setItem(key, JSON.stringify(filtered));
+        }
+      } catch {}
+    }
+    if (userId) {
+      await supabase
+        .from('vault_items')
+        .delete()
+        .eq('user_id', userId)
+        .eq('id', projectId);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('averia:vault-changed'));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

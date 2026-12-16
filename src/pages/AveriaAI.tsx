@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw } from 'lucide-react';
+import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -2554,13 +2554,9 @@ function deriveGenesisTaskPlan(prompt?: string, localFolderName?: string | null)
 
 function GenesisSwarmConsole({
   workers = [],
-  collaborationLogs = [],
   isActive,
-  totalBytes = 0,
-  streamBytes = 0,
   diskStatus,
   onRetry,
-  workspaceContext,
   localFolderName,
   hasCanvas,
   stage,
@@ -2587,7 +2583,7 @@ function GenesisSwarmConsole({
   steps?: any[];
   files?: any[];
 }) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
 
   const activeWorkers = (workers && workers.length > 0)
     ? workers
@@ -2614,141 +2610,106 @@ function GenesisSwarmConsole({
     ? builtFiles
     : activeWorkers.filter(w => w.lines > 0).map(w => w.targetFile);
 
-  return (
-    <div className="my-2.5 min-w-0 max-w-full break-words overflow-x-hidden rounded-2xl border border-white/[0.08] bg-card/85 backdrop-blur-xl p-3.5 sm:p-4 space-y-3 text-xs leading-relaxed shadow-lg not-prose">
-      {/* Antigravity-style Dynamic Task Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-white/[0.06] min-w-0 max-w-full">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex items-center gap-1.5 text-[10.5px] font-mono uppercase tracking-wider text-muted-foreground">
-            <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${isComplete ? 'bg-emerald-400' : 'bg-primary animate-pulse'}`} />
-            <span>{isComplete ? 'Walkthrough · Task Completed' : 'Genesis Task · 10-Subagent Swarm'}</span>
-          </div>
-          <div className="text-[13px] font-semibold text-foreground break-words">
-            {taskPlan.headline}
-          </div>
-        </div>
-        <span className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium border ${
-          isComplete
-            ? 'bg-white/[0.06] border-white/[0.1] text-zinc-200'
-            : 'bg-primary/15 border-primary/30 text-primary'
-        }`}>
-          {isComplete ? `✓ ${doneCount}/${activeWorkers.length} Agents` : `${doneCount}/${activeWorkers.length} Running`}
-        </span>
-      </div>
+  const runningWorker = activeWorkers.find(w => w.status === 'active');
+  const liveStatusText = (() => {
+    if (isComplete) {
+      const count = displayFiles.length || activeWorkers.length;
+      const syncNote = localFolderName ? ` · synced to "${localFolderName}"` : ' · preview ready';
+      const repairNote = repairAttempts > 0 ? ` (${repairAttempts} auto-fix${repairAttempts > 1 ? 'es' : ''})` : '';
+      return `Completed ${taskPlan.headline} across ${count} module${count === 1 ? '' : 's'}${syncNote}${repairNote}.`;
+    }
+    if (!isActive && doneCount === 0) return 'Task interrupted.';
+    if (stage === 'repairing') return `Fixing runtime issues${runningWorker ? ` in ${runningWorker.targetFile}` : ''}...`;
+    if (stage === 'auditing') return 'Running build & route audit...';
+    if (runningWorker) {
+      return `Writing ${runningWorker.currentAction || runningWorker.targetFile}...`;
+    }
+    if (diskStatus) return diskStatus;
+    return localFolderName ? `Reading ${localFolderName} & thinking...` : 'Thinking & planning architecture...';
+  })();
 
-      {/* Prompt-Derived Dynamic Task Steps */}
-      <div className="space-y-1.5 min-w-0 max-w-full">
+  return (
+    <div className="group/swarm my-2 min-w-0 max-w-full break-words overflow-x-hidden space-y-2 text-[13px] leading-relaxed not-prose">
+      {/* Clean Prompt-Derived Bullet Task List */}
+      <ul className="space-y-1.5 min-w-0 max-w-full list-none p-0 m-0">
         {taskPlan.steps.map((step) => {
           const done = isComplete || stageNumeric > step.minStage;
           const active = !done && isActive && stageNumeric === step.minStage;
           return (
-            <div key={step.id} className="flex items-start gap-2 text-[11.5px] min-w-0 max-w-full break-words">
-              <span className={`shrink-0 font-mono mt-0.5 ${
-                done ? 'text-emerald-400' : active ? 'text-sky-400 animate-spin' : 'text-muted-foreground/45'
-              }`}>
-                {done ? '✓' : active ? '◌' : '○'}
+            <li key={step.id} className="flex items-start gap-2.5 min-w-0 max-w-full break-words">
+              <span className="mt-0.5 shrink-0 flex items-center justify-center">
+                {done ? (
+                  <span className="h-4 w-4 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+                    <Check className="h-2.5 w-2.5 stroke-[2.75]" />
+                  </span>
+                ) : active ? (
+                  <span className="h-4 w-4 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+                ) : (
+                  <span className="h-4 w-4 rounded-full border border-white/20" />
+                )}
               </span>
               <span className={`min-w-0 flex-1 break-words ${done ? 'text-foreground/90' : active ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>
                 {step.label}
               </span>
-            </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
 
-      {/* Collapsible 10-Agent Live Activity Stream */}
-      <div className="space-y-1 pt-1 border-t border-white/[0.05] font-mono text-[11px] min-w-0 max-w-full">
-        <div
-          onClick={() => setExpanded(!expanded)}
-          className="flex items-center justify-between cursor-pointer py-0.5 hover:text-foreground text-foreground/85 transition-colors min-w-0 max-w-full"
-        >
-          <div className="flex items-center gap-2 min-w-0 overflow-x-hidden">
-            {isAllWorkersDone ? (
-              <span className="text-emerald-400 font-bold text-xs shrink-0">✓</span>
-            ) : isActive ? (
-              <span className="text-sky-400 animate-spin text-xs shrink-0">◌</span>
-            ) : (
-              <span className="text-muted-foreground/40 text-xs shrink-0">○</span>
-            )}
-            <span className="font-medium truncate">Parallel 10-Subagent Execution</span>
-            <span className="text-[10px] text-muted-foreground shrink-0">({doneCount}/{activeWorkers.length})</span>
-          </div>
-          <span className="text-[10px] text-muted-foreground/60 transition-transform duration-150 shrink-0 ml-1">
-            {expanded ? '▼' : '▶'}
-          </span>
-        </div>
-
-        {expanded && (
-          <div className="pl-3 sm:pl-4 space-y-0.5 border-l border-border/30 ml-1.5 py-0.5 min-w-0 max-w-full overflow-x-hidden">
-            {activeWorkers.map((w) => (
-              <div key={w.role} className="flex items-center justify-between py-0.5 text-[11px] min-w-0 max-w-full break-words gap-2 overflow-x-hidden">
-                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
-                  <span className="w-3 text-center shrink-0">
-                    {w.status === 'done' ? (
-                      <span className="text-emerald-400">✓</span>
-                    ) : w.status === 'active' ? (
-                      <span className="text-sky-400 animate-spin inline-block">◌</span>
-                    ) : w.status === 'failed' ? (
-                      <span className="text-destructive font-bold">✗</span>
-                    ) : (
-                      <span className="text-muted-foreground/30">○</span>
-                    )}
-                  </span>
-                  <span className="text-foreground/85 font-medium truncate max-w-[44%] sm:max-w-none shrink-0">{w.name}</span>
-                  <span className="text-muted-foreground/40 shrink-0">·</span>
-                  <span className="text-muted-foreground/80 truncate min-w-0 flex-1">
-                    {w.currentAction || w.targetFile}
-                  </span>
-                </div>
-                {w.lines > 0 && (
-                  <span className="text-[10px] text-muted-foreground/70 shrink-0 ml-1">
-                    +{w.lines}L
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
+      {/* Single Concise Live Status / Completion Line + Hover-Only '>' Toggle */}
+      <div className="flex items-center gap-2 min-w-0 max-w-full text-xs text-muted-foreground pt-0.5">
+        <span className="min-w-0 flex-1 truncate break-words">
+          {liveStatusText}
+        </span>
+        {!isActive && doneCount === 0 && onRetry && (
+          <button type="button" onClick={onRetry} className="text-primary hover:underline text-[11px] shrink-0">
+            Retry
+          </button>
         )}
+        <button
+          type="button"
+          data-compact-pill
+          onClick={() => setExpanded(v => !v)}
+          className={`shrink-0 h-5 w-5 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-white/[0.07] transition-all ${
+            expanded ? 'opacity-100' : 'opacity-0 group-hover/swarm:opacity-100 focus-visible:opacity-100'
+          }`}
+          title={expanded ? 'Hide 10 subagents' : 'Show 10 subagents'}
+          aria-label={expanded ? 'Hide 10 subagents' : 'Show 10 subagents'}
+        >
+          <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
+        </button>
       </div>
 
-      {/* Completion Summary / Walkthrough */}
-      {isComplete && (
-        <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] p-2.5 sm:p-3 space-y-2 min-w-0 max-w-full break-words overflow-x-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="font-semibold text-foreground">Summary of Changes</span>
-            <span className="text-muted-foreground font-mono text-[10px]">
-              {repairAttempts > 0 ? `Verified after ${repairAttempts} auto-repair pass${repairAttempts > 1 ? 'es' : ''}` : 'Verified · 0 defects'}
-            </span>
-          </div>
-          <p className="text-[11.5px] text-muted-foreground break-words">
-            Built <span className="text-foreground font-medium">{taskPlan.headline}</span> across{' '}
-            <span className="text-foreground font-medium">{displayFiles.length || activeWorkers.length}</span> module{displayFiles.length === 1 ? '' : 's'}
-            {localFolderName ? ` and synced to "${localFolderName}"` : ' with interactive live preview ready'}.
-          </p>
-          {displayFiles.length > 0 && (
-            <div className="flex flex-wrap gap-1 min-w-0 max-w-full">
-              {displayFiles.slice(0, 10).map((fPath) => (
-                <span
-                  key={fPath}
-                  className="inline-flex items-center rounded-md bg-white/[0.05] border border-white/[0.08] px-1.5 py-0.5 text-[10px] font-mono text-zinc-300 max-w-full truncate"
-                >
-                  {fPath}
+      {/* Collapsible 10-Subagent Detail View (hidden by default behind hover '>' toggle) */}
+      {expanded && (
+        <div className="pl-3 space-y-1 border-l border-white/[0.08] ml-1.5 py-1 font-mono text-[11px] min-w-0 max-w-full overflow-x-hidden">
+          {activeWorkers.map((w) => (
+            <div key={w.role} className="flex items-center justify-between py-0.5 min-w-0 max-w-full break-words gap-2 overflow-x-hidden">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                <span className="w-3 text-center shrink-0">
+                  {w.status === 'done' ? (
+                    <span className="text-emerald-400">✓</span>
+                  ) : w.status === 'active' ? (
+                    <span className="text-sky-400 animate-spin inline-block">◌</span>
+                  ) : w.status === 'failed' ? (
+                    <span className="text-destructive font-bold">✗</span>
+                  ) : (
+                    <span className="text-muted-foreground/30">○</span>
+                  )}
                 </span>
-              ))}
+                <span className="text-foreground/85 font-medium truncate max-w-[44%] sm:max-w-none shrink-0">{w.name}</span>
+                <span className="text-muted-foreground/40 shrink-0">·</span>
+                <span className="text-muted-foreground/80 truncate min-w-0 flex-1">
+                  {w.currentAction || w.targetFile}
+                </span>
+              </div>
+              {w.lines > 0 && (
+                <span className="text-[10px] text-muted-foreground/70 shrink-0 ml-1">
+                  +{w.lines}L
+                </span>
+              )}
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Failed State */}
-      {!isActive && doneCount === 0 && (
-        <div className="flex items-center gap-2 text-destructive pt-1 text-[11px]">
-          <span>✗ Swarm execution interrupted</span>
-          {onRetry && (
-            <button onClick={onRetry} className="text-primary hover:underline text-[10px] ml-2">
-              Retry Swarm
-            </button>
-          )}
+          ))}
         </div>
       )}
     </div>
@@ -2922,6 +2883,8 @@ export default function AveriaAI() {
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [selectedModel, setSelectedModel] = useState<'ignite' | 'synthesis' | 'intelligence' | 'genesis'>('ignite');
+  const [genesisMode, setGenesisMode] = useState<'chat' | 'task'>('task');
+  const [folderSidebarOpen, setFolderSidebarOpen] = useState(false);
   const [localFolderHandle, setLocalFolderHandle] = useState<FileSystemDirectoryHandle | null>(null);
   const [localFolderName, setLocalFolderName] = useState<string | null>(null);
   const [folderPermissionGranted, setFolderPermissionGranted] = useState(true);
@@ -3780,11 +3743,11 @@ export default function AveriaAI() {
 
   const removeAttachment = (id: string) => setAttachments(prev => prev.filter(a => a.id !== id));
 
-  const handleOpenFolder = async () => {
+  const handleOpenFolder = async (): Promise<FileSystemDirectoryHandle | null> => {
     try {
       if (!('showDirectoryPicker' in window)) {
         toast.error('File System Access API not supported in this browser. Use Chrome or Edge.');
-        return;
+        return null;
       }
       const dirHandle = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
       setLocalFolderHandle(dirHandle);
@@ -3806,7 +3769,7 @@ export default function AveriaAI() {
         environment,
         projectKey: folderProjectKey,
         title: dirHandle.name,
-        content: `Local folder workspace: ${dirHandle.name}`,
+        content: `Workspace folder "${dirHandle.name}"`,
         metadata: {
           source: 'local-folder',
           local_folder: true,
@@ -3827,8 +3790,8 @@ export default function AveriaAI() {
             });
           }
           const summary = ctx.fileTree.length
-            ? `Local folder (${ctx.fileTree.length} entries): ${ctx.fileTree.slice(0, 8).join(', ')}`
-            : `Local folder workspace: ${dirHandle.name}`;
+            ? `Workspace folder "${dirHandle.name}" (${ctx.fileTree.length} files)`
+            : `Workspace folder "${dirHandle.name}"`;
           void persistScopedProject({
             userId: user?.id,
             environment,
@@ -3847,7 +3810,7 @@ export default function AveriaAI() {
           });
         }
       }).catch(() => {});
-      toast.success(`📁 Folder opened: ${dirHandle.name}`);
+      toast.success(`Folder opened: ${dirHandle.name}`);
 
       // Immediately sync current project files to newly opened folder
       const lastAssistant = messages.filter(m => m.role === 'assistant').pop();
@@ -3867,13 +3830,15 @@ export default function AveriaAI() {
             await writeFileToHandle(dirHandle, 'index.html', rootHtml);
           }
           setWrittenFiles(parsed.map(f => f.path));
-          toast.success(`📁 Synced ${parsed.length} files to ${dirHandle.name} (Self-contained index.html ready)`);
+          toast.success(`Synced ${parsed.length} files to ${dirHandle.name}`);
         }
       }
+      return dirHandle;
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         toast.error('Could not open folder.');
       }
+      return null;
     }
   };
 
@@ -4085,6 +4050,15 @@ export default function AveriaAI() {
     if (!convId) {
       convId = await createConversation();
       if (!convId) return;
+      if (localFolderHandle) {
+        await saveFolderHandleToDB(convId, localFolderHandle);
+        setConversationFolderMeta(convId, {
+          folderName: localFolderHandle.name,
+          fileTree: (workspaceContext?.fileTree || []).slice(0, 60),
+          fileCount: workspaceContext?.fileTree?.length || 0,
+          attachedAt: new Date().toISOString(),
+        });
+      }
     }
 
     const abortController = new AbortController();
@@ -4094,12 +4068,31 @@ export default function AveriaAI() {
     const currentAttachments = customPrompt ? [] : attachments;
     let intent = classifyUserIntent(textContent, currentAttachments);
 
-    // In Genesis mode: ensure any prompt asking to create/build/generate/make an app, assistant,
-    // SaaS, platform, website, or game (including typos) routes directly to 'build_app'
-    // without asking clarifying text questions first.
-    const isPureGreeting = /^(hi|hello|hey|sup|greetings|namaste|good\s*(morning|afternoon|evening)|help|who are you)[\s!.]*$/i.test((textContent || '').trim());
-    if (selectedModel === 'genesis' && !isPureGreeting && intent !== 'verify_news' && intent !== 'generate_media') {
-      intent = 'build_app';
+    // Genesis Chat Mode vs Task Mode:
+    // - In Chat mode: force conversational chat without project generation.
+    // - In Task mode: require an attached local folder before starting project generation.
+    if (selectedModel === 'genesis') {
+      if (genesisMode === 'chat') {
+        intent = 'chat';
+      } else {
+        if (!localFolderHandle) {
+          toast.info('Select a project folder in File Explorer to start Genesis Task mode.');
+          const picked = await handleOpenFolder();
+          if (!picked) {
+            activeAbortCtrlRef.current = null;
+            activeGeneratingConvIdRef.current = null;
+            return;
+          }
+        } else if (!folderPermissionGranted) {
+          toast.info('Re-grant folder access to continue in Genesis Task mode.');
+          await handleReconnectFolder();
+          return;
+        }
+        const isPureGreeting = /^(hi|hello|hey|sup|greetings|namaste|good\s*(morning|afternoon|evening)|help|who are you)[\s!.]*$/i.test((textContent || '').trim());
+        if (!isPureGreeting && intent !== 'verify_news' && intent !== 'generate_media') {
+          intent = 'build_app';
+        }
+      }
     }
     setActiveIntent(intent);
 
@@ -4153,6 +4146,22 @@ export default function AveriaAI() {
       }
       return { role: m.role, content: m.content };
     });
+
+    // ── STRICT MODEL CAPABILITY GATING: ONLY Genesis can build apps, websites, and games ──
+    if (selectedModel !== 'genesis' && intent === 'build_app') {
+      const modelLabel = selectedModel === 'ignite' ? 'Averia Ignite' : selectedModel === 'synthesis' ? 'Averia Synthesis' : 'Averia Intelligence';
+      const adviceText = `I am **${modelLabel}**.\n\nOnly **Averia Genesis** can generate and build apps, websites, and games. Please switch to **Genesis** using the model selector or click **Task** below to start building.`;
+      setMessages(prev => [...prev, { role: 'assistant', content: adviceText, intent }]);
+      if (scope.isJoint && scope.workspaceId) {
+        await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: adviceText });
+        await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+      } else {
+        await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: adviceText });
+        await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+      }
+      setIsLoading(false);
+      return;
+    }
 
     // ── IGNITE CAPABILITY GATING: Ignite only handles 'chat' ──
     if (selectedModel === 'ignite' && intent !== 'chat') {
@@ -4240,17 +4249,11 @@ export default function AveriaAI() {
       }
     }
 
-    const isAppBuildInstruction = intent === 'build_app' || (
-      selectedModel === 'genesis' && intent !== 'chat'
-    );
+    const isAppBuildInstruction = selectedModel === 'genesis' && genesisMode === 'task' && intent !== 'chat';
 
     const effectiveModel = isAppBuildInstruction
       ? 'genesis'
       : (selectedModel === 'genesis' ? 'gemini-2.5-flash' : selectedModel);
-
-    if (intent === 'build_app' && selectedModel !== 'genesis') {
-      setSelectedModel('genesis');
-    }
 
     if (effectiveModel === 'genesis') {
       setIsGeneratingApp(true);
@@ -5177,7 +5180,7 @@ export default function AveriaAI() {
       setGenesisStage(null);
       stopTelemetry();
     }
-  }, [input, isLoading, activeConvId, messages, attachments, isMobile, voiceMode, selectedModel, localFolderHandle, folderPermissionGranted, localFolderName, startTelemetry, stopTelemetry]);
+  }, [input, isLoading, activeConvId, messages, attachments, isMobile, voiceMode, selectedModel, genesisMode, localFolderHandle, folderPermissionGranted, localFolderName, startTelemetry, stopTelemetry]);
 
   useEffect(() => {
     sendMessageRef.current = sendMessage;
@@ -5245,7 +5248,7 @@ export default function AveriaAI() {
           aria-label="Chat actions"
           title="Chat options"
         >
-          <MoreHorizontal className="h-[18px] w-[18px]" />
+          {isMobile ? <MoreVertical className="h-[18px] w-[18px]" /> : <MoreHorizontal className="h-[18px] w-[18px]" />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-48 z-[120]">
@@ -5348,48 +5351,151 @@ export default function AveriaAI() {
         </Sheet>
       )}
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden min-w-0 max-w-full overflow-x-hidden">
-
-        
-        
-        {/* Top Chat & Preview Blur-Bar Text Tabs */}
-        {isMobile && hasCanvas && (
-          <div className="sticky top-0 z-30 h-14 px-14 flex items-center justify-center gap-6 shrink-0 bg-background/70 backdrop-blur-xl border-b border-white/[0.06]">
-            {([
-              { id: 'chat', label: 'Chat' },
-              { id: 'preview', label: 'Preview' },
-            ] as const).map((tab) => {
-              const active = mobileView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-compact-pill
-                  onClick={() => setMobileView(tab.id)}
-                  className={`relative h-9 px-2 text-[13.5px] font-medium flex items-center justify-center transition-colors ${
-                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground/85'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {active && (
-                    <motion.span
-                      layoutId="averia-mobile-tab-indicator"
-                      className="absolute bottom-1 left-1.5 right-1.5 h-[2px] rounded-full bg-primary"
-                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                    />
-                  )}
-                </button>
-              );
-            })}
-            {chatHeaderMenu && (
-              <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                {chatHeaderMenu}
-              </div>
-            )}
-          </div>
-        )}
-
         <div className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
-          {/* Inner sidebar removed — the global AppShell sidebar owns chat state. */}
+          {/* Collapsible VS Code / Antigravity-style Folder & Files Explorer */}
+          {folderSidebarOpen && (
+            <>
+              {isMobile && (
+                <div
+                  className="fixed inset-0 z-[65] bg-black/60 backdrop-blur-sm md:hidden"
+                  onClick={() => setFolderSidebarOpen(false)}
+                />
+              )}
+              <aside
+                className={`${
+                  isMobile
+                    ? 'fixed inset-y-0 left-0 z-[70] w-64 shadow-2xl bg-zinc-950/95'
+                    : 'w-60 shrink-0 bg-zinc-950/60'
+                } border-r border-white/[0.07] backdrop-blur-xl flex flex-col min-w-0 max-w-full overflow-hidden`}
+              >
+                <div className="h-11 px-3 border-b border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                    <span className="text-xs font-medium text-zinc-100 truncate">
+                      {localFolderName || 'Explorer'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {localFolderHandle && (
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={async () => {
+                          try {
+                            const ctx = await scanLocalWorkspace(localFolderHandle, 3);
+                            if (ctx) setWorkspaceContext(ctx);
+                          } catch {}
+                        }}
+                        className="h-6 w-6 rounded-md hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors"
+                        title="Refresh files"
+                        aria-label="Refresh files"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    )}
+                    {localFolderName && (
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={handleEjectFolder}
+                        className="h-6 w-6 rounded-md hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors"
+                        title="Detach folder"
+                        aria-label="Detach folder"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => setFolderSidebarOpen(false)}
+                      className="h-6 w-6 rounded-md hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors"
+                      title="Close explorer"
+                      aria-label="Close explorer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-2 space-y-1 min-w-0">
+                  {!localFolderName ? (
+                    <div className="p-3 text-center space-y-2">
+                      <p className="text-[11.5px] text-muted-foreground">No folder attached to this chat.</p>
+                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5 w-full" onClick={handleOpenFolder}>
+                        <FolderOpen className="h-3.5 w-3.5" /> Open Folder
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      {!folderPermissionGranted && (
+                        <button
+                          type="button"
+                          onClick={handleReconnectFolder}
+                          className="w-full mb-1.5 flex items-center justify-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/15 transition"
+                        >
+                          <RefreshCw className="h-3 w-3" /> Reconnect folder
+                        </button>
+                      )}
+                      {(workspaceContext?.fileTree || []).length === 0 ? (
+                        <p className="px-2 py-3 text-[11.5px] text-muted-foreground">Empty folder</p>
+                      ) : (
+                        (workspaceContext?.fileTree || []).map((entry) => {
+                          const isDir = entry.endsWith('/');
+                          return (
+                            <button
+                              key={entry}
+                              type="button"
+                              onClick={async () => {
+                                if (isDir) return;
+                                setSelectedFileName(entry);
+                                const fromCtx = workspaceContext?.files?.find(f => f.path === entry);
+                                if (fromCtx) {
+                                  setSelectedFileCode(fromCtx.content);
+                                  setCanvasMode('code');
+                                  if (isMobile) setMobileView('preview');
+                                  return;
+                                }
+                                if (localFolderHandle && folderPermissionGranted) {
+                                  try {
+                                    const parts = entry.split('/').filter(Boolean);
+                                    let dir: any = localFolderHandle;
+                                    for (let idx = 0; idx < parts.length - 1; idx++) {
+                                      dir = await dir.getDirectoryHandle(parts[idx]);
+                                    }
+                                    const fh = await dir.getFileHandle(parts[parts.length - 1]);
+                                    const file = await fh.getFile();
+                                    const txt = await file.text();
+                                    setSelectedFileCode(txt);
+                                    setCanvasMode('code');
+                                    if (isMobile) setMobileView('preview');
+                                  } catch {
+                                    toast.error('Could not read file');
+                                  }
+                                }
+                              }}
+                              className={`w-full flex items-center gap-2 px-2 py-1 rounded-md text-left text-[12px] font-mono transition-colors min-w-0 ${
+                                selectedFileName === entry
+                                  ? 'bg-white/[0.09] text-foreground'
+                                  : 'text-zinc-300 hover:bg-white/[0.05]'
+                              }`}
+                            >
+                              {isDir ? (
+                                <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                              ) : (
+                                <FileText className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                              )}
+                              <span className="truncate min-w-0 flex-1">{entry}</span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </>
+                  )}
+                </div>
+              </aside>
+            </>
+          )}
 
 
 
@@ -5428,9 +5534,87 @@ export default function AveriaAI() {
                 className="md:hidden pointer-events-none absolute inset-x-0 top-0 z-20 h-20 bg-gradient-to-b from-background via-background/85 to-transparent"
               />
 
-              {/* Top-right Gemini-style chat workspace menu */}
-              {!mirrorPeer && !(isMobile && hasCanvas) && chatHeaderMenu && (
-                <div className="absolute top-2.5 right-3 z-30">
+              {/* Clean Folder Icon + Name Toggle (top-left of chat area, no green strip or pill) */}
+              {!mirrorPeer && localFolderName && (
+                <button
+                  type="button"
+                  data-compact-pill
+                  onClick={() => setFolderSidebarOpen(v => !v)}
+                  className="absolute top-2.5 left-14 md:left-3 z-30 inline-flex items-center gap-1.5 h-8 px-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-foreground hover:bg-white/[0.06] transition max-w-[170px] sm:max-w-[220px]"
+                  title="Toggle workspace files explorer"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                  <span className="truncate">{localFolderName}</span>
+                </button>
+              )}
+
+              {/* Top-right Gemini-style chat workspace menu (+ mobile model selector to the left of ⋮) */}
+              {!mirrorPeer && chatHeaderMenu && (
+                <div className="absolute top-2.5 right-3 z-30 flex items-center gap-1.5">
+                  {isMobile && (
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={() => setShowModelMenu(v => !v)}
+                        className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] backdrop-blur-xl text-xs font-medium text-foreground transition"
+                        aria-label="Select Averia model"
+                      >
+                        <span className={`w-2 h-2 rounded-full ${
+                          selectedModel === 'ignite' ? 'bg-yellow-400' :
+                          selectedModel === 'synthesis' ? 'bg-purple-400' :
+                          selectedModel === 'intelligence' ? 'bg-cyan-400' :
+                          'bg-green-400'
+                        }`} />
+                        <span>{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      </button>
+                      <AnimatePresence>
+                        {showModelMenu && (
+                          <>
+                            <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
+                            <motion.div
+                              initial={{ opacity: 0, y: -6, scale: 0.95 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              exit={{ opacity: 0, y: -6, scale: 0.95 }}
+                              transition={{ duration: 0.15 }}
+                              className="absolute top-11 right-0 z-50 w-68 rounded-2xl border border-white/[0.12] bg-[#16161f]/95 backdrop-blur-xl shadow-2xl p-1.5 overflow-hidden"
+                            >
+                              <div className="px-3 py-1.5 mb-1 border-b border-white/[0.06]">
+                                <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Select Model</p>
+                              </div>
+                              {[
+                                { id: 'ignite', label: 'Ignite', desc: 'Fast daily chat & instant help' },
+                                { id: 'synthesis', label: 'Synthesis', desc: 'Creative image & media generation' },
+                                { id: 'intelligence', label: 'Intelligence', desc: 'Deep pixel-to-pixel & fact forensics' },
+                                { id: 'genesis', label: 'Genesis', desc: 'Full-stack multi-file app & game builder' },
+                              ].map(m => (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  data-compact-pill
+                                  onClick={() => {
+                                    setSelectedModel(m.id as any);
+                                    if (m.id === 'genesis') setGenesisMode('task');
+                                    setShowModelMenu(false);
+                                  }}
+                                  className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${selectedModel === m.id ? 'bg-white/[0.12] text-white' : 'hover:bg-white/[0.06]'}`}
+                                >
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-semibold text-xs text-foreground">{m.label}</div>
+                                    <div className="text-[11px] text-muted-foreground leading-snug mt-0.5 truncate">{m.desc}</div>
+                                  </div>
+                                  {selectedModel === m.id && (
+                                    <Check className="h-3.5 w-3.5 text-white shrink-0" />
+                                  )}
+                                </button>
+                              ))}
+                            </motion.div>
+                          </>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )}
                   {chatHeaderMenu}
                 </div>
               )}
@@ -5449,7 +5633,7 @@ export default function AveriaAI() {
 
               {/* Empty-chat hero header OR Messages scroll area */}
               {messages.length === 0 ? (
-                <div className="relative z-10 flex-1 min-h-[3.5rem] flex flex-col justify-end items-center text-center px-4 pb-5">
+                <div className="relative z-10 flex-1 min-h-[2.5rem] flex flex-col justify-end items-center text-center px-4 pb-3">
                   <motion.div
                     initial={{ scale: 0.96, opacity: 0, y: 8 }}
                     animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -5459,21 +5643,6 @@ export default function AveriaAI() {
                     <h2 className="font-heading text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight bg-gradient-to-b from-white via-white to-purple-200/90 bg-clip-text text-transparent">
                       Command the Network, {userFirstName}
                     </h2>
-                    {selectedModel === 'genesis' && (
-                      <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.04] backdrop-blur-md px-3.5 py-1 text-[11.5px] text-zinc-300">
-                        <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-                        <span>Genesis IDE Active · 10-Subagent Swarm</span>
-                        {!localFolderName && (
-                          <button
-                            type="button"
-                            onClick={handleOpenFolder}
-                            className="inline-flex items-center gap-1 text-primary hover:underline font-medium ml-1"
-                          >
-                            <FolderOpen className="h-3 w-3" /> Open Folder
-                          </button>
-                        )}
-                      </div>
-                    )}
                   </motion.div>
                 </div>
               ) : (
@@ -5500,7 +5669,7 @@ export default function AveriaAI() {
                             || [...messages.slice(0, i)].reverse().find(m => m.role === 'user')?.content;
                           return (
                             <div className="prose dark:prose-invert max-w-none min-w-0 break-words overflow-x-hidden text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
-                              {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && (
+                              {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && !msg.genesisTelemetry && selectedModel !== 'genesis' && (
                                 <SwarmAgentLiveBanner
                                   model={
                                     msg.content.includes('Genesis') ? 'genesis' :
@@ -5511,7 +5680,7 @@ export default function AveriaAI() {
                                   content={msg.content}
                                 />
                               )}
-                              {(hasFiles || (isLoading && i === messages.length - 1 && selectedModel === 'genesis')) && (
+                              {hasFiles && !msg.genesisTelemetry && selectedModel !== 'genesis' && (
                                 <AntigravityFileOpsCard
                                   files={projectFiles}
                                   workspaceName={localFolderName}
@@ -5793,7 +5962,7 @@ export default function AveriaAI() {
                                     : 'Thinking'}
                           </span>
                         </div>
-                        {selectedModel !== 'ignite' && activeIntent !== 'chat' && (
+                        {selectedModel !== 'ignite' && selectedModel !== 'genesis' && activeIntent !== 'chat' && (
                           <SwarmAgentLiveBanner
                             model={selectedModel}
                             isRunning={true}
@@ -5839,64 +6008,8 @@ export default function AveriaAI() {
                     : 'pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+1rem))] sm:pb-6 pt-2'
                 }`}
               >
-                <div className="container mx-auto px-5 sm:px-4">
+                <div className="container mx-auto px-4 sm:px-4">
                 <div className="w-full max-w-2xl mx-auto">
-                  {/* Folder indicator — neutral Antigravity-style workspace bar */}
-                  {localFolderName && (() => {
-                    const folderFileCount = workspaceContext?.fileTree?.length ?? writtenFiles.length;
-                    const folderStatus = !folderPermissionGranted
-                      ? 'Permission needed'
-                      : writtenFiles.length > 0
-                        ? 'Synced to disk'
-                        : 'Workspace linked';
-                    return (
-                      <div className="mb-2 flex items-center justify-between gap-2 min-w-0 max-w-full rounded-xl border border-white/[0.08] bg-zinc-900/80 backdrop-blur-xl px-3 py-1.5 text-zinc-200 shadow-sm">
-                        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-                          <div className="h-6 w-6 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0 text-zinc-300">
-                            <FolderOpen className="h-3.5 w-3.5" />
-                          </div>
-                          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                            <span className="text-xs font-medium text-zinc-100 truncate font-mono">
-                              {localFolderName}
-                            </span>
-                            <span className="text-zinc-600 shrink-0 hidden sm:inline">·</span>
-                            <span className={`text-[11px] truncate hidden sm:inline ${
-                              folderPermissionGranted ? 'text-zinc-400' : 'text-amber-300/90'
-                            }`}>
-                              {folderStatus}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="rounded-md bg-white/[0.06] border border-white/[0.07] px-1.5 py-0.5 text-[10.5px] font-mono text-zinc-300">
-                            {folderFileCount} {folderFileCount === 1 ? 'file' : 'files'}
-                          </span>
-                          {!folderPermissionGranted && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={handleReconnectFolder}
-                              className="h-6 text-[11px] gap-1 px-2 rounded-lg bg-white/[0.06] border-white/[0.12] text-zinc-200 hover:bg-white/[0.12] shrink-0"
-                              title="Re-grant read/write permission to folder"
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                              <span>Reconnect</span>
-                            </Button>
-                          )}
-                          <button
-                            type="button"
-                            data-compact-pill
-                            onClick={handleEjectFolder}
-                            className="h-6 w-6 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors shrink-0"
-                            title="Detach folder from chat"
-                            aria-label="Detach folder from chat"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
                   {/* Attachment chips */}
                   {attachments.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 mb-2 px-1">
@@ -5922,7 +6035,7 @@ export default function AveriaAI() {
                     </div>
                   )}
                   <div className="rounded-[26px] border border-[#9333ea]/30 focus-within:border-[#9333ea]/55 bg-[#12101c]/95 backdrop-blur-2xl shadow-[0_12px_42px_-14px_rgba(139,61,255,0.28)] ring-1 ring-[#8b5cf6]/10 transition-all">
-                    <div className="flex flex-col gap-2 px-4 sm:px-5 pt-3.5 pb-2.5">
+                    <div className="flex items-end gap-2 px-3 sm:px-3.5 py-2">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -5940,6 +6053,100 @@ export default function AveriaAI() {
                         onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value=''; }}
                       />
 
+                      {/* Left: Plus / attach menu (inline beside Ask Averia) */}
+                      <div className="relative shrink-0 pb-0.5">
+                        <button
+                          type="button"
+                          data-compact-pill
+                          onClick={() => setShowPlusMenu(v => !v)}
+                          className="h-9 w-9 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
+                          aria-label="Attach media & tools"
+                        >
+                          <Plus className={`h-[18px] w-[18px] transition-transform ${showPlusMenu ? 'rotate-45' : ''}`} />
+                        </button>
+                        <AnimatePresence>
+                          {showPlusMenu && (
+                            <>
+                              <div className="fixed inset-0 z-40" onClick={() => setShowPlusMenu(false)} />
+                              <motion.div
+                                initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 8, scale: 0.95 }}
+                                transition={{ duration: 0.15 }}
+                                className="absolute bottom-12 left-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] shadow-2xl backdrop-blur-xl p-1.5"
+                              >
+                                <button
+                                  type="button"
+                                  data-compact-pill
+                                  onClick={() => { cameraInputRef.current?.click(); setShowPlusMenu(false); }}
+                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                >
+                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                    <Camera className="h-4 w-4 text-primary" />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-semibold text-xs">Camera</div>
+                                    <div className="text-[10.5px] text-muted-foreground">Capture photo / video</div>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-compact-pill
+                                  onClick={() => { fileInputRef.current?.click(); setShowPlusMenu(false); }}
+                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                >
+                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                    <Paperclip className="h-4 w-4 text-amber-400" />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-semibold text-xs">Browse Media</div>
+                                    <div className="text-[10.5px] text-muted-foreground">Video, Image, Audio, Text, URL</div>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-compact-pill
+                                  onClick={() => { handleOpenFolder(); setShowPlusMenu(false); }}
+                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                >
+                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                    <FolderOpen className="h-4 w-4 text-sky-400" />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-semibold text-xs">Local Folder</div>
+                                    <div className="text-[10.5px] text-muted-foreground truncate">
+                                      {localFolderName ? `Connected: ${localFolderName}` : 'Write generated files to disk'}
+                                    </div>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-compact-pill
+                                  onClick={() => {
+                                    setCustomKeysInput(getCustomGeminiKeys().join('\n'));
+                                    setShowApiKeysModal(true);
+                                    setShowPlusMenu(false);
+                                  }}
+                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                                >
+                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                    <Key className={`h-4 w-4 ${detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-semibold text-xs">Gemini API Keys</div>
+                                    <div className="text-[10.5px] text-muted-foreground">{detectedKeysCount} active keys configured</div>
+                                  </div>
+                                </button>
+                                <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
+                                  Tip: Paste (Ctrl+V) images or drop files directly
+                                </div>
+                              </motion.div>
+                            </>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      {/* Center: Ask Averia textarea inline beside + */}
                       <textarea
                         ref={inputRef}
                         value={input}
@@ -5953,105 +6160,12 @@ export default function AveriaAI() {
                         placeholder={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Ask Averia'}
                         rows={1}
                         disabled={mirrorPeer}
-                        className="w-full bg-transparent border-0 outline-none resize-none py-1 px-0.5 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-1.5 px-1 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
                       />
 
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        {/* Left: Plus / attach menu (Camera, Browse Media, Folder, API Keys) */}
-                        <div className="relative shrink-0">
-                          <button
-                            type="button"
-                            data-compact-pill
-                            onClick={() => setShowPlusMenu(v => !v)}
-                            className="h-9 w-9 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
-                            aria-label="Attach media & tools"
-                          >
-                            <Plus className={`h-[18px] w-[18px] transition-transform ${showPlusMenu ? 'rotate-45' : ''}`} />
-                          </button>
-                          <AnimatePresence>
-                            {showPlusMenu && (
-                              <>
-                                <div className="fixed inset-0 z-40" onClick={() => setShowPlusMenu(false)} />
-                                <motion.div
-                                  initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                                  exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                                  transition={{ duration: 0.15 }}
-                                  className="absolute bottom-12 left-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] shadow-2xl backdrop-blur-xl p-1.5"
-                                >
-                                  <button
-                                    type="button"
-                                    data-compact-pill
-                                    onClick={() => { cameraInputRef.current?.click(); setShowPlusMenu(false); }}
-                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                  >
-                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                      <Camera className="h-4 w-4 text-primary" />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <div className="font-semibold text-xs">Camera</div>
-                                      <div className="text-[10.5px] text-muted-foreground">Capture photo / video</div>
-                                    </div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-compact-pill
-                                    onClick={() => { fileInputRef.current?.click(); setShowPlusMenu(false); }}
-                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                  >
-                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                      <Paperclip className="h-4 w-4 text-amber-400" />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <div className="font-semibold text-xs">Browse Media</div>
-                                      <div className="text-[10.5px] text-muted-foreground">Video, Image, Audio, Text, URL</div>
-                                    </div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-compact-pill
-                                    onClick={() => { handleOpenFolder(); setShowPlusMenu(false); }}
-                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                  >
-                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                      <FolderOpen className="h-4 w-4 text-sky-400" />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <div className="font-semibold text-xs">Local Folder</div>
-                                      <div className="text-[10.5px] text-muted-foreground truncate">
-                                        {localFolderName ? `Connected: ${localFolderName}` : 'Write generated files to disk'}
-                                      </div>
-                                    </div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-compact-pill
-                                    onClick={() => {
-                                      setCustomKeysInput(getCustomGeminiKeys().join('\n'));
-                                      setShowApiKeysModal(true);
-                                      setShowPlusMenu(false);
-                                    }}
-                                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                  >
-                                    <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                      <Key className={`h-4 w-4 ${detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                      <div className="font-semibold text-xs">Gemini API Keys</div>
-                                      <div className="text-[10.5px] text-muted-foreground">{detectedKeysCount} active keys configured</div>
-                                    </div>
-                                  </button>
-                                  <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
-                                    Tip: Paste (Ctrl+V) images or drop files directly
-                                  </div>
-                                </motion.div>
-                              </>
-                            )}
-                          </AnimatePresence>
-                        </div>
-
-                        {/* Right: Model Swarm Switcher, Mic & Send */}
-                        <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Right: Desktop Model Switcher, Mic & Send */}
+                      <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
+                        {!isMobile && (
                           <div className="relative shrink-0">
                             <button
                               type="button"
@@ -6066,7 +6180,7 @@ export default function AveriaAI() {
                                 selectedModel === 'intelligence' ? 'bg-cyan-400' :
                                 'bg-green-400'
                               }`} />
-                              <span className="hidden sm:inline">{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
+                              <span>{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
                               <ChevronDown className="h-3 w-3 opacity-70" />
                             </button>
                             <AnimatePresence>
@@ -6093,7 +6207,11 @@ export default function AveriaAI() {
                                         key={m.id}
                                         type="button"
                                         data-compact-pill
-                                        onClick={() => { setSelectedModel(m.id as any); setShowModelMenu(false); }}
+                                        onClick={() => {
+                                          setSelectedModel(m.id as any);
+                                          if (m.id === 'genesis') setGenesisMode('task');
+                                          setShowModelMenu(false);
+                                        }}
                                         className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${selectedModel === m.id ? 'bg-white/[0.12] text-white' : 'hover:bg-white/[0.06]'}`}
                                       >
                                         <div className="flex-1 min-w-0">
@@ -6112,55 +6230,110 @@ export default function AveriaAI() {
                               )}
                             </AnimatePresence>
                           </div>
+                        )}
 
+                        <button
+                          type="button"
+                          data-compact-pill
+                          onClick={toggleVoiceInput}
+                          className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition active:scale-95 ${
+                            voiceActive ? 'animate-pulse bg-destructive text-destructive-foreground' : 'bg-white/[0.07] hover:bg-white/[0.14] text-foreground'
+                          }`}
+                          aria-label={voiceActive ? 'Stop voice input' : 'Start voice input'}
+                          aria-pressed={voiceActive}
+                          title={voiceActive ? 'Stop voice input' : 'Voice input'}
+                        >
+                          <Mic className="h-[17px] w-[17px]" />
+                        </button>
+
+                        {isLoading ? (
                           <button
                             type="button"
                             data-compact-pill
-                            onClick={toggleVoiceInput}
-                            className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition active:scale-95 ${
-                              voiceActive ? 'animate-pulse bg-destructive text-destructive-foreground' : 'bg-white/[0.07] hover:bg-white/[0.14] text-foreground'
-                            }`}
-                            aria-label={voiceActive ? 'Stop voice input' : 'Start voice input'}
-                            aria-pressed={voiceActive}
-                            title={voiceActive ? 'Stop voice input' : 'Voice input'}
+                            onClick={() => stopActiveGeneration('You stopped this response.')}
+                            className="rounded-full h-9 w-9 shrink-0 flex items-center justify-center bg-white text-black hover:bg-white/90 active:scale-95 transition shadow-sm"
+                            title="Stop response"
+                            aria-label="Stop response"
                           >
-                            <Mic className="h-[17px] w-[17px]" />
+                            <Square className="h-3.5 w-3.5 fill-black" />
                           </button>
-
-                          {isLoading ? (
-                            <button
-                              type="button"
-                              data-compact-pill
-                              onClick={() => stopActiveGeneration('You stopped this response.')}
-                              className="rounded-full h-9 w-9 shrink-0 flex items-center justify-center bg-white text-black hover:bg-white/90 active:scale-95 transition shadow-sm"
-                              title="Stop response"
-                              aria-label="Stop response"
-                            >
-                              <Square className="h-3.5 w-3.5 fill-black" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              data-compact-pill
-                              data-active={!mirrorPeer && (input.trim() || attachments.length > 0) ? 'true' : undefined}
-                              onClick={() => sendMessage()}
-                              disabled={mirrorPeer || (!input.trim() && attachments.length === 0)}
-                              className={`rounded-full h-9 w-9 shrink-0 flex items-center justify-center transition active:scale-95 ${
-                                !mirrorPeer && (input.trim() || attachments.length > 0)
-                                  ? '!bg-white !text-black shadow-sm hover:opacity-95'
-                                  : 'bg-white/[0.06] text-muted-foreground opacity-60'
-                              }`}
-                              title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
-                              aria-label="Send"
-                            >
-                              <ArrowUp className="h-[17px] w-[17px] stroke-[2.25]" />
-                            </button>
-                          )}
-                        </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-compact-pill
+                            data-active={!mirrorPeer && (input.trim() || attachments.length > 0) ? 'true' : undefined}
+                            onClick={() => sendMessage()}
+                            disabled={mirrorPeer || (!input.trim() && attachments.length === 0)}
+                            className={`rounded-full h-9 w-9 shrink-0 flex items-center justify-center transition active:scale-95 ${
+                              !mirrorPeer && (input.trim() || attachments.length > 0)
+                                ? '!bg-white !text-black shadow-sm hover:opacity-95'
+                                : 'bg-white/[0.06] text-muted-foreground opacity-60'
+                            }`}
+                            title={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Send'}
+                            aria-label="Send"
+                          >
+                            <ArrowUp className="h-[17px] w-[17px] stroke-[2.25]" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
-                  <p className="text-[10.5px] text-muted-foreground text-center mt-1.5 hidden md:block">
+
+                  {/* Centered Chat / Task / Preview Mode Controls directly below chatbox */}
+                  <div className="mt-2.5 flex items-center justify-center gap-1.5 min-w-0 max-w-full">
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => {
+                        setGenesisMode('chat');
+                        if (isMobile) setMobileView('chat');
+                      }}
+                      className={`h-7 px-3 rounded-full text-xs font-medium transition-colors ${
+                        (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview')
+                          ? 'bg-white/[0.12] text-foreground'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      Chat
+                    </button>
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => {
+                        setSelectedModel('genesis');
+                        setGenesisMode('task');
+                        if (isMobile) setMobileView('chat');
+                      }}
+                      className={`h-7 px-3 rounded-full text-xs font-medium transition-colors ${
+                        selectedModel === 'genesis' && genesisMode === 'task' && !(isMobile && mobileView === 'preview')
+                          ? 'bg-white/[0.12] text-foreground'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      Task
+                    </button>
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => {
+                        if (!hasCanvas) {
+                          toast.info('Preview appears after generating an app or media.');
+                          return;
+                        }
+                        setCanvasMode('preview');
+                        if (isMobile) setMobileView('preview');
+                      }}
+                      className={`h-7 px-3 rounded-full text-xs font-medium transition-colors ${
+                        (isMobile && hasCanvas && mobileView === 'preview') || (!isMobile && hasCanvas && canvasMode === 'preview')
+                          ? 'bg-white/[0.12] text-foreground'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      Preview
+                    </button>
+                  </div>
+
+                  <p className="text-[10.5px] text-muted-foreground text-center mt-1.5">
                     Averia AI — Verify • Build • Generate
                   </p>
 
@@ -6228,7 +6401,7 @@ export default function AveriaAI() {
 
               {/* Empty-chat bottom spacer + quick-start suggestions to keep hero & chatbox vertically centered */}
               {messages.length === 0 && (
-                <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-5 sm:px-4 pt-4 pb-6">
+                <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-6">
                   <motion.div
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}

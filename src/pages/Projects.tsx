@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FolderOpen, Search, Plus, FileCode, ArrowUpRight, RefreshCw, FileText } from 'lucide-react';
+import { FolderOpen, Search, Plus, FileCode, ArrowUpRight, RefreshCw, FileText, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Layout } from '@/components/layout/Layout';
@@ -14,11 +14,31 @@ import {
   saveStoredFolderHandle,
   listFolderDirectoryEntries,
   persistScopedProject,
+  deleteScopedProject,
   type ScopedProjectRecord,
 } from '@/lib/averiaChat';
 import { toast } from 'sonner';
 
 type ProjectFilter = 'all' | 'recent' | 'published';
+
+function sanitizeProjectDescription(raw?: string | null): string {
+  if (!raw) return 'Open this project to continue working.';
+  const str = raw.trim();
+  // Strip raw HTML dumps
+  if (/^<!DOCTYPE html/i.test(str) || /^<html/i.test(str) || str.includes('</html>')) {
+    return 'Full-stack web application with responsive layout and interactive components.';
+  }
+  // Clean noisy "Local folder (13 entries): file1, file2..." dump strings
+  const folderMatch = str.match(/Local folder workspace:\s*(.+)/i);
+  if (folderMatch) return `Workspace folder "${folderMatch[1]}".`;
+  const entriesMatch = str.match(/Local folder \((\d+) entries\):/i);
+  if (entriesMatch) return `Workspace folder with ${entriesMatch[1]} project files.`;
+  // Clean raw code fences
+  if (str.startsWith('```')) {
+    return 'Source code and modules generated with Averia AI.';
+  }
+  return str.length > 180 ? `${str.slice(0, 180)}…` : str;
+}
 
 function extractProjectFilesMeta(project: ScopedProjectRecord): {
   folderName: string | null;
@@ -274,7 +294,7 @@ export default function Projects() {
                       </div>
                       <h2 className="mb-1.5 text-lg font-semibold truncate">{project.title || 'Untitled Project'}</h2>
                       <p className="line-clamp-2 text-sm text-muted-foreground break-words">
-                        {project.content || 'Open this project to continue working.'}
+                        {sanitizeProjectDescription(project.content)}
                       </p>
 
                       {(info.folderName || previewFiles.length > 0) && (
@@ -316,14 +336,14 @@ export default function Projects() {
                           type="button"
                           size="sm"
                           variant="ghost"
-                          className="h-7 px-2.5 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                          className="h-7 px-2 text-xs gap-1 text-muted-foreground hover:text-foreground"
                           onClick={(e) => {
                             e.stopPropagation();
                             void openProjectInspector(project);
                           }}
                         >
                           <FileCode className="h-3.5 w-3.5" />
-                          <span>Browse files</span>
+                          <span className="hidden sm:inline">Browse files</span>
                         </Button>
                         <Button
                           type="button"
@@ -337,6 +357,30 @@ export default function Projects() {
                         >
                           <span>Open</span>
                           <ArrowUpRight className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0 text-muted-foreground/70 hover:text-destructive hover:bg-destructive/10"
+                          title="Remove project"
+                          aria-label="Remove project"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            const ok = await deleteScopedProject({
+                              userId: user?.id,
+                              environment: scope.isJoint ? 'joint' : 'personal',
+                              projectId: project.id,
+                            });
+                            if (ok) {
+                              setProjects(prev => prev.filter(p => p.id !== project.id));
+                              toast.success('Project removed');
+                            } else {
+                              toast.error('Could not remove project');
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
