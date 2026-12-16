@@ -199,13 +199,97 @@ export interface SurvivorInfo {
   keyIndex?: number;
 }
 
+export interface GenesisIntentClassification {
+  mode: 'error-repair' | 'edit' | 'new-app';
+  isRepairOrEdit: boolean;
+  hasExistingWorkspace: boolean;
+  detectedErrorFiles: string[];
+  reason: string;
+}
+
+/**
+ * Classifies whether a Genesis prompt is an error-repair / follow-up edit on an existing workspace
+ * vs. a brand-new application generation request.
+ */
+export function classifyGenesisIntent(params: {
+  userPrompt: string;
+  workspaceFiles?: GenesisProjectFile[];
+  workspaceFileTree?: string[];
+  isFollowUpEdit?: boolean;
+}): GenesisIntentClassification {
+  const prompt = (params.userPrompt || '').trim();
+  const tree = [
+    ...(params.workspaceFiles || []).map(f => f.path),
+    ...(params.workspaceFileTree || []),
+  ];
+  const hasExistingWorkspace = tree.some(p =>
+    /\.(tsx|ts|jsx|js|html)$/i.test(p)
+  );
+
+  const errorTraceRe = /(Compile\s*\/\s*Module\s*Error|Failed\s+to\s+resolve|Error\s+in\s+src\/|SyntaxError|TypeError|ReferenceError|Unterminated\s+string|Unexpected\s+end\s+of|Unexpected\s+token|Uncaught\s+\w*Error|Cannot\s+find\s+module)/i;
+  const repairVerbRe = /\b(fix|thik\s*karo|theek\s*karo|repair|debug|resolve|broken|not\s+working|crash(?:ing)?|blank\s+screen)\b/i;
+  const editVerbRe = /\b(update|modify|change|edit|add|remove|refactor|improve|patch|rename|replace|style|restyle)\b/i;
+
+  const hasErrorTrace = errorTraceRe.test(prompt);
+  const hasRepairVerb = repairVerbRe.test(prompt);
+  const hasEditVerb = editVerbRe.test(prompt);
+
+  // Extract explicit file paths mentioned in error traces or user prompt
+  const detectedSet = new Set<string>();
+  const pathMatches = prompt.matchAll(/(?:^|[\s(`'"])((?:src\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.(?:tsx|ts|jsx|js|css|json|html|sql))/g);
+  for (const m of pathMatches) {
+    if (m[1]) {
+      detectedSet.add(ensureCanonicalFileExtension(m[1]));
+    }
+  }
+  const detectedErrorFiles = Array.from(detectedSet);
+
+  if (hasErrorTrace || (hasExistingWorkspace && hasRepairVerb)) {
+    return {
+      mode: 'error-repair',
+      isRepairOrEdit: true,
+      hasExistingWorkspace,
+      detectedErrorFiles,
+      reason: hasErrorTrace
+        ? 'Compile/runtime error trace detected in prompt'
+        : 'Repair request on existing workspace',
+    };
+  }
+
+  if (hasExistingWorkspace && (hasEditVerb || params.isFollowUpEdit)) {
+    return {
+      mode: 'edit',
+      isRepairOrEdit: true,
+      hasExistingWorkspace,
+      detectedErrorFiles,
+      reason: 'Follow-up edit on existing workspace',
+    };
+  }
+
+  return {
+    mode: 'new-app',
+    isRepairOrEdit: false,
+    hasExistingWorkspace,
+    detectedErrorFiles,
+    reason: 'New application generation request',
+  };
+}
+
+export function getPrimaryCodeModel(preferredModel?: string): string {
+  const envModel = typeof process !== 'undefined' && process.env ? process.env.GEMINI_MODEL : undefined;
+  const candidate = preferredModel || envModel || 'gemini-2.5-flash';
+  if (/-lite\b/i.test(candidate)) {
+    return envModel && !/-lite\b/i.test(envModel) ? envModel : 'gemini-2.5-flash';
+  }
+  return candidate;
+}
+
 export const GEMINI_CASCADE_MODELS = [
   'gemini-3.8-flash',
   'gemini-2.5-flash',
   'gemini-3.5-flash',
   'gemini-2.5-pro',
   'gemini-3.5-pro',
-  'gemini-3.5-flash-lite',
   'gemini-2.0-flash',
   'gemini-1.5-pro',
   'gemini-1.5-flash',
@@ -296,7 +380,8 @@ export async function discoverSupportedGeminiModels(apiKey: string): Promise<str
                            name.includes('aqa') ||
                            name.includes('tts') ||
                            name.includes('robotics') ||
-                           name.includes('audio');
+                           name.includes('audio') ||
+                           name.includes('lite');
         return supportsGenerate && !isExcluded && name.startsWith('gemini');
       })
       .map((m: any) => (m.name || '').replace(/^models\//, ''));
@@ -1972,20 +2057,6 @@ export default engine;`,
   <link rel="stylesheet" href="src/styles.css">
 </head>
 <body class="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-  <header class="sticky top-0 z-50 backdrop-blur-md bg-slate-900/90 border-b border-slate-800 px-4 py-3">
-    <div class="max-w-7xl mx-auto flex items-center justify-between">
-      <div class="flex items-center gap-3 cursor-pointer" onclick="if(window.__AVERIA_APP__) window.__AVERIA_APP__.navigate('/');">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 to-emerald-400 flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-500/20">
-          <i class="fa-solid ${isGame ? 'fa-gamepad' : 'fa-bolt'}"></i>
-        </div>
-        <span class="font-bold text-lg text-white tracking-tight">${title}</span>
-      </div>
-      <nav class="flex items-center gap-2 text-xs">
-        <button onclick="if(window.__AVERIA_APP__) window.__AVERIA_APP__.navigate('/');" class="px-3 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">Main</button>
-        <button onclick="if(window.__AVERIA_APP__) window.__AVERIA_APP__.navigate('/settings');" class="px-3 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">Settings</button>
-      </nav>
-    </div>
-  </header>
   <main id="app" class="flex-1 w-full p-4 md:p-6"></main>
   <div id="modal-root"></div>
   <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2"></div>
@@ -3155,16 +3226,19 @@ ${file.content}
 
 MANDATORY INSTRUCTIONS:
 - Fix EVERY reported error completely while preserving and completing all intended functionality.
+- Preserve all existing routes, React state context, DataSDK collections, and currency formatting (e.g. ₹ / INR / $ / Intl.NumberFormat).
 - Ensure balanced braces/brackets/parens/JSX tags, ZERO mid-line truncation, ZERO duplicate top-level declarations, valid JSX className= (no class=), immutable React state updates, and NO ReactDOM.render.
-- Ensure all React hooks, JSX syntax, types, and exports are 100% valid for @babel/standalone AND TypeScript tsc --noEmit.
+- Ensure all React hooks, JSX syntax, types, and exports are 100% valid for @babel/standalone (classic JSX runtime) AND TypeScript tsc --noEmit.
 - Output ONLY the complete fixed file inside ===FILE: ${file.path}=== ... ===END_FILE=== without any conversational prose.`;
 
-  const models = [
-    survivor?.model || 'gemini-2.5-flash',
-    'gemini-3.5-flash',
+  const primaryModel = getPrimaryCodeModel(survivor?.model);
+  const models = Array.from(new Set([
+    primaryModel,
+    'gemini-2.5-flash',
     'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-  ];
+    'gemini-3.5-flash',
+    'gemini-2.5-pro',
+  ]));
 
   const keys = [
     survivor?.apiKey,
@@ -3259,7 +3333,7 @@ export async function verifyProjectWithBackend(
     if (structural.structuredErrors) errors.push(...structural.structuredErrors);
     if (Babel && /\.(tsx|ts|jsx|js)$/i.test(f.path) && !f.path.endsWith('.d.ts')) {
       try {
-        Babel.transform(f.content, { presets: ['react', 'typescript'], filename: f.path });
+        Babel.transform(f.content, { presets: [['react', { runtime: 'classic' }], 'typescript'], filename: f.path });
       } catch (bErr: any) {
         errors.push({
           file: f.path,

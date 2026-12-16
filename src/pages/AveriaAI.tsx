@@ -51,6 +51,7 @@ import {
   ensureCanonicalFileExtension,
   deduplicateFileContent,
   buildGenesisManifestContract,
+  classifyGenesisIntent,
   runGenesisVerifyAndAutoRepairLoop,
   GenesisManifest,
   SurvivorInfo,
@@ -4269,8 +4270,14 @@ export default function AveriaAI() {
         (activeWorkspace?.files && activeWorkspace.files.length > 0) ||
         messages.some(m => m.role === 'assistant' && extractProjectFiles(m.content).length > 0)
       );
+      const intentClassification = classifyGenesisIntent({
+        userPrompt: textContent,
+        workspaceFiles: vfsRef.current.listFiles().length > 0 ? vfsRef.current.listFiles() : activeWorkspace?.files,
+        workspaceFileTree: vfsRef.current.listPaths().length > 0 ? vfsRef.current.listPaths() : activeWorkspace?.fileTree,
+        isFollowUpEdit: hasExistingFiles && messages.length > 2,
+      });
       const isIterativeRepair = hasExistingFiles && (
-        /\b(fix|bug|repair|issue|error|blank|broken|not working|crash|sound|audio|controls|add|update|enhance|modify|edit|refactor|improve)\b/i.test(textContent) ||
+        intentClassification.isRepairOrEdit ||
         messages.length > 2
       );
 
@@ -4287,15 +4294,16 @@ export default function AveriaAI() {
         const availableKeys = await getAllAvailableGeminiKeys(supabase);
         clearQuarantinedKeys();
 
-        // 1. Runtime Prompt-Driven Dynamic Planner
+        // 1. Runtime Prompt-Driven Dynamic Planner (with Intent Classifier)
         const plan = await runGenesisDynamicPlanner({
           userPrompt: textContent,
           workspaceFileTree: vfsRef.current.listPaths().length > 0
             ? vfsRef.current.listPaths()
             : (activeWorkspace?.fileTree || []),
+          existingFiles: vfsRef.current.listFiles(),
           folderName: localFolderName,
           availableKeys,
-          isFollowUpEdit: hasExistingFiles,
+          isFollowUpEdit: intentClassification.isRepairOrEdit || hasExistingFiles,
           signal: abortController.signal,
         });
 
@@ -4350,6 +4358,7 @@ export default function AveriaAI() {
           vfs: vfsRef.current,
           sharedContract: contract,
           availableKeys,
+          rawUserPrompt: textContent,
           signal: abortController.signal,
           onWorkerProgress: (ev) => {
             if (ev.bytes) setStreamBytes(prev => prev + ev.bytes!);

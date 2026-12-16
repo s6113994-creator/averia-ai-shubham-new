@@ -4,6 +4,7 @@ import {
   extractFencedProjectFiles,
   GenesisProjectFile,
   runSwarmConcurrencyPool,
+  selfHealFileWithGemini,
   streamGeminiPromptWithPool,
   synthesizeDeterministicProject,
 } from '@/lib/genesisDirectEngine';
@@ -655,11 +656,12 @@ export async function orchestrateGenesisBuild(params: {
   vfs: WorkspaceVfs;
   sharedContract: string;
   availableKeys: string[];
+  rawUserPrompt?: string;
   signal?: AbortSignal;
   onWorkerProgress?: (ev: OrchestratorProgressEvent) => void;
   onLog?: (entry: { from: string; to: string; action: string; icon: string }) => void;
 }): Promise<OrchestrationResult> {
-  const { plan, vfs, sharedContract, availableKeys, signal, onWorkerProgress, onLog } = params;
+  const { plan, vfs, sharedContract, availableKeys, rawUserPrompt, signal, onWorkerProgress, onLog } = params;
   const modelsUsed = new Set<string>();
   let totalBytes = 0;
   const createdOrUpdatedPaths = new Set<string>();
@@ -697,9 +699,13 @@ export async function orchestrateGenesisBuild(params: {
     });
 
     try {
+      const userRequest = rawUserPrompt || plan.manifest.userGoal;
       const res = await streamGeminiPromptWithPool({
         systemInstruction: `You are a Principal Full-Stack Surgical Patch Engineer.
-The user wants to modify an existing project ("${plan.appTitle}") without wiping unrelated files.
+The user wants to modify or repair an existing project ("${plan.appTitle}") without wiping unrelated files.
+CRITICAL PRESERVATION RULES:
+- NEVER overwrite appTitle, DB_NAME, DataSDK SEED collections, src/router.tsx, or manifest.json unless explicitly requested.
+- Preserve all existing routes, React state context, and currency formatting (e.g. ₹ / INR / $).
 Prefer emitting targeted search-and-replace patches using:
 ===PATCH: <exact-file-path>===
 <<<SEARCH
@@ -711,7 +717,7 @@ Prefer emitting targeted search-and-replace patches using:
 
 If a file needs extensive rewriting or doesn't exist yet, emit ===FILE: <exact-file-path>=== ... ===END_FILE===.
 Only touch files needed for the user's request. Maintain valid TypeScript/TSX, balanced braces, and immutable React state.`,
-        userPrompt: `User Change Request: ${plan.manifest.userGoal}\n\nExisting Target Files:\n${targetFilesContext}`,
+        userPrompt: `User Change / Repair Request: ${userRequest}\n\nExisting Target Files:\n${targetFilesContext}`,
         availableKeys,
         keySlot: 0,
         maxOutputTokens: 12288,
@@ -742,6 +748,11 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
 
       const fullFiles = extractFencedProjectFiles(res.text);
       for (const f of fullFiles) {
+        // Never overwrite router.tsx or manifest.json unless explicitly targeted
+        const lowerF = f.path.toLowerCase();
+        if ((lowerF === 'manifest.json' || lowerF === 'src/router.tsx') && !targetPaths.some(t => t.toLowerCase() === lowerF)) {
+          continue;
+        }
         const written = vfs.writeFile(f.path, f.content, f.language);
         createdOrUpdatedPaths.add(written.path);
       }
@@ -754,7 +765,6 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
           modelUsed: res.modelUsed,
           detail: `Updated ${createdOrUpdatedPaths.size} file(s)`,
         });
-        vfs.writeFile('manifest.json', JSON.stringify(toLegacyGenesisManifest(plan), null, 2), 'json');
         return {
           files: vfs.listFiles(),
           createdOrUpdatedPaths: Array.from(createdOrUpdatedPaths),
@@ -765,8 +775,44 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
         };
       }
     } catch (patchErr) {
-      console.warn('[GenesisOrchestrator] Surgical patch failed, falling back to full worker pass:', patchErr);
+      console.warn('[GenesisOrchestrator] Surgical patch failed, running targeted self-heal on failing files:', patchErr);
     }
+
+    // Never fall through to 5-worker scaffold generator when repairing/editing an existing workspace!
+    const legacyManifest = toLegacyGenesisManifest(plan);
+    for (const targetPath of targetPaths) {
+      const targetFile = vfs.readFile(targetPath);
+      if (!targetFile) continue;
+      const healed = await selfHealFileWithGemini({
+        file: targetFile,
+        error: rawUserPrompt || plan.manifest.userGoal,
+        userGoal: plan.manifest.userGoal,
+        brandTitle: plan.appTitle,
+        availableKeys,
+        manifest: legacyManifest,
+      });
+      if (healed && healed.trim().length > 40 && healed !== targetFile.content) {
+        vfs.writeFile(targetFile.path, healed, targetFile.language);
+        patchedPaths.add(targetFile.path);
+        createdOrUpdatedPaths.add(targetFile.path);
+      }
+    }
+
+    onWorkerProgress?.({
+      workerId: 'primary_views',
+      workerName: 'Surgical Patcher',
+      status: 'done',
+      detail: `Preserved existing workspace (${createdOrUpdatedPaths.size} file(s) patched)`,
+    });
+
+    return {
+      files: vfs.listFiles(),
+      createdOrUpdatedPaths: Array.from(createdOrUpdatedPaths),
+      patchedPaths: Array.from(patchedPaths),
+      mode: 'surgical-patch',
+      modelsUsed: Array.from(modelsUsed),
+      totalBytes,
+    };
   }
 
   // ── PATH B: PARALLEL MULTI-AGENT SYNTHESIS ACROSS 10-KEY POOL ──

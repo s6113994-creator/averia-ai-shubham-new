@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   ensureCanonicalFileExtension,
   buildGenesisManifestContract,
+  classifyGenesisIntent,
+  getPrimaryCodeModel,
   auditFileStructuralIntegrity,
   auditProjectCrossFileIntegrity,
   extractFencedProjectFiles,
@@ -23,6 +25,7 @@ import { buildPreviewSandboxHtml } from '@/lib/previewSandbox';
 import {
   auditUnresolvedImports,
   buildStructuredWalkthrough,
+  validateBuildTimeAstAndSyntaxGate,
 } from '@/lib/qaGuard';
 
 describe('Genesis Architecture & Verification Pipeline', () => {
@@ -225,5 +228,79 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(walkthrough).toContain('Pages & Routes Wired');
     expect(walkthrough).toContain('Files Created');
     expect(walkthrough).toContain('crm-app');
+  });
+
+  it('registers react/jsx-runtime virtual modules, classic Babel preset, bare package stubs, and strips double headers/css links', () => {
+    const plan = buildPromptDrivenFallbackPlan({ userPrompt: 'Build a store app' });
+    const files = [
+      {
+        path: 'index.html',
+        content: `<!DOCTYPE html><html><head><link rel="stylesheet" href="/src/styles.css" /></head><body><header>Vite JSX Runtime Engine: RESOLVED</header><main id="app"></main></body></html>`,
+      },
+      { path: 'src/styles.css', content: 'body { background: #000; }' },
+      {
+        path: 'src/pages/HomePage.tsx',
+        content: `import React from 'react';\nimport clsx from 'clsx';\nexport function HomePage() { return <div className={clsx('p-4')}><Navbar /></div>; }\nwindow.HomePage = HomePage;`,
+      },
+    ];
+    const html = buildPreviewSandboxHtml({ files, plan });
+
+    expect(html).toContain("'react/jsx-runtime'");
+    expect(html).toContain("'react/jsx-dev-runtime'");
+    expect(html).toContain("presets: [['react', { runtime: 'classic' }], 'typescript']");
+    expect(html).toContain('createFallbackPkgStub');
+    expect(html).not.toContain('href="/src/styles.css"');
+    expect(html).not.toContain('Vite JSX Runtime Engine: RESOLVED');
+  });
+
+  it('classifies error-repair prompts and preserves existing appTitle, routes, and collections', () => {
+    const existingFiles = [
+      {
+        path: 'manifest.json',
+        content: JSON.stringify({
+          appTitle: 'KalaKriti',
+          userGoal: 'Handmade jewelry storefront in INR',
+          isGame: false,
+          collections: ['products', 'cart', 'orders'],
+          routes: [
+            { route: '/', label: 'Home', componentName: 'HomePage', filePath: 'src/pages/HomePage.tsx' },
+            { route: '/cart', label: 'Cart', componentName: 'CartPage', filePath: 'src/pages/AppPages.tsx' },
+          ],
+        }),
+      },
+      { path: 'src/pages/HomePage.tsx', content: 'export function HomePage() { return <div>₹999</div>; }' },
+      { path: 'src/router.tsx', content: 'export const router = {};' },
+    ];
+
+    const intent = classifyGenesisIntent({
+      userPrompt: 'Compile / Module Error in src/pages/HomePage.tsx: Unterminated string constant fix thik karo',
+      workspaceFiles: existingFiles,
+    });
+    expect(intent.mode).toBe('error-repair');
+    expect(intent.isRepairOrEdit).toBe(true);
+    expect(intent.detectedErrorFiles).toContain('src/pages/HomePage.tsx');
+
+    const plan = buildPromptDrivenFallbackPlan({
+      userPrompt: 'Compile / Module Error in src/pages/HomePage.tsx: Unterminated string constant',
+      existingFiles,
+      isFollowUpEdit: true,
+    });
+    expect(plan.appTitle).toBe('KalaKriti');
+    expect(plan.manifest.collections).toEqual(['products', 'cart', 'orders']);
+    expect(plan.manifest.isEditMode).toBe(true);
+    expect(plan.manifest.patchTargets).toEqual(['src/pages/HomePage.tsx']);
+    expect(getPrimaryCodeModel('gemini-3.5-flash-lite')).toBe('gemini-2.5-flash');
+  });
+
+  it('enforces build-time AST, JSON, and SQL completeness gate', () => {
+    const errs = validateBuildTimeAstAndSyntaxGate([
+      { path: 'src/pages/HomePage.tsx', content: 'export function HomePage() { const x = "unterminated' },
+      { path: 'manifest.json', content: '{ "appTitle": "Broken"' },
+      { path: 'schema.sql', content: 'CREATE TABLE items (id TEXT' },
+    ]);
+    expect(errs.length).toBeGreaterThanOrEqual(3);
+    expect(errs.some(e => e.file === 'src/pages/HomePage.tsx')).toBe(true);
+    expect(errs.some(e => e.file === 'manifest.json' && e.rule === 'json-ast-gate')).toBe(true);
+    expect(errs.some(e => e.file === 'schema.sql' && e.rule === 'sql-completeness-gate')).toBe(true);
   });
 });

@@ -8,6 +8,7 @@ import {
   runGenesisVerifyAndAutoRepairLoop,
   selfHealFileWithGemini,
   SurvivorInfo,
+  synthesizeDeterministicProject,
 } from '@/lib/genesisDirectEngine';
 import type { UserSupabaseConfig } from '@/lib/genesisOrchestrator';
 import type { GenesisDynamicPlan } from '@/lib/genesisPlanner';
@@ -97,6 +98,75 @@ export function auditUnresolvedImports(files: GenesisProjectFile[]): GenesisVeri
   return errors;
 }
 
+/**
+ * Build-time Babel AST, balanced-brace, JSON, and SQL completeness gate.
+ * Runs before any generated or repaired files are synced to VFS, local disk, or Version Checkpoints.
+ */
+export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): GenesisVerifyError[] {
+  const errors: GenesisVerifyError[] = [];
+  const Babel = typeof globalThis !== 'undefined' ? (globalThis as any).Babel : null;
+
+  for (const file of files) {
+    const cleanPath = ensureCanonicalFileExtension(file.path, file.content);
+    const lower = cleanPath.toLowerCase();
+    const content = (file.content || '').trim();
+
+    if (/\.(js|jsx|ts|tsx)$/i.test(lower) && !lower.endsWith('.d.ts')) {
+      const structural = auditFileStructuralIntegrity({ ...file, path: cleanPath }, '', '');
+      if (structural.structuredErrors && structural.structuredErrors.length > 0) {
+        errors.push(...structural.structuredErrors);
+      }
+      if (Babel && typeof Babel.transform === 'function') {
+        try {
+          Babel.transform(file.content || '', {
+            presets: [['react', { runtime: 'classic' }], 'typescript'],
+            filename: cleanPath,
+          });
+        } catch (bErr: any) {
+          errors.push({
+            file: cleanPath,
+            line: bErr?.loc?.line || 1,
+            message: bErr?.message || 'Babel AST syntax/truncation error',
+            rule: 'babel-ast-gate',
+          });
+        }
+      }
+    } else if (lower.endsWith('.json')) {
+      try {
+        JSON.parse(content);
+      } catch (jErr: any) {
+        errors.push({
+          file: cleanPath,
+          line: 1,
+          message: `Invalid JSON structure: ${jErr?.message || 'parse error'}`,
+          rule: 'json-ast-gate',
+        });
+      }
+    } else if (lower.endsWith('.sql')) {
+      let parenDepth = 0;
+      let inSingle = false;
+      for (let i = 0; i < content.length; i++) {
+        const ch = content[i];
+        const prev = content[i - 1] || '';
+        if (ch === "'" && prev !== '\\') inSingle = !inSingle;
+        else if (!inSingle) {
+          if (ch === '(') parenDepth++;
+          else if (ch === ')') parenDepth--;
+        }
+      }
+      if (inSingle || parenDepth !== 0 || (content.length > 0 && !/;\s*$/.test(content))) {
+        errors.push({
+          file: cleanPath,
+          line: content.split('\n').length || 1,
+          message: 'Incomplete or truncated SQL structure (unbalanced parens/quotes or missing trailing semicolon).',
+          rule: 'sql-completeness-gate',
+        });
+      }
+    }
+  }
+
+  return errors;
+}
 /**
  * Generates a thorough, structured build walkthrough for the Genesis assistant response.
  */
@@ -252,10 +322,59 @@ export async function runQaVerificationAndSelfHeal(params: {
     importErrors = auditUnresolvedImports(vfs.listFiles());
   }
 
+  // Build-time Babel AST + JSON/SQL completeness gate before finalizing VFS / disk / checkpoints
+  let astGateErrors = validateBuildTimeAstAndSyntaxGate(vfs.listFiles());
+  if (astGateErrors.length > 0) {
+    const groupedAst = new Map<string, GenesisVerifyError[]>();
+    for (const err of astGateErrors) {
+      if (!groupedAst.has(err.file)) groupedAst.set(err.file, []);
+      groupedAst.get(err.file)!.push(err);
+    }
+
+    onProgress?.('repair', `Regenerating ${groupedAst.size} file(s) flagged by Babel AST & truncation gate...`);
+    totalRepairs++;
+
+    const deterministicFallback = synthesizeDeterministicProject(
+      plan.appTitle,
+      plan.manifest.userGoal,
+      vfs.listFiles()
+    );
+
+    for (const [filePath, errs] of groupedAst.entries()) {
+      const target = vfs.readFile(filePath);
+      if (!target) continue;
+      const errMsg = errs.map(e => `Line ${e.line} [${e.rule}]: ${e.message}`).join('\n');
+
+      let regenerated = target.content;
+      if (availableKeys.length > 0) {
+        regenerated = await selfHealFileWithGemini({
+          file: target,
+          error: `BUILD-TIME AST & TRUNCATION GATE FAILURE:\n${errMsg}\nRegenerate the complete, syntactically valid file.`,
+          userGoal: plan.manifest.userGoal,
+          brandTitle: plan.appTitle,
+          survivor,
+          availableKeys,
+          manifest: legacyManifest,
+        });
+      }
+
+      const recheck = validateBuildTimeAstAndSyntaxGate([{ ...target, content: regenerated }]);
+      if (recheck.length === 0 && regenerated.trim().length > 40) {
+        vfs.writeFile(target.path, regenerated, target.language);
+      } else {
+        const fb = deterministicFallback.find(d => d.path.toLowerCase() === target.path.toLowerCase());
+        if (fb) {
+          vfs.writeFile(target.path, fb.content, fb.language);
+        }
+      }
+    }
+    astGateErrors = validateBuildTimeAstAndSyntaxGate(vfs.listFiles());
+  }
+
   const finalFiles = vfs.listFiles();
   const crossErrors = auditProjectCrossFileIntegrity(finalFiles, legacyManifest);
-  const allErrors = [...loopResult.verification.errors, ...importErrors, ...crossErrors];
-  const verifyOk = loopResult.verification.ok && importErrors.length === 0;
+  const allErrors = [...loopResult.verification.errors, ...importErrors, ...astGateErrors, ...crossErrors];
+  const verifyOk = loopResult.verification.ok && importErrors.length === 0 && astGateErrors.length === 0;
 
   onProgress?.('verified', verifyOk ? 'All QA syntax, import & route checks passed' : `Completed QA guard (${allErrors.length} notice(s))`);
 

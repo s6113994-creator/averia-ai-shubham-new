@@ -296,6 +296,22 @@ function buildEsModuleSandboxLoaderScript(): string {
       'export const forwardRef = R.forwardRef;'
     ].join('\\n');
 
+    var jsxRuntimeSrc = [
+      'const R = window.React;',
+      'export const Fragment = R.Fragment;',
+      'export function jsx(type, props, key) {',
+      '  return R.createElement(',
+      '    type,',
+      '    Object.assign({}, props, key !== undefined ? { key } : {}),',
+      '    ...(Array.isArray(props?.children) ? props.children : props?.children !== undefined ? [props.children] : [])',
+      '  );',
+      '}',
+      'export const jsxs = jsx;',
+      'export const jsxDEV = jsx;',
+      'export default { Fragment, jsx, jsxs, jsxDEV };'
+    ].join('\\n');
+    var jsxRuntimeBlobUrl = URL.createObjectURL(new Blob([jsxRuntimeSrc], { type: 'text/javascript' }));
+
     var reactDomSrc = [
       'const RD = window.ReactDOM;',
       'export default RD;',
@@ -321,10 +337,74 @@ function buildEsModuleSandboxLoaderScript(): string {
 
     return {
       react: URL.createObjectURL(new Blob([reactSrc], { type: 'text/javascript' })),
+      'react/jsx-runtime': jsxRuntimeBlobUrl,
+      'react/jsx-dev-runtime': jsxRuntimeBlobUrl,
       'react-dom': URL.createObjectURL(new Blob([reactDomSrc], { type: 'text/javascript' })),
       'react-dom/client': URL.createObjectURL(new Blob([reactDomSrc], { type: 'text/javascript' })),
       'lucide-react': URL.createObjectURL(new Blob([lucideLines.join('\\n')], { type: 'text/javascript' }))
     };
+  }
+
+  function createFallbackPkgStub(spec, jsCode, pkgUrls) {
+    var namedExports = [];
+    var escapedSpec = spec.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+    var namedRe = new RegExp('import\\\\s*\\\\{([^}]+)\\\\}\\\\s*from\\\\s*[\\x27\\x22]' + escapedSpec + '[\\x27\\x22]', 'g');
+    var m;
+    while ((m = namedRe.exec(jsCode)) !== null) {
+      m[1].split(',').forEach(function(part) {
+        var ident = part.trim().split(/\\s+as\\s+/)[0].trim();
+        if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(ident) && namedExports.indexOf(ident) === -1) {
+          namedExports.push(ident);
+        }
+      });
+    }
+
+    var isClassUtil = spec === 'clsx' || spec === 'classnames' || spec === 'tailwind-merge';
+    var lines = isClassUtil
+      ? [
+          'function stubFn() {',
+          '  var out = [];',
+          '  for (var i = 0; i < arguments.length; i++) {',
+          '    var arg = arguments[i];',
+          '    if (!arg) continue;',
+          '    if (Array.isArray(arg)) out.push(stubFn.apply(null, arg));',
+          '    else if (typeof arg === "object") { for (var k in arg) { if (arg[k]) out.push(k); } }',
+          '    else out.push(String(arg));',
+          '  }',
+          '  return out.filter(Boolean).join(" ");',
+          '}',
+          'export default stubFn;'
+        ]
+      : [
+          'const R = window.React;',
+          'function stubFn(arg) {',
+          '  if (arg && typeof arg === "object" && "children" in arg && R) {',
+          '    return R.createElement(R.Fragment, null, arg.children);',
+          '  }',
+          '  return typeof arg === "string" || typeof arg === "number" ? String(arg) : "";',
+          '}',
+          'const stubProxy = new Proxy(stubFn, {',
+          '  get: function(_t, prop) {',
+          '    if (prop === "__esModule") return true;',
+          '    if (prop === "default") return stubProxy;',
+          '    if (typeof prop === "string" && /^[a-z]/.test(prop) && R) {',
+          '      return function(props) { return R.createElement(prop, props, props && props.children); };',
+          '    }',
+          '    return stubProxy;',
+          '  }',
+          '});',
+          'export default stubProxy;'
+        ];
+
+    namedExports.forEach(function(ident) {
+      if (ident !== 'default') {
+        lines.push('export const ' + ident + ' = ' + (isClassUtil ? 'stubFn' : 'stubProxy') + ';');
+      }
+    });
+
+    var url = URL.createObjectURL(new Blob([lines.join('\\n')], { type: 'text/javascript' }));
+    pkgUrls[spec] = url;
+    return url;
   }
 
   function collectLucideImports(files) {
@@ -350,15 +430,19 @@ function buildEsModuleSandboxLoaderScript(): string {
       if (spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@/')) {
         var resolved = resolveModulePath(fromPath, spec);
         if (resolved) {
-          var lowerKeys = Object.keys(blobUrlByPath);
           var candidates = [resolved, resolved + '.tsx', resolved + '.ts', resolved + '.jsx', resolved + '.js', resolved + '/index.tsx', resolved + '/index.ts'];
           for (var i = 0; i < candidates.length; i++) {
             var hit = blobUrlByPath[candidates[i].toLowerCase()];
             if (hit) return prefix + quote + hit + quote;
           }
         }
+        return full;
       }
-      // Fallback unknown package to empty module blob if needed
+      // Dynamic fallback Blob ES-module stub for unknown bare npm specifiers (clsx, tailwind-merge, date-fns, etc.)
+      if (!/^(https?:|blob:|data:|\\/)/i.test(spec)) {
+        var stubUrl = createFallbackPkgStub(spec, jsCode, pkgUrls);
+        return prefix + quote + stubUrl + quote;
+      }
       return full;
     });
     return out;
@@ -553,9 +637,9 @@ function buildEsModuleSandboxLoaderScript(): string {
             'if (!window.__AVERIA_APP__) { window.__AVERIA_APP__ = $1; }'
           );
         }
-        // Transform TSX/TS -> clean ES module JS (preserving import/export!)
+        // Transform TSX/TS -> clean ES module JS using classic JSX runtime (no unresolved react/jsx-runtime)
         var transformed = window.Babel.transform(source, {
-          presets: ['react', 'typescript'],
+          presets: [['react', { runtime: 'classic' }], 'typescript'],
           filename: mod.path
         }).code || '';
 
@@ -658,9 +742,16 @@ export function buildPreviewSandboxHtml(options: PreviewSandboxOptions): string 
   doc = doc.replace(/<script[^>]*data-file=["'][^"']+["'][^>]*>[\s\S]*?<\/script>/gi, '');
   doc = doc.replace(/<script[^>]*data-averia-[^>]*>[\s\S]*?<\/script>/gi, '');
   doc = doc.replace(/<script[^>]*type=["']text\/babel["'][^>]*>[\s\S]*?<\/script>/gi, '');
-  doc = doc.replace(/<script[^>]*src=["'](?:\.\/|\.\.\/|src\/|js\/)?[^"']+\.(?:js|jsx|ts|tsx)["'][^>]*>\s*<\/script>/gi, '');
-  doc = doc.replace(/<link[^>]*href=["'](?:\.\/)?src\/styles\.css["'][^>]*>/gi, '');
+  doc = doc.replace(/<script[^>]*src=["'](?:\.\/|\.\.\/|\/|src\/|js\/)?[^"']+\.(?:js|jsx|ts|tsx)["'][^>]*>\s*<\/script>/gi, '');
+  doc = doc.replace(/<link[^>]*href=["'](?:\.\/|\/)?src\/[^"']+["'][^>]*>/gi, '');
   doc = doc.replace(/<style[^>]*data-averia-css=["']true["'][^>]*>[\s\S]*?<\/style>/gi, '');
+  // Remove hard-coded debug top <header> banner (e.g. Vite JSX Runtime Engine: RESOLVED...)
+  doc = doc.replace(/<header[^>]*>[\s\S]*?(?:Vite JSX Runtime Engine|JSX Runtime Engine:\s*RESOLVED)[\s\S]*?<\/header>/gi, '');
+  // If user app modules define their own <Navbar /> / <header> / <nav>, strip static shell <header> to prevent double headers
+  const hasAppNavbar = jsModules.some(m => /<(?:Navbar|Header|nav|header)\b/i.test(m.content || ''));
+  if (hasAppNavbar) {
+    doc = doc.replace(/<header\b[^>]*>[\s\S]*?<\/header>/gi, '');
+  }
 
   // Ensure #app mount point exists and is clean
   doc = doc.replace(/<main\s+id=["']app["'][^>]*>[\s\S]*?<\/main>/gi, '<main id="app" class="flex-1 w-full min-h-screen"></main>');

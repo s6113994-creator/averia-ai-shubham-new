@@ -1,6 +1,8 @@
 import {
+  classifyGenesisIntent,
   ensureCanonicalFileExtension,
   GenesisManifest,
+  GenesisProjectFile,
   GenesisRouteManifestEntry,
   streamGeminiPromptWithPool,
 } from '@/lib/genesisDirectEngine';
@@ -226,17 +228,74 @@ function buildPromptSpecificTasks(params: {
   return tasks;
 }
 
+function extractExistingWorkspaceMetadata(existingFiles: GenesisProjectFile[] = []): {
+  appTitle?: string;
+  routes?: GenesisRouteManifestEntry[];
+  collections?: string[];
+  isGame?: boolean;
+  userGoal?: string;
+} {
+  const manifestFile = existingFiles.find(f => f.path.toLowerCase() === 'manifest.json');
+  if (manifestFile) {
+    try {
+      const parsed = JSON.parse(manifestFile.content);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          appTitle: typeof parsed.appTitle === 'string' && parsed.appTitle.trim() ? parsed.appTitle.trim() : undefined,
+          routes: Array.isArray(parsed.routes) && parsed.routes.length > 0 ? parsed.routes : undefined,
+          collections: Array.isArray(parsed.collections) && parsed.collections.length > 0 ? parsed.collections : undefined,
+          isGame: typeof parsed.isGame === 'boolean' ? parsed.isGame : undefined,
+          userGoal: typeof parsed.userGoal === 'string' && parsed.userGoal.trim() ? parsed.userGoal.trim() : undefined,
+        };
+      }
+    } catch {}
+  }
+
+  const indexFile = existingFiles.find(f => /(^|\/)index\.html$/i.test(f.path));
+  const titleMatch = indexFile?.content?.match(/<title>([^<]+)<\/title>/i);
+  const dataSdkFile = existingFiles.find(f => /dataSdk\.(ts|js)$/i.test(f.path));
+  const collectionsMatch = dataSdkFile?.content?.match(/DEFAULT_SEEDS[^=]*=\s*(\{[\s\S]*?\});/);
+  let collections: string[] | undefined;
+  if (collectionsMatch) {
+    try {
+      collections = Object.keys(JSON.parse(collectionsMatch[1]));
+    } catch {}
+  }
+
+  return {
+    appTitle: titleMatch?.[1]?.trim() || undefined,
+    collections,
+  };
+}
+
 export function buildPromptDrivenFallbackPlan(params: {
   userPrompt: string;
   workspaceFileTree?: string[];
+  existingFiles?: GenesisProjectFile[];
   folderName?: string | null;
   isFollowUpEdit?: boolean;
 }): GenesisDynamicPlan {
-  const appTitle = sanitizePromptForTitle(params.userPrompt);
-  const existingTree = params.workspaceFileTree || [];
-  const hasExistingProject = existingTree.some(p => /HomePage\.tsx|AppPages\.tsx|index\.html/i.test(p));
-  const isEditMode = Boolean(params.isFollowUpEdit && hasExistingProject);
-  const { domain, isGame, routes, collections } = detectDomainAndRoutes(params.userPrompt);
+  const existingTree = params.workspaceFileTree || (params.existingFiles || []).map(f => f.path);
+  const intent = classifyGenesisIntent({
+    userPrompt: params.userPrompt,
+    workspaceFiles: params.existingFiles,
+    workspaceFileTree: existingTree,
+    isFollowUpEdit: params.isFollowUpEdit,
+  });
+
+  const existingMeta = extractExistingWorkspaceMetadata(params.existingFiles);
+  const isEditMode = Boolean(intent.isRepairOrEdit && (intent.hasExistingWorkspace || params.isFollowUpEdit));
+
+  const rawAppTitle = isEditMode && existingMeta.appTitle
+    ? existingMeta.appTitle
+    : (isEditMode ? (params.folderName || 'Workspace App') : sanitizePromptForTitle(params.userPrompt));
+  const appTitle = rawAppTitle;
+
+  const detected = detectDomainAndRoutes(isEditMode && existingMeta.userGoal ? existingMeta.userGoal : params.userPrompt);
+  const domain = detected.domain;
+  const isGame = isEditMode && typeof existingMeta.isGame === 'boolean' ? existingMeta.isGame : detected.isGame;
+  const routes = isEditMode && existingMeta.routes ? existingMeta.routes : detected.routes;
+  const collections = isEditMode && existingMeta.collections ? existingMeta.collections : detected.collections;
 
   const components = ['src/components/ui.tsx'];
   const dataLayer = ['schema.sql', 'server/index.ts', 'src/lib/dataSdk.ts', 'src/lib/engine.ts'];
@@ -246,13 +305,15 @@ export function buildPromptDrivenFallbackPlan(params: {
 
   const lower = (params.userPrompt || '').toLowerCase();
   const patchTargets = isEditMode
-    ? Array.from(new Set([
-        ...( /\b(style|css|theme|color|dark|light|font|spacing)\b/i.test(lower) ? ['src/styles.css', 'src/components/ui.tsx'] : [] ),
-        ...( /\b(data|db|database|supabase|seed|store|auth|cart|order|crud)\b/i.test(lower) ? ['src/lib/dataSdk.ts', 'src/lib/engine.ts'] : [] ),
-        ...( /\b(route|nav|menu|header|sidebar|link)\b/i.test(lower) ? ['src/router.tsx', 'index.html'] : [] ),
-        'src/pages/HomePage.tsx',
-        'src/pages/AppPages.tsx',
-      ]))
+    ? (intent.detectedErrorFiles.length > 0
+        ? intent.detectedErrorFiles
+        : Array.from(new Set([
+            ...( /\b(style|css|theme|color|dark|light|font|spacing)\b/i.test(lower) ? ['src/styles.css', 'src/components/ui.tsx'] : [] ),
+            ...( /\b(data|db|database|supabase|seed|store|auth|cart|order|crud)\b/i.test(lower) ? ['src/lib/dataSdk.ts', 'src/lib/engine.ts'] : [] ),
+            ...( /\b(route|nav|menu|header|sidebar|link)\b/i.test(lower) ? ['src/router.tsx', 'index.html'] : [] ),
+            'src/pages/HomePage.tsx',
+            'src/pages/AppPages.tsx',
+          ])))
     : [...dataLayer, ...styles, ...components, ...entry, ...viewFiles];
 
   const requiredFiles = Array.from(new Set([...dataLayer, ...styles, ...components, ...entry, ...viewFiles]));
@@ -268,12 +329,12 @@ export function buildPromptDrivenFallbackPlan(params: {
   return {
     appTitle,
     summary: isEditMode
-      ? `Targeted update for ${appTitle} (${patchTargets.length} files)`
+      ? `Targeted ${intent.mode === 'error-repair' ? 'repair' : 'update'} for ${appTitle} (${patchTargets.length} file${patchTargets.length === 1 ? '' : 's'})`
       : `Full-stack ${domain} application for ${appTitle}`,
     tasks,
     manifest: {
       appTitle,
-      userGoal: params.userPrompt.slice(0, 240),
+      userGoal: (isEditMode && existingMeta.userGoal ? existingMeta.userGoal : params.userPrompt).slice(0, 240),
       domain,
       isGame,
       isEditMode,
@@ -316,17 +377,31 @@ function parsePlannerJson(rawText: string): any | null {
 export async function runGenesisDynamicPlanner(params: {
   userPrompt: string;
   workspaceFileTree?: string[];
+  existingFiles?: GenesisProjectFile[];
   folderName?: string | null;
   availableKeys?: string[];
   isFollowUpEdit?: boolean;
   signal?: AbortSignal;
 }): Promise<GenesisDynamicPlan> {
+  const intent = classifyGenesisIntent({
+    userPrompt: params.userPrompt,
+    workspaceFiles: params.existingFiles,
+    workspaceFileTree: params.workspaceFileTree,
+    isFollowUpEdit: params.isFollowUpEdit,
+  });
+
   const fallback = buildPromptDrivenFallbackPlan({
     userPrompt: params.userPrompt,
     workspaceFileTree: params.workspaceFileTree,
+    existingFiles: params.existingFiles,
     folderName: params.folderName,
-    isFollowUpEdit: params.isFollowUpEdit,
+    isFollowUpEdit: params.isFollowUpEdit || intent.isRepairOrEdit,
   });
+
+  // Never invoke full-app planner when repairing an existing workspace error trace
+  if (intent.mode === 'error-repair' && fallback.manifest.isEditMode) {
+    return fallback;
+  }
 
   const keys = params.availableKeys || [];
   if (keys.length === 0) {
@@ -462,29 +537,37 @@ Follow-up Edit Mode: ${fallback.manifest.isEditMode ? 'YES (prefer surgical patc
       'src/pages/AppPages.tsx',
     ]));
 
-    const collections = Array.isArray(parsed.collections) && parsed.collections.length > 0
-      ? parsed.collections.map((c: any) => String(c).toLowerCase().replace(/[^a-z0-9_]/g, '')).filter(Boolean).slice(0, 6)
-      : fallback.manifest.collections;
+    const preservedTitle = fallback.manifest.isEditMode
+      ? fallback.appTitle
+      : (typeof parsed.appTitle === 'string' && parsed.appTitle.trim().length > 1
+          ? sanitizePromptForTitle(parsed.appTitle)
+          : fallback.appTitle);
+
+    const preservedCollections = fallback.manifest.isEditMode
+      ? fallback.manifest.collections
+      : (Array.isArray(parsed.collections) && parsed.collections.length > 0
+          ? parsed.collections.map((c: any) => String(c).toLowerCase().replace(/[^a-z0-9_]/g, '')).filter(Boolean).slice(0, 6)
+          : fallback.manifest.collections);
 
     return {
-      appTitle,
+      appTitle: preservedTitle,
       summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : fallback.summary,
       tasks: normalizedTasks.length >= 2 ? normalizedTasks : fallback.tasks,
       manifest: {
-        appTitle,
-        userGoal: params.userPrompt.slice(0, 240),
+        appTitle: preservedTitle,
+        userGoal: fallback.manifest.isEditMode ? fallback.manifest.userGoal : params.userPrompt.slice(0, 240),
         domain: typeof parsed.domain === 'string' ? parsed.domain : fallback.manifest.domain,
         isGame: typeof parsed.isGame === 'boolean' ? parsed.isGame : fallback.manifest.isGame,
         isEditMode: fallback.manifest.isEditMode,
         mountId: 'app',
-        routes: normalizedRoutes,
+        routes: fallback.manifest.isEditMode ? fallback.manifest.routes : normalizedRoutes,
         components,
         dataLayer,
         styles,
         entry,
-        patchTargets,
+        patchTargets: fallback.manifest.isEditMode ? fallback.manifest.patchTargets : patchTargets,
         requiredFiles,
-        collections,
+        collections: preservedCollections,
       },
       plannerSource: 'gemini-json',
     };

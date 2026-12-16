@@ -339,12 +339,37 @@ export async function listCheckpoints(projectId: string): Promise<WorkspaceCheck
   return [];
 }
 
+function assertSyncSafeFiles(files: GenesisProjectFile[]): void {
+  const Babel = typeof globalThis !== 'undefined' ? (globalThis as any).Babel : null;
+  for (const f of files) {
+    const clean = ensureCanonicalFileExtension(f.path, f.content);
+    const lower = clean.toLowerCase();
+    if (lower.endsWith('.json')) {
+      try {
+        JSON.parse(f.content || '');
+      } catch (err: any) {
+        throw new Error(`Sync blocked: invalid JSON in ${clean} (${err?.message || 'parse error'})`);
+      }
+    } else if (Babel && typeof Babel.transform === 'function' && /\.(js|jsx|ts|tsx)$/i.test(lower) && !lower.endsWith('.d.ts')) {
+      try {
+        Babel.transform(f.content || '', {
+          presets: [['react', { runtime: 'classic' }], 'typescript'],
+          filename: clean,
+        });
+      } catch (err: any) {
+        throw new Error(`Sync blocked: Babel syntax/truncation error in ${clean} (${err?.message || 'syntax error'})`);
+      }
+    }
+  }
+}
+
 export async function saveCheckpoint(params: {
   projectId: string;
   label: string;
   files: GenesisProjectFile[];
   plan?: GenesisDynamicPlan | null;
 }): Promise<WorkspaceCheckpoint> {
+  assertSyncSafeFiles(params.files);
   const checkpoint: WorkspaceCheckpoint = {
     id: `chk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     projectId: params.projectId,
@@ -413,6 +438,7 @@ export async function syncVfsToLocalFolder(
   files: GenesisProjectFile[],
   bundledPreviewHtml?: string
 ): Promise<string[]> {
+  assertSyncSafeFiles(files);
   const written: string[] = [];
   for (const f of files) {
     const canonical = ensureCanonicalFileExtension(f.path, f.content);
