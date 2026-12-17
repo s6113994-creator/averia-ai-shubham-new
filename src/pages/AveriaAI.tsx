@@ -44,6 +44,9 @@ import {
   clearCustomGeminiKey,
   maskGeminiKey,
   GEMINI_CASCADE_MODELS,
+  KNOWN_GEMINI_MODELS,
+  fetchAvailableModelsForCustomKey,
+  AveriaCustomKeyModel,
   GENESIS_SWARM_BATCHES,
   GenesisBatchDefinition,
   runSwarmConcurrencyPool,
@@ -2921,15 +2924,31 @@ export default function AveriaAI() {
   const [showCustomKeyPlain, setShowCustomKeyPlain] = useState(false);
   const [customKeyError, setCustomKeyError] = useState<string | null>(null);
   const [detectedKeysCount, setDetectedKeysCount] = useState(0);
+  const [customKeyModels, setCustomKeyModels] = useState<AveriaCustomKeyModel[]>(KNOWN_GEMINI_MODELS);
+  const [selectedCustomGeminiModel, setSelectedCustomGeminiModel] = useState<string>(() => {
+    try { return localStorage.getItem('averia.genesis.customModel.v1') || 'gemini-4-neon'; } catch { return 'gemini-4-neon'; }
+  });
+  const [loadingCustomModels, setLoadingCustomModels] = useState(false);
   const [supabaseConnecting, setSupabaseConnecting] = useState(false);
   const [supabaseError, setSupabaseError] = useState<string | null>(null);
 
   const refreshDetectedKeys = useCallback(async () => {
     try {
-      setActiveCustomKey(getCustomGeminiKey());
+      const ck = getCustomGeminiKey();
+      setActiveCustomKey(ck);
       const keys = await getAllAvailableGeminiKeys(supabase);
       setDetectedKeysCount(keys.length);
-    } catch {}
+      if (ck) {
+        setLoadingCustomModels(true);
+        const fetched = await fetchAvailableModelsForCustomKey(ck);
+        setCustomKeyModels(fetched);
+        setLoadingCustomModels(false);
+      } else {
+        setCustomKeyModels(KNOWN_GEMINI_MODELS);
+      }
+    } catch {
+      setLoadingCustomModels(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -4331,6 +4350,7 @@ export default function AveriaAI() {
         clearQuarantinedKeys();
 
         // 1. Runtime Prompt-Driven Dynamic Planner (with Intent Classifier)
+        const activePreferredModel = activeCustomKey ? selectedCustomGeminiModel : undefined;
         const plan = await runGenesisDynamicPlanner({
           userPrompt: textContent,
           workspaceFileTree: vfsRef.current.listPaths().length > 0
@@ -4339,6 +4359,7 @@ export default function AveriaAI() {
           existingFiles: vfsRef.current.listFiles(),
           folderName: localFolderName,
           availableKeys,
+          preferredModel: activePreferredModel,
           isFollowUpEdit: intentClassification.isRepairOrEdit || hasExistingFiles,
           signal: abortController.signal,
         });
@@ -4394,6 +4415,7 @@ export default function AveriaAI() {
           vfs: vfsRef.current,
           sharedContract: contract,
           availableKeys,
+          preferredModel: activePreferredModel,
           rawUserPrompt: textContent,
           signal: abortController.signal,
           onWorkerProgress: (ev) => {
@@ -4417,6 +4439,9 @@ export default function AveriaAI() {
           vfs: vfsRef.current,
           plan,
           availableKeys,
+          survivor: activePreferredModel && availableKeys[0]
+            ? { apiKey: availableKeys[0], model: activePreferredModel }
+            : undefined,
           createdOrUpdatedPaths: orchResult.createdOrUpdatedPaths,
           patchedPaths: orchResult.patchedPaths,
           mode: orchResult.mode,
@@ -5239,6 +5264,39 @@ export default function AveriaAI() {
                                   )}
                                 </button>
                               ))}
+                              <div className="px-3 py-1.5 mt-1 border-t border-white/[0.06] flex items-center justify-between">
+                                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
+                                  {activeCustomKey ? 'Custom Key Gemini Model' : 'Latest Gemini Models'}
+                                </p>
+                                {loadingCustomModels && <span className="text-[10px] text-indigo-400">Loading...</span>}
+                              </div>
+                              <div className="max-h-44 overflow-y-auto space-y-0.5">
+                                {customKeyModels.map(gm => (
+                                  <button
+                                    key={gm.id}
+                                    type="button"
+                                    data-compact-pill
+                                    onClick={() => {
+                                      setSelectedCustomGeminiModel(gm.id);
+                                      try { localStorage.setItem('averia.genesis.customModel.v1', gm.id); } catch {}
+                                      setSelectedModel('genesis');
+                                      setGenesisMode('task');
+                                      setShowModelMenu(false);
+                                      toast.success(`Selected ${gm.label}`);
+                                    }}
+                                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left transition-colors ${selectedCustomGeminiModel === gm.id ? 'bg-indigo-500/20 text-white' : 'hover:bg-white/[0.06]'}`}
+                                  >
+                                    <div className="flex-1 min-w-0">
+                                      <div className="font-medium text-[11px] text-foreground flex items-center gap-1.5">
+                                        <span className="truncate">{gm.label}</span>
+                                        {gm.isLatest && <span className="px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-semibold">NEW</span>}
+                                      </div>
+                                      <div className="text-[10px] text-muted-foreground truncate">{gm.id}</div>
+                                    </div>
+                                    {selectedCustomGeminiModel === gm.id && <Check className="h-3 w-3 text-indigo-400 shrink-0" />}
+                                  </button>
+                                ))}
+                              </div>
                             </motion.div>
                           </>
                         )}
@@ -5829,6 +5887,41 @@ export default function AveriaAI() {
                                         )}
                                       </button>
                                     ))}
+                                    <div className="px-3 py-1.5 mt-1 border-t border-white/[0.06] flex items-center justify-between">
+                                      <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
+                                        {activeCustomKey ? 'Custom Key Gemini Model' : 'Latest Gemini Models'}
+                                      </p>
+                                      {loadingCustomModels && <span className="text-[10px] text-indigo-400">Loading...</span>}
+                                    </div>
+                                    <div className="max-h-44 overflow-y-auto space-y-0.5">
+                                      {customKeyModels.map(gm => (
+                                        <button
+                                          key={gm.id}
+                                          type="button"
+                                          data-compact-pill
+                                          onClick={() => {
+                                            setSelectedCustomGeminiModel(gm.id);
+                                            try { localStorage.setItem('averia.genesis.customModel.v1', gm.id); } catch {}
+                                            setSelectedModel('genesis');
+                                            setGenesisMode('task');
+                                            setShowModelMenu(false);
+                                            toast.success(`Selected ${gm.label}`);
+                                          }}
+                                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left transition-colors ${selectedCustomGeminiModel === gm.id ? 'bg-indigo-500/20 text-white' : 'hover:bg-white/[0.06]'}`}
+                                        >
+                                          <div className="flex-1 min-w-0">
+                                            <div className="font-medium text-[11px] text-foreground flex items-center gap-1.5">
+                                              <span className="truncate">{gm.label}</span>
+                                              {gm.isLatest && <span className="px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-semibold">NEW</span>}
+                                            </div>
+                                            <div className="text-[10px] text-muted-foreground truncate">{gm.id}</div>
+                                          </div>
+                                          {selectedCustomGeminiModel === gm.id && (
+                                            <Check className="h-3 w-3 text-indigo-400 shrink-0" />
+                                          )}
+                                        </button>
+                                      ))}
+                                    </div>
                                   </motion.div>
                                 </>
                               )}
@@ -6004,6 +6097,7 @@ export default function AveriaAI() {
                                   setActiveCustomKey(null);
                                   setCustomKeysInput('');
                                   setCustomKeyError(null);
+                                  setCustomKeyModels(KNOWN_GEMINI_MODELS);
                                   getAllAvailableGeminiKeys(supabase).then(all => {
                                     setDetectedKeysCount(all.length);
                                     toast.info(`Custom key removed. Reverted to default ${all.length}-key swarm pool.`);
@@ -6044,7 +6138,7 @@ export default function AveriaAI() {
                           <Button variant="outline" size="sm" onClick={() => setShowApiKeysModal(false)}>Cancel</Button>
                           <Button
                             size="sm"
-                            onClick={() => {
+                            onClick={async () => {
                               const saved = saveCustomGeminiKey(customKeysInput);
                               if (!saved.ok) {
                                 setCustomKeyError(saved.error || 'Invalid Gemini API key.');
@@ -6055,9 +6149,15 @@ export default function AveriaAI() {
                               setActiveCustomKey(savedKey);
                               setCustomKeysInput('');
                               setCustomKeyError(null);
+                              if (savedKey) {
+                                setLoadingCustomModels(true);
+                                const fetched = await fetchAvailableModelsForCustomKey(savedKey);
+                                setCustomKeyModels(fetched);
+                                setLoadingCustomModels(false);
+                              }
                               getAllAvailableGeminiKeys(supabase).then(all => {
                                 setDetectedKeysCount(all.length);
-                                toast.success('Custom Gemini API key saved & active');
+                                toast.success('Custom Gemini API key saved & models loaded');
                               });
                               setShowApiKeysModal(false);
                             }}

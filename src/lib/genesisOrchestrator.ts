@@ -801,12 +801,13 @@ export async function orchestrateGenesisBuild(params: {
   vfs: WorkspaceVfs;
   sharedContract: string;
   availableKeys: string[];
+  preferredModel?: string;
   rawUserPrompt?: string;
   signal?: AbortSignal;
   onWorkerProgress?: (ev: OrchestratorProgressEvent) => void;
   onLog?: (entry: { from: string; to: string; action: string; icon: string }) => void;
 }): Promise<OrchestrationResult> {
-  const { plan, vfs, sharedContract, availableKeys, rawUserPrompt, signal, onWorkerProgress, onLog } = params;
+  const { plan, vfs, sharedContract, availableKeys, preferredModel, rawUserPrompt, signal, onWorkerProgress, onLog } = params;
   const modelsUsed = new Set<string>();
   let totalBytes = 0;
   const createdOrUpdatedPaths = new Set<string>();
@@ -865,6 +866,7 @@ If a file needs extensive rewriting or doesn't exist yet, emit ===FILE: <exact-f
 Only touch files needed for the user's request. Maintain valid TypeScript/TSX, balanced braces, and immutable React state.`,
         userPrompt: `User Change / Repair Request: ${userRequest}\n\nExisting Target Files:\n${targetFilesContext}`,
         availableKeys,
+        preferredModel,
         keySlot: 0,
         maxOutputTokens: 12288,
         temperature: 0.15,
@@ -1018,6 +1020,7 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
             systemInstruction: prompts.system,
             userPrompt: prompts.user,
             availableKeys,
+            preferredModel,
             keySlot: worker.keySlot,
             maxOutputTokens: 16384,
             temperature: 0.2,

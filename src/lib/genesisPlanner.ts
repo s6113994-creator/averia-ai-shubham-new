@@ -388,6 +388,7 @@ export async function runGenesisDynamicPlanner(params: {
   existingFiles?: GenesisProjectFile[];
   folderName?: string | null;
   availableKeys?: string[];
+  preferredModel?: string;
   isFollowUpEdit?: boolean;
   signal?: AbortSignal;
 }): Promise<GenesisDynamicPlan> {
@@ -458,6 +459,7 @@ Follow-up Edit Mode: ${fallback.manifest.isEditMode ? 'YES (prefer surgical patc
       systemInstruction,
       userPrompt: userMessage,
       availableKeys: keys,
+      preferredModel: params.preferredModel,
       keySlot: 0,
       maxOutputTokens: 2048,
       temperature: 0.15,

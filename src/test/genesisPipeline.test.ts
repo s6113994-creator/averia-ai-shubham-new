@@ -11,6 +11,8 @@ import {
   runGenesisVerifyAndAutoRepairLoop,
   validateCustomGeminiKey,
   maskGeminiKey,
+  KNOWN_GEMINI_MODELS,
+  fetchAvailableModelsForCustomKey,
 } from '@/lib/genesisDirectEngine';
 import {
   buildPromptDrivenFallbackPlan,
@@ -345,5 +347,47 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     const goodKey = 'AIzaSyD1234567890abcdefghijklmnopqrstuvwx';
     expect(validateCustomGeminiKey(goodKey).valid).toBe(true);
     expect(maskGeminiKey(goodKey)).toBe('••••••••••••uvwx');
+  });
+
+  it('does NOT flag TypeScript generics like React.FC<TabsProps> as unclosed JSX tags and fetches custom key models', async () => {
+    const validUiTsx = `import React from 'react';
+export interface TabsProps { tabs: string[]; active: string; }
+export const Tabs: React.FC<TabsProps> = ({ tabs, active }) => {
+  const [selected, setSelected] = React.useState<string>(active);
+  return <div className="flex gap-2">{tabs.map(t => <button key={t} onClick={() => setSelected(t)}>{t}</button>)}</div>;
+};
+window.UI = { Tabs };`;
+    const gate = runPreSyncValidationGate({
+      files: [{ path: 'src/components/ui.tsx', content: validUiTsx }],
+    });
+    expect(gate.ok).toBe(true);
+    expect(gate.errors).toHaveLength(0);
+
+    // Verify new models exist in KNOWN_GEMINI_MODELS
+    const modelIds = KNOWN_GEMINI_MODELS.map(m => m.id);
+    expect(modelIds).toContain('gemini-4-neon');
+    expect(modelIds).toContain('gemini-4-carbon');
+    expect(modelIds).toContain('gemini-4-hydrogen');
+    expect(modelIds).toContain('gemini-4-argon');
+    expect(modelIds).toContain('gemini-3.8-flash');
+    expect(modelIds).toContain('gemini-3.7-flash');
+    expect(modelIds).toContain('gemini-3.6-flash');
+    expect(modelIds).toContain('gemini-3.1-pro');
+
+    // Verify dynamic fetchAvailableModelsForCustomKey
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    const fetched = await fetchAvailableModelsForCustomKey('AIzaSyD1234567890abcdefghijklmnopqrstuvwx');
+    expect(fetched.some(m => m.id === 'gemini-4-neon')).toBe(true);
+    expect(fetched.some(m => m.id === 'gemini-3.8-flash')).toBe(true);
   });
 });

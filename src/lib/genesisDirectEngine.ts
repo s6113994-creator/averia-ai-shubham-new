@@ -284,7 +284,14 @@ export function getPrimaryCodeModel(preferredModel?: string): string {
 }
 
 export const GEMINI_CASCADE_MODELS = [
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-hydrogen',
+  'gemini-4-argon',
   'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.1-pro',
   'gemini-2.5-flash',
   'gemini-3.5-flash',
   'gemini-2.5-pro',
@@ -293,6 +300,80 @@ export const GEMINI_CASCADE_MODELS = [
   'gemini-1.5-pro',
   'gemini-1.5-flash',
 ];
+
+export interface AveriaCustomKeyModel {
+  id: string;
+  label: string;
+  desc: string;
+  isLatest?: boolean;
+}
+
+export const KNOWN_GEMINI_MODELS: AveriaCustomKeyModel[] = [
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon', desc: 'Ultra-fast flagship model for real-time app coding', isLatest: true },
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', desc: 'Balanced high-throughput coding & analysis', isLatest: true },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', desc: 'Deep multi-agent architectural reasoning', isLatest: true },
+  { id: 'gemini-4-argon', label: 'Gemini 4 Argon', desc: 'Low-latency synthesis & stream generation', isLatest: true },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', desc: 'Latest 3.8 high-speed code & reasoning model', isLatest: true },
+  { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash', desc: 'Advanced hybrid reasoning & multi-turn agent', isLatest: true },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', desc: 'High-performance rapid coding model', isLatest: true },
+  { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', desc: 'Complex reasoning, math & architectural planning', isLatest: true },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', desc: 'Stable subagent pool standard code model' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', desc: 'Deep debugging & multi-file refactoring' },
+];
+
+/**
+ * Dynamically queries Google API for models available on the user's custom API key.
+ * Calls https://generativelanguage.googleapis.com/v1beta/models?key=<CUSTOM_KEY>
+ * Falls back cleanly to KNOWN_GEMINI_MODELS if fetch fails.
+ */
+export async function fetchAvailableModelsForCustomKey(customKey: string): Promise<AveriaCustomKeyModel[]> {
+  const cleanKey = (customKey || '').trim();
+  if (!cleanKey) return KNOWN_GEMINI_MODELS;
+
+  try {
+    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`, {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (Array.isArray(data?.models) && data.models.length > 0) {
+        const live: AveriaCustomKeyModel[] = [];
+        const seen = new Set<string>();
+
+        for (const m of data.models) {
+          const rawName = String(m.name || '').replace(/^models\//, '');
+          const methods: string[] = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+          if (methods.length > 0 && !methods.includes('generateContent')) continue;
+          if (!rawName.startsWith('gemini')) continue;
+
+          seen.add(rawName);
+          const known = KNOWN_GEMINI_MODELS.find(k => k.id === rawName);
+          live.push({
+            id: rawName,
+            label: known?.label || m.displayName || rawName,
+            desc: known?.desc || m.description || 'Google Gemini Model',
+            isLatest: known?.isLatest || /-(?:4|3\.[6-9]|3\.1)/i.test(rawName),
+          });
+        }
+
+        // Add any known latest models to the top if not returned by list
+        for (const k of KNOWN_GEMINI_MODELS) {
+          if (!seen.has(k.id)) {
+            live.unshift(k);
+            seen.add(k.id);
+          }
+        }
+
+        if (live.length > 0) return live;
+      }
+    }
+  } catch (err) {
+    console.warn('[Genesis] Dynamic custom key models fetch failed, using static list:', err);
+  }
+
+  return KNOWN_GEMINI_MODELS;
+}
 
 // Session cache for live discovered Gemini models
 let discoveredModelsCache: string[] | null = null;
@@ -3847,6 +3928,7 @@ export async function streamGeminiPromptWithPool({
   systemInstruction,
   userPrompt,
   availableKeys,
+  preferredModel,
   keySlot = 0,
   maxOutputTokens = 12288,
   temperature = 0.2,
@@ -3859,6 +3941,7 @@ export async function streamGeminiPromptWithPool({
   systemInstruction: string;
   userPrompt: string;
   availableKeys: string[];
+  preferredModel?: string;
   keySlot?: number;
   maxOutputTokens?: number;
   temperature?: number;
@@ -3884,7 +3967,10 @@ export async function streamGeminiPromptWithPool({
   let lastErrorMsg = '';
 
   const discovered = await discoverSupportedGeminiModels(healthy[currentSlot % healthy.length]);
-  const modelsToTry = discovered.length > 0 ? discovered : GEMINI_CASCADE_MODELS;
+  const baseModels = discovered.length > 0 ? discovered : GEMINI_CASCADE_MODELS;
+  const modelsToTry = preferredModel
+    ? [preferredModel, ...baseModels.filter(m => m !== preferredModel)]
+    : baseModels;
 
   while (attempts < maxAttempts) {
     if (signal?.aborted) {

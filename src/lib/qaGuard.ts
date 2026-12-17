@@ -99,8 +99,10 @@ export function auditUnresolvedImports(files: GenesisProjectFile[]): GenesisVeri
 }
 
 /**
- * Checks balanced brackets, braces, parens, strings, and JSX tags to catch
- * truncated JSX, unclosed tags, or missing brackets even without Babel.
+ * Checks balanced brackets, braces, parens, and strings to catch mid-line truncation.
+ * Uses AST-aware syntax validation (Babel / TypeScript AST) for JSX tags and type annotations
+ * so TypeScript generics (e.g., React.FC<TabsProps>, useState<Item[]>, <T>) are never flagged
+ * as unclosed JSX tags.
  */
 function checkJsxAndBracketBalance(filePath: string, content: string): GenesisVerifyError[] {
   const errs: GenesisVerifyError[] = [];
@@ -178,22 +180,31 @@ function checkJsxAndBracketBalance(filePath: string, content: string): GenesisVe
     });
   }
 
-  // JSX tag balance check for .tsx/.jsx
-  if (/\.(tsx|jsx)$/i.test(filePath)) {
+  // Fallback JSX tag balance check ONLY when neither TypeScript AST nor Babel AST is available
+  // Strictly skips TypeScript generics (ending in Props, State, Context, Type, etc., or preceded by identifier/type annotations)
+  const Babel = typeof globalThis !== 'undefined' ? (globalThis as any).Babel : null;
+  const tsGlobal = typeof globalThis !== 'undefined' ? ((globalThis as any).ts || (globalThis as any).TypeScript) : null;
+  if (!Babel && !tsGlobal && /\.(tsx|jsx)$/i.test(filePath)) {
     const tagStack: string[] = [];
     const voidTags = new Set(['img', 'input', 'br', 'hr', 'meta', 'link', 'source', 'path', 'circle', 'rect', 'line', 'polygon']);
-    // Strip strings/comments roughly before tag scan
     const stripped = content
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/.*$/gm, '')
-      .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
-    const tagRe = /<\/?([A-Za-z][A-Za-z0-9_.]*)(?:\s[^<>]*?)?(\/?)>/g;
+      .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""')
+      .replace(/\b(?:interface|type)\s+[A-Za-z0-9_$]+[\s\S]*?(?:;|\n(?=[a-z#\n\r]|\*\/|$|\}))/g, '')
+      .replace(/:\s*React\.[A-Za-z0-9_$]+<[^>]+>/g, '')
+      .replace(/<[A-Za-z0-9_$]*(?:Props|State|Context|Type|Config|Params|Record|Event)>/g, '')
+      .replace(/<[A-Z]>/g, '')
+      .replace(/<(?:string|number|boolean|any|unknown|never|void)>/g, '');
+
+    const tagRe = /<\/?([a-z][a-z0-9_-]*|[A-Z][A-Za-z0-9_]*)(?:\s[^<>]*?)?(\/?)>/g;
     let m: RegExpExecArray | null;
     while ((m = tagRe.exec(stripped)) !== null) {
       const full = m[0];
       const tagName = m[1];
       const selfClosing = m[2] === '/';
       if (selfClosing || voidTags.has(tagName.toLowerCase())) continue;
+      if (tagName.endsWith('Props') || tagName.endsWith('State') || tagName.endsWith('Context') || tagName.length === 1) continue;
       if (full.startsWith('</')) {
         if (tagStack.length > 0 && tagStack[tagStack.length - 1] === tagName) {
           tagStack.pop();
@@ -216,12 +227,20 @@ function checkJsxAndBracketBalance(filePath: string, content: string): GenesisVe
 }
 
 /**
- * Build-time Babel AST, balanced-brace/JSX, JSON, and SQL completeness gate.
+ * Build-time Babel AST, TypeScript AST, balanced-brace/JSX, JSON, and SQL completeness gate.
  * Runs before any generated or repaired files are synced to VFS, local disk, or Version Checkpoints.
  */
 export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): GenesisVerifyError[] {
   const errors: GenesisVerifyError[] = [];
   const Babel = typeof globalThis !== 'undefined' ? (globalThis as any).Babel : null;
+  let tsCompiler: any = null;
+  try {
+    if (typeof globalThis !== 'undefined' && ((globalThis as any).ts || (globalThis as any).TypeScript)) {
+      tsCompiler = (globalThis as any).ts || (globalThis as any).TypeScript;
+    } else if (typeof window === 'undefined' && typeof require === 'function') {
+      tsCompiler = require('typescript');
+    }
+  } catch {}
 
   for (const file of files) {
     const cleanPath = ensureCanonicalFileExtension(file.path, file.content);
@@ -234,6 +253,45 @@ export function validateBuildTimeAstAndSyntaxGate(files: GenesisProjectFile[]): 
         errors.push(...structural.structuredErrors);
       }
       errors.push(...checkJsxAndBracketBalance(cleanPath, file.content || ''));
+
+      // 1. TypeScript AST parser check (understands TSX generics like React.FC<TabsProps> and unclosed JSX tags)
+      if (tsCompiler && typeof tsCompiler.createSourceFile === 'function') {
+        try {
+          const isJsx = /\.(tsx|jsx)$/i.test(lower);
+          const sf = tsCompiler.createSourceFile(
+            cleanPath,
+            file.content || '',
+            tsCompiler.ScriptTarget.Latest,
+            true,
+            isJsx ? tsCompiler.ScriptKind.TSX : tsCompiler.ScriptKind.TS
+          );
+          if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) {
+            for (const diag of sf.parseDiagnostics) {
+              const pos = typeof sf.getLineAndCharacterOfPosition === 'function' && typeof diag.start === 'number'
+                ? sf.getLineAndCharacterOfPosition(diag.start)
+                : { line: 0, character: 0 };
+              const msg = typeof diag.messageText === 'string'
+                ? diag.messageText
+                : (diag.messageText?.messageText || 'TypeScript syntax error');
+              errors.push({
+                file: cleanPath,
+                line: pos.line + 1,
+                message: `${msg} (col ${pos.character + 1})`,
+                rule: 'typescript-ast-gate',
+              });
+            }
+          }
+        } catch (tsErr: any) {
+          errors.push({
+            file: cleanPath,
+            line: 1,
+            message: tsErr?.message || 'TypeScript AST parser error',
+            rule: 'typescript-ast-gate',
+          });
+        }
+      }
+
+      // 2. Babel AST transform check (when Babel is available in environment)
       if (Babel && typeof Babel.transform === 'function') {
         try {
           Babel.transform(file.content || '', {
