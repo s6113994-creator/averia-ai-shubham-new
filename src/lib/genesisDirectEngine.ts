@@ -544,18 +544,19 @@ export function saveCustomGeminiKeys(keys: string[]): void {
 }
 
 /**
- * Validate a single optional Google AI Studio Gemini API key (`AIza...`, length >= 35).
+ * Validate a single optional Google AI Studio Gemini API key (`AIza...` or `AQ....`, length >= 30).
  */
 export function validateCustomGeminiKey(rawKey: string): { valid: boolean; cleanKey: string; error?: string } {
   const cleanKey = (rawKey || '').trim();
   if (!cleanKey) {
     return { valid: false, cleanKey, error: 'Please enter a Google AI Studio Gemini API key.' };
   }
-  if (!cleanKey.startsWith('AIza') || cleanKey.length < 35) {
+  const hasValidPrefix = cleanKey.startsWith('AIza') || cleanKey.startsWith('AQ.');
+  if (!hasValidPrefix || cleanKey.length < 30) {
     return {
       valid: false,
       cleanKey,
-      error: 'Invalid Gemini API key format. Key must start with "AIza" and be at least 35 characters.',
+      error: 'Invalid Gemini API key format. Key must start with "AIza" or "AQ." and be at least 30 characters.',
     };
   }
   return { valid: true, cleanKey };
@@ -575,7 +576,7 @@ export function maskGeminiKey(key: string): string {
  */
 export function getCustomGeminiKey(): string | null {
   const keys = getCustomGeminiKeys();
-  const valid = keys.find(k => k.startsWith('AIza') && k.length >= 35);
+  const valid = keys.find(k => validateCustomGeminiKey(k).valid);
   return valid || null;
 }
 

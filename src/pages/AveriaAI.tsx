@@ -6112,7 +6112,7 @@ export default function AveriaAI() {
 
                         <div className="text-xs text-muted-foreground space-y-1.5">
                           <p>
-                            Optional: Paste <strong>1 Google AI Studio Gemini API key</strong> (<code className="text-foreground">AIza...</code>) to override the default pool.
+                            Optional: Paste <strong>1 Gemini API key</strong> (<code className="text-foreground">AIza...</code> or <code className="text-foreground">AQ....</code>, at least 30 characters) to override the default pool.
                           </p>
                           <p>When no custom key is saved, Genesis automatically runs on the built-in 10-key swarm pool.</p>
                         </div>
@@ -6125,7 +6125,7 @@ export default function AveriaAI() {
                               setCustomKeysInput(e.target.value);
                               if (customKeyError) setCustomKeyError(null);
                             }}
-                            placeholder="AIzaSy..."
+                            placeholder="AIzaSy... or AQ...."
                             autoComplete="off"
                             className="w-full h-9 bg-background border border-border rounded-xl px-3 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-indigo-500"
                           />

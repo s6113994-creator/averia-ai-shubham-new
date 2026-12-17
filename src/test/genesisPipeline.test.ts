@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import * as genesisDirectEngine from '@/lib/genesisDirectEngine';
 import {
   ensureCanonicalFileExtension,
   buildGenesisManifestContract,
@@ -24,6 +25,12 @@ import {
 } from '@/lib/workspaceVfs';
 import {
   buildZeroConfigDataSdkRuntimeScript,
+  clearOrchestratorKeyCooldowns,
+  getHealthyOrchestratorKeys,
+  isKeyInCooldown,
+  KEY_429_COOLDOWN_MS,
+  MAX_429_RETRIES,
+  streamWith429CooldownAndRetry,
   validateSupabaseCredentials,
   verifyAndConnectSupabase,
 } from '@/lib/genesisOrchestrator';
@@ -342,10 +349,16 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(realHandshake.ok).toBe(true);
     expect(realHandshake.config?.url).toBe('https://myproject123.supabase.co');
 
-    // Single custom Gemini API key validation & masking
+    // Single custom Gemini API key validation & masking (AIza... or AQ...., length >= 30)
     expect(validateCustomGeminiKey('invalid-key').valid).toBe(false);
+    expect(validateCustomGeminiKey('AIzaTooShort12345').valid).toBe(false);
+    expect(validateCustomGeminiKey('AQ.TooShort12345').valid).toBe(false);
     const goodKey = 'AIzaSyD1234567890abcdefghijklmnopqrstuvwx';
     expect(validateCustomGeminiKey(goodKey).valid).toBe(true);
+    const goodAqKey = 'AQ.Ab8R1234567890abcdefghijklmnopqrst';
+    expect(validateCustomGeminiKey(goodAqKey).valid).toBe(true);
+    expect(validateCustomGeminiKey('AIza' + 'a'.repeat(26)).valid).toBe(true);
+    expect(validateCustomGeminiKey('AQ.' + 'b'.repeat(27)).valid).toBe(true);
     expect(maskGeminiKey(goodKey)).toBe('••••••••••••uvwx');
   });
 
@@ -389,5 +402,60 @@ window.UI = { Tabs };`;
     const fetched = await fetchAvailableModelsForCustomKey('AIzaSyD1234567890abcdefghijklmnopqrstuvwx');
     expect(fetched.some(m => m.id === 'gemini-4-neon')).toBe(true);
     expect(fetched.some(m => m.id === 'gemini-3.8-flash')).toBe(true);
+  });
+
+  it('puts HTTP 429 keys into 60s cooldown and retries on next healthy key up to max 3 retries', async () => {
+    clearOrchestratorKeyCooldowns();
+    expect(KEY_429_COOLDOWN_MS).toBe(60_000);
+    expect(MAX_429_RETRIES).toBe(3);
+
+    const keys = ['AIzaKey1_00000000000000000000000', 'AIzaKey2_00000000000000000000000', 'AIzaKey3_00000000000000000000000', 'AIzaKey4_00000000000000000000000'];
+    const usedKeys: string[] = [];
+
+    const spy = vi.spyOn(genesisDirectEngine, 'streamGeminiPromptWithPool').mockImplementation(async (opts) => {
+      const activeKey = opts.availableKeys[opts.keySlot ?? 0];
+      usedKeys.push(activeKey);
+      if (usedKeys.length <= 2) {
+        const err: any = new Error('HTTP 429: Resource exhausted');
+        err.status = 429;
+        throw err;
+      }
+      return { text: 'ok', modelUsed: 'gemini-2.5-flash', apiKeyUsed: activeKey, keyIndexUsed: 0 };
+    });
+
+    const result = await streamWith429CooldownAndRetry({
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      availableKeys: keys,
+      keySlot: 0,
+    });
+
+    expect(result.text).toBe('ok');
+    expect(usedKeys).toEqual([keys[0], keys[1], keys[2]]);
+    expect(isKeyInCooldown(keys[0])).toBe(true);
+    expect(isKeyInCooldown(keys[1])).toBe(true);
+    expect(isKeyInCooldown(keys[2])).toBe(false);
+    expect(getHealthyOrchestratorKeys(keys)).toEqual([keys[2], keys[3]]);
+
+    // Exhausting max 3 retries (1 initial + 3 retries = 4 calls) throws
+    clearOrchestratorKeyCooldowns();
+    let calls = 0;
+    spy.mockImplementation(async () => {
+      calls++;
+      const err: any = new Error('HTTP 429');
+      err.status = 429;
+      throw err;
+    });
+
+    await expect(
+      streamWith429CooldownAndRetry({
+        systemInstruction: 'sys',
+        userPrompt: 'usr',
+        availableKeys: keys,
+        keySlot: 0,
+      })
+    ).rejects.toThrow(/429/);
+    expect(calls).toBe(4);
+    clearOrchestratorKeyCooldowns();
   });
 });

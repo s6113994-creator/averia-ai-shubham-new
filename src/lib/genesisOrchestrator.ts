@@ -794,6 +794,101 @@ Contract:\n${sharedContract}`;
 }
 
 /**
+ * Per-key 60s cooldown registry for HTTP 429 rate-limit responses in the orchestrator.
+ */
+export const KEY_429_COOLDOWN_MS = 60_000;
+export const MAX_429_RETRIES = 3;
+const orchestratorKeyCooldowns = new Map<string, number>();
+
+export function putKeyInCooldown(apiKey: string, durationMs = KEY_429_COOLDOWN_MS, now = Date.now()): void {
+  if (!apiKey) return;
+  orchestratorKeyCooldowns.set(apiKey, now + durationMs);
+}
+
+export function isKeyInCooldown(apiKey: string, now = Date.now()): boolean {
+  const until = orchestratorKeyCooldowns.get(apiKey);
+  if (!until) return false;
+  if (now >= until) {
+    orchestratorKeyCooldowns.delete(apiKey);
+    return false;
+  }
+  return true;
+}
+
+export function getHealthyOrchestratorKeys(availableKeys: string[], now = Date.now()): string[] {
+  return availableKeys.filter(k => k && !isKeyInCooldown(k, now));
+}
+
+export function clearOrchestratorKeyCooldowns(): void {
+  orchestratorKeyCooldowns.clear();
+}
+
+function isHttp429Error(err: any): boolean {
+  if (!err) return false;
+  if (err.status === 429 || err.code === 429) return true;
+  const msg = String(err?.message || err || '');
+  return /\b429\b|rate\s*limit|too many requests|resource_exhausted/i.test(msg);
+}
+
+export async function streamWith429CooldownAndRetry(
+  params: Omit<Parameters<typeof streamGeminiPromptWithPool>[0], 'availableKeys'> & {
+    availableKeys: string[];
+    maxRetries?: number;
+    cooldownMs?: number;
+    on429Cooldown?: (key: string, retryAttempt: number, nextKey?: string) => void;
+  }
+): Promise<Awaited<ReturnType<typeof streamGeminiPromptWithPool>>> {
+  const {
+    availableKeys,
+    keySlot = 0,
+    maxRetries = MAX_429_RETRIES,
+    cooldownMs = KEY_429_COOLDOWN_MS,
+    on429Cooldown,
+    ...rest
+  } = params;
+
+  let slot = Math.max(0, keySlot);
+  let retries = 0;
+
+  while (true) {
+    const healthy = getHealthyOrchestratorKeys(availableKeys);
+    const activePool = healthy.length > 0 ? healthy : availableKeys;
+    if (activePool.length === 0) {
+      throw new Error('No Gemini API keys available.');
+    }
+
+    const selectedIndex = slot % activePool.length;
+    const selectedKey = activePool[selectedIndex];
+
+    try {
+      return await streamGeminiPromptWithPool({
+        ...rest,
+        availableKeys: activePool,
+        keySlot: selectedIndex,
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || rest.signal?.aborted) {
+        throw err;
+      }
+      if (!isHttp429Error(err)) {
+        throw err;
+      }
+
+      putKeyInCooldown(selectedKey, cooldownMs);
+      const nextHealthy = getHealthyOrchestratorKeys(availableKeys);
+
+      if (retries >= maxRetries || nextHealthy.length === 0) {
+        throw err;
+      }
+
+      retries++;
+      slot = selectedIndex % nextHealthy.length;
+      on429Cooldown?.(selectedKey, retries, nextHealthy[slot]);
+    }
+  }
+}
+
+/**
  * Parallel Multi-Agent Synthesizer + Surgical Follow-up Patcher (`genesisOrchestrator`).
  */
 export async function orchestrateGenesisBuild(params: {
@@ -847,7 +942,7 @@ export async function orchestrateGenesisBuild(params: {
 
     try {
       const userRequest = rawUserPrompt || plan.manifest.userGoal;
-      const res = await streamGeminiPromptWithPool({
+      const res = await streamWith429CooldownAndRetry({
         systemInstruction: `You are a Principal Full-Stack Surgical Patch Engineer.
 The user wants to modify or repair an existing project ("${plan.appTitle}") without wiping unrelated files.
 CRITICAL PRESERVATION RULES:
@@ -1016,7 +1111,7 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
 
         const prompts = buildWorkerPrompts(worker, plan, sharedContract);
         try {
-          const res = await streamGeminiPromptWithPool({
+          const res = await streamWith429CooldownAndRetry({
             systemInstruction: prompts.system,
             userPrompt: prompts.user,
             availableKeys,
