@@ -4131,6 +4131,13 @@ export default function AveriaAI() {
       }
     }
 
+    if (activeAbortCtrlRef.current) {
+      try {
+        activeAbortCtrlRef.current.abort();
+      } catch {}
+      activeAbortCtrlRef.current = null;
+    }
+
     const abortController = new AbortController();
     activeAbortCtrlRef.current = abortController;
     activeGeneratingConvIdRef.current = convId;
@@ -4138,10 +4145,10 @@ export default function AveriaAI() {
     const currentAttachments = customPrompt ? [] : attachments;
     let intent = classifyUserIntent(textContent, currentAttachments);
 
-    // Genesis Chat Mode vs Task Mode:
+    // Genesis / Aegis Chat Mode vs Task Mode:
     // - In Chat mode: force conversational chat without project generation.
     // - In Task mode: build or surgically patch in Workspace VFS (and auto-sync if a local folder is attached).
-    if (selectedModel === 'genesis') {
+    if (selectedModel === 'genesis' || selectedModel === 'aegis') {
       if (genesisMode === 'chat') {
         intent = 'chat';
       } else {
@@ -4228,18 +4235,22 @@ export default function AveriaAI() {
           : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
 
         let promptWithWorkspaceContext = textContent;
+        if (genesisMode === 'task' && intent === 'build_app') {
+          promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]\nOutput complete production code using ===FILE: <path>=== ... ===END_FILE=== blocks (e.g. index.html, src/App.tsx, src/pages/HomePage.tsx) so Averia Studio can preview and save every file.\n\nUser Request:\n${textContent}`;
+        }
         if (contextFiles.length > 0) {
           const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');
           const snippets = contextFiles
             .slice(0, 4)
             .map(f => `=== ${f.path} ===\n${f.content.slice(0, 2000)}`)
             .join('\n\n');
-          promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\nUser Request:\n${textContent}`;
+          promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\n${promptWithWorkspaceContext}`;
         }
 
         const aegisRes = await callAegisEngine({
           promptWithWorkspaceContext,
           signal: abortController.signal,
+          timeoutMs: 180_000,
         });
 
         const parsedFiles = extractProjectFiles(aegisRes.answer);
@@ -5431,6 +5442,10 @@ export default function AveriaAI() {
                                         type="button"
                                         data-compact-pill
                                         onClick={() => {
+                                          if (activeAbortCtrlRef.current) {
+                                            try { activeAbortCtrlRef.current.abort(); } catch {}
+                                            activeAbortCtrlRef.current = null;
+                                          }
                                           const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
                                           if (precedingUser?.content) void sendMessage(precedingUser.content);
                                         }}
@@ -6022,8 +6037,9 @@ export default function AveriaAI() {
 
                     {(() => {
                       const isPreviewFocused = isMobile ? mobileView === 'preview' : (hasCanvas && canvasMode === 'preview');
-                      const isChatActive = (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview');
-                      const isTaskActive = selectedModel === 'genesis' && genesisMode === 'task' && !(isMobile && mobileView === 'preview');
+                      const isTaskEligible = selectedModel === 'genesis' || selectedModel === 'aegis';
+                      const isChatActive = (!isTaskEligible || genesisMode === 'chat') && !(isMobile && mobileView === 'preview');
+                      const isTaskActive = isTaskEligible && genesisMode === 'task' && !(isMobile && mobileView === 'preview');
                       return (
                         <>
                           <button
@@ -6048,8 +6064,10 @@ export default function AveriaAI() {
                             data-compact-pill
                             aria-pressed={isTaskActive}
                             onClick={() => {
-                              const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
-                              handleSelectAveriaModel(genesisDef);
+                              if (activeModel.source === 'averia' && activeModel.id !== 'genesis' && activeModel.id !== 'aegis') {
+                                const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
+                                handleSelectAveriaModel(genesisDef);
+                              }
                               setGenesisMode('task');
                               if (isMobile) setMobileView('chat');
                               else if (hasCanvas && canvasMode === 'preview') setCanvasMode('files');

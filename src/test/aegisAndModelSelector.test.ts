@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  AEGIS_TIMEOUT_MS,
   parseAegisThinkTags,
   callAegisEngine,
   AegisUnreachableError,
@@ -40,11 +41,19 @@ Here is the completed code for your application.`;
     expect(parsed.answer).toBe('Simple direct answer');
   });
 
-  it('handles unclosed <think> tag gracefully', () => {
-    const raw = `Here is partial answer.<think>Still thinking in progress`;
+  it('handles unclosed <think> tag and strips stray <|User|> / <|Assistant|> tokens', () => {
+    expect(AEGIS_TIMEOUT_MS).toBe(180_000);
+    const raw = `<|User|>Hello<|Assistant|><think>Thinking step</think>\n<|Assistant|>Clean final answer.<|User|>`;
     const parsed = parseAegisThinkTags(raw);
-    expect(parsed.thinking).toBe('Still thinking in progress');
-    expect(parsed.answer).toBe('Here is partial answer.');
+    expect(parsed.thinking).toBe('Thinking step');
+    expect(parsed.answer).not.toContain('<|User|>');
+    expect(parsed.answer).not.toContain('<|Assistant|>');
+    expect(parsed.answer).toContain('Clean final answer.');
+
+    const unclosed = `Here is partial answer.<think>Still thinking in progress`;
+    const parsedUnclosed = parseAegisThinkTags(unclosed);
+    expect(parsedUnclosed.thinking).toBe('Still thinking in progress');
+    expect(parsedUnclosed.answer).toBe('Here is partial answer.');
   });
 
   it('throws AegisUnreachableError on missing URL or network error', async () => {

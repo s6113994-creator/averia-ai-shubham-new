@@ -1,4 +1,4 @@
-export const AEGIS_TIMEOUT_MS = 90_000;
+export const AEGIS_TIMEOUT_MS = 180_000;
 export const AEGIS_WAKING_STATUS = 'Aegis engine waking up...';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis is temporarily unreachable. Retry in a moment or switch to Genesis.';
@@ -16,15 +16,18 @@ export interface AegisParsedReply {
 }
 
 /**
- * Extracts `<think>...</think>` reasoning blocks from Aegis responses so they
- * can be rendered inside a collapsible Thinking accordion without cluttering the answer.
+ * Extracts `<think>...</think>` reasoning blocks and strips stray `<|User|>` / `<|Assistant|>`
+ * tokens from Aegis responses so they render cleanly without cluttering the answer.
  */
 export function parseAegisThinkTags(raw: string): AegisParsedReply {
   if (!raw) return { thinking: null, answer: '' };
 
+  const stripControlTokens = (text: string) =>
+    text.replace(/<\|(?:User|Assistant)\|>/gi, '').trim();
+
   const thinkSegments: string[] = [];
   let answer = raw.replace(/<think>([\s\S]*?)<\/think>/gi, (_match, inner: string) => {
-    const trimmed = (inner || '').trim();
+    const trimmed = stripControlTokens(inner || '');
     if (trimmed) thinkSegments.push(trimmed);
     return '';
   });
@@ -32,14 +35,14 @@ export function parseAegisThinkTags(raw: string): AegisParsedReply {
   // Handle an unclosed <think> tag if the model output was cut off mid-thought
   const unclosedIdx = answer.search(/<think>/i);
   if (unclosedIdx !== -1) {
-    const trailing = answer.slice(unclosedIdx).replace(/^<think>/i, '').trim();
+    const trailing = stripControlTokens(answer.slice(unclosedIdx).replace(/^<think>/i, ''));
     if (trailing) thinkSegments.push(trailing);
     answer = answer.slice(0, unclosedIdx);
   }
 
   return {
     thinking: thinkSegments.length > 0 ? thinkSegments.join('\n\n') : null,
-    answer: answer.trim(),
+    answer: stripControlTokens(answer),
   };
 }
 
