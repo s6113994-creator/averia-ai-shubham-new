@@ -42,13 +42,13 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'genesis',
     label: 'Genesis',
-    subtitle: 'Full-stack multi-file app & game builder',
+    subtitle: 'Multi-file agent & fast app builder',
     dotClass: 'bg-emerald-400',
   },
   {
     id: 'aegis',
     label: 'Aegis',
-    subtitle: 'Open-source self-hosted engine · No API key needed',
+    subtitle: 'Custom Averia model • Hinglish & Code',
     dotClass: 'bg-sky-400',
   },
 ];
@@ -72,6 +72,8 @@ interface ModelSelectorDropdownProps {
   onOpenManageApiKey: () => void;
   preferPlacement?: 'up' | 'down';
   triggerClassName?: string;
+  disabled?: boolean;
+  activeModeContext?: 'chat' | 'task';
 }
 
 interface PopupPosition {
@@ -94,9 +96,17 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
   onOpenManageApiKey,
   preferPlacement = 'up',
   triggerClassName = '',
+  disabled = false,
+  activeModeContext = 'chat',
 }) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [pos, setPos] = useState<PopupPosition | null>(null);
+
+  useEffect(() => {
+    if (disabled && open) {
+      onOpenChange(false);
+    }
+  }, [disabled, open, onOpenChange]);
 
   const updatePosition = () => {
     const el = triggerRef.current;
@@ -194,7 +204,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               left: pos.left,
               maxHeight: `${pos.maxHeight}px`,
             }}
-            className="z-[100] w-[320px] sm:w-[340px] max-h-[min(460px,68vh)] flex flex-col overflow-hidden bg-[#0f0f14]/95 backdrop-blur-xl border border-white/10 shadow-2xl rounded-2xl"
+            className="z-[100] w-[320px] sm:w-[340px] max-h-[min(460px,68vh)] flex flex-col overflow-hidden bg-[#0f0f14]/95 backdrop-blur-xl border border-white/10 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.75)] rounded-2xl"
             role="listbox"
             aria-label="Select Model"
           >
@@ -203,7 +213,10 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               <span className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider">
                 Select Model
               </span>
-              <span className="text-[10px] font-medium text-zinc-500">Averia Studio</span>
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-zinc-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
+                {activeModeContext === 'task' ? 'Task Mode' : 'Chat Mode'}
+              </span>
             </div>
 
             {/* Scrollable Middle Model List */}
@@ -227,24 +240,27 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                         onSelectAveriaModel(m);
                         onOpenChange(false);
                       }}
-                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors ${
                         isActive
                           ? 'bg-white/[0.11] text-white ring-1 ring-white/[0.12]'
                           : 'hover:bg-white/[0.06] text-zinc-200'
                       }`}
                     >
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${m.dotClass}`} />
-                        <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-xs text-foreground leading-tight">
-                            {m.label}
-                          </div>
-                          <div className="text-[11px] text-zinc-400 leading-snug mt-0.5 truncate">
-                            {m.subtitle}
-                          </div>
+                      <span className="w-4 flex items-center justify-center shrink-0">
+                        {isActive ? (
+                          <Check className="h-3.5 w-3.5 text-white" />
+                        ) : (
+                          <span className={`w-2 h-2 rounded-full opacity-75 ${m.dotClass}`} />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-xs text-foreground leading-tight">
+                          {m.label}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 leading-snug mt-0.5 truncate">
+                          {m.subtitle}
                         </div>
                       </div>
-                      {isActive && <Check className="h-3.5 w-3.5 text-white shrink-0" />}
                     </button>
                   );
                 })}
@@ -276,12 +292,15 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                             onSelectCustomGeminiModel(gm);
                             onOpenChange(false);
                           }}
-                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
                             isActive
                               ? 'bg-indigo-500/20 text-white ring-1 ring-indigo-400/30'
                               : 'hover:bg-white/[0.06] text-zinc-200'
                           }`}
                         >
+                          <span className="w-4 flex items-center justify-center shrink-0">
+                            {isActive && <Check className="h-3.5 w-3.5 text-indigo-300" />}
+                          </span>
                           <div className="min-w-0 flex-1">
                             <div className="font-medium text-xs text-foreground flex items-center gap-1.5">
                               <span className="truncate">{gm.label}</span>
@@ -293,7 +312,6 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                               {gm.id}
                             </div>
                           </div>
-                          {isActive && <Check className="h-3.5 w-3.5 text-indigo-300 shrink-0" />}
                         </button>
                       );
                     })}
@@ -342,11 +360,15 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
         ref={triggerRef}
         type="button"
         data-compact-pill
-        onClick={() => onOpenChange(!open)}
-        className={
+        disabled={disabled}
+        onClick={() => {
+          if (!disabled) onOpenChange(!open);
+        }}
+        className={`${
           triggerClassName ||
           'inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-foreground transition max-w-[180px]'
-        }
+        } ${disabled ? 'opacity-60 cursor-not-allowed pointer-events-none' : ''}`}
+        title={disabled ? 'Model locked while response is streaming' : 'Select Averia model'}
         aria-label="Select Averia model"
         aria-expanded={open}
       >

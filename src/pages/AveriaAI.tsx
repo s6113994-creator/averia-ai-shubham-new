@@ -379,6 +379,12 @@ function extractProjectFiles(content: string): ParsedProjectFile[] {
     addFile(match[1], match[2]);
   }
 
+  // 2b. Space-separated syntax: ```tsx src/App.tsx
+  const spacePathRegex = /```[a-zA-Z0-9_\-]+\s+([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)\s*\n([\s\S]*?)(?:```|$)/g;
+  while ((match = spacePathRegex.exec(content)) !== null) {
+    addFile(match[1], match[2]);
+  }
+
   // 3. Direct path header: ```src/data.js or ```index.html without lang tag
   const directPathRegex = /```([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)\s*\n([\s\S]*?)(?:```|$)/g;
   while ((match = directPathRegex.exec(content)) !== null) {
@@ -4217,38 +4223,67 @@ export default function AveriaAI() {
 
     // ── ISOLATED AEGIS ENGINE ROUTE (Bypasses ALL Gemini API keys, rotation & quota checks) ──
     if (activeModel.source === 'averia' && activeModel.id === 'aegis') {
+      const explicitCodeOrProjectMention = /\b(file|files|code|app\.tsx|tsx|jsx|html|css|fix|debug|error|preview|project|workspace|component|route|refactor)\b/i.test(textContent);
+      const shouldAttachProjectContext = genesisMode === 'task' || explicitCodeOrProjectMention;
+      const isAegisTaskBuild = genesisMode === 'task' && intent === 'build_app';
+
+      if (isAegisTaskBuild) {
+        setIsGeneratingApp(true);
+        setGenesisStage('generating');
+        setCollaborationLogs([
+          {
+            from: 'Averia Studio',
+            to: 'Aegis',
+            action: `Routing Task Mode build request via Aegis`,
+            icon: '🚀',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          },
+        ]);
+      }
+
       try {
-        let aegisWorkspace: WorkspaceContext | null = workspaceContext;
-        if (localFolderHandle && folderPermissionGranted) {
-          try {
-            const scanned = await scanLocalWorkspace(localFolderHandle, 3);
-            if (scanned) {
-              aegisWorkspace = scanned;
-              setWorkspaceContext(scanned);
-            }
-          } catch {}
-        }
-
-        const vfsFiles = vfsRef.current.listFiles();
-        const contextFiles = vfsFiles.length > 0
-          ? vfsFiles.map(f => ({ path: f.path, content: f.content }))
-          : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
-
         let promptWithWorkspaceContext = textContent;
-        if (genesisMode === 'task' && intent === 'build_app') {
-          promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]\nOutput complete production code using ===FILE: <path>=== ... ===END_FILE=== blocks (e.g. index.html, src/App.tsx, src/pages/HomePage.tsx) so Averia Studio can preview and save every file.\n\nUser Request:\n${textContent}`;
+
+        if (shouldAttachProjectContext) {
+          let aegisWorkspace: WorkspaceContext | null = workspaceContext;
+          if (localFolderHandle && folderPermissionGranted) {
+            try {
+              const scanned = await scanLocalWorkspace(localFolderHandle, 3);
+              if (scanned) {
+                aegisWorkspace = scanned;
+                setWorkspaceContext(scanned);
+              }
+            } catch {}
+          }
+
+          const vfsFiles = vfsRef.current.listFiles();
+          const contextFiles = vfsFiles.length > 0
+            ? vfsFiles.map(f => ({ path: f.path, content: f.content }))
+            : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
+
+          if (isAegisTaskBuild) {
+            promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]\nOutput complete production code using fenced blocks with file paths (e.g. \`\`\`tsx src/App.tsx or ===FILE: src/App.tsx=== ... ===END_FILE===) so Averia Studio can preview and save every file.\n\nUser Request:\n${textContent}`;
+          }
+          if (contextFiles.length > 0) {
+            const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');
+            const snippets = contextFiles
+              .slice(0, 4)
+              .map(f => `=== ${f.path} ===\n${f.content.slice(0, 2000)}`)
+              .join('\n\n');
+            promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\n${promptWithWorkspaceContext}`;
+          }
         }
-        if (contextFiles.length > 0) {
-          const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');
-          const snippets = contextFiles
-            .slice(0, 4)
-            .map(f => `=== ${f.path} ===\n${f.content.slice(0, 2000)}`)
-            .join('\n\n');
-          promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\n${promptWithWorkspaceContext}`;
-        }
+
+        const aegisMessages = newMessages.map((m, idx) => ({
+          role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content:
+            idx === newMessages.length - 1
+              ? promptWithWorkspaceContext
+              : (typeof m.content === 'string' ? m.content : ''),
+        })).filter(m => m.content.trim().length > 0);
 
         const aegisRes = await callAegisEngine({
-          promptWithWorkspaceContext,
+          messages: aegisMessages,
           signal: abortController.signal,
           timeoutMs: 180_000,
         });
@@ -4270,6 +4305,11 @@ export default function AveriaAI() {
             setCanvasMode('preview');
             if (isMobile) setMobileView('preview');
           }
+          if (localFolderHandle && folderPermissionGranted) {
+            try {
+              await syncVfsToLocalFolder(localFolderHandle, allVfsFiles, builtHtml || undefined);
+            } catch {}
+          }
         }
 
         const finalAnswer = aegisRes.answer || aegisRes.rawContent;
@@ -4278,6 +4318,44 @@ export default function AveriaAI() {
           content: finalAnswer,
           intent,
           aegisThinking: aegisRes.thinking,
+          ...(isAegisTaskBuild || parsedFiles.length > 0
+            ? {
+                genesisTelemetry: {
+                  workers: [
+                    {
+                      role: 'aegis_engine',
+                      workerIndex: 1,
+                      keySlot: 0,
+                      name: 'Aegis Engine',
+                      icon: '🛡️',
+                      status: 'done',
+                      modelUsed: 'via Aegis',
+                      lines: finalAnswer.split('\n').length,
+                      detail: parsedFiles.length > 0
+                        ? `Delivered ${parsedFiles.length} file(s) via Aegis`
+                        : 'Completed via Aegis',
+                    },
+                  ],
+                  collaborationLogs: [
+                    {
+                      from: 'Aegis',
+                      to: 'Averia Studio',
+                      action: parsedFiles.length > 0
+                        ? `Built ${parsedFiles.length} file(s) via Aegis`
+                        : 'Responded via Aegis',
+                      icon: '✓',
+                      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    },
+                  ],
+                  hasCanvas: parsedFiles.length > 0,
+                  stage: 'verified',
+                  userPrompt: textContent,
+                  brandTitle: activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
+                  builtFiles: parsedFiles.map(f => f.path),
+                  hasProseWalkthrough: Boolean(cleanProseFromCode(finalAnswer)),
+                },
+              }
+            : {}),
         };
         setMessages(prev => [...prev, assistantMsg]);
 
@@ -4308,6 +4386,8 @@ export default function AveriaAI() {
         activeAbortCtrlRef.current = null;
         activeGeneratingConvIdRef.current = null;
         setIsLoading(false);
+        setIsGeneratingApp(false);
+        setGenesisStage(null);
       }
       return;
     }
@@ -5370,6 +5450,8 @@ export default function AveriaAI() {
                       loadingCustomModels={loadingCustomModels}
                       onOpenManageApiKey={openApiKeyModal}
                       preferPlacement="down"
+                      disabled={isLoading || isGeneratingApp}
+                      activeModeContext={(selectedModel === 'genesis' || selectedModel === 'aegis') ? genesisMode : 'chat'}
                       triggerClassName="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] backdrop-blur-xl text-xs font-medium text-foreground transition max-w-[160px]"
                     />
                   )}
@@ -5963,6 +6045,8 @@ export default function AveriaAI() {
                             loadingCustomModels={loadingCustomModels}
                             onOpenManageApiKey={openApiKeyModal}
                             preferPlacement="up"
+                            disabled={isLoading || isGeneratingApp}
+                            activeModeContext={(selectedModel === 'genesis' || selectedModel === 'aegis') ? genesisMode : 'chat'}
                           />
                         )}
 
@@ -6015,26 +6099,6 @@ export default function AveriaAI() {
 
                   {/* Centered Gemini-Style Chat / Task / Preview Pill Controls directly below chatbox */}
                   <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 min-w-0 max-w-full">
-                    {/* Compact Workspace Status Badge */}
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] text-zinc-400 select-none">
-                      {localFolderName ? (
-                        <>
-                          <FolderOpen className="h-3 w-3 text-sky-400 shrink-0" />
-                          <span className="max-w-[120px] truncate text-zinc-300">{localFolderName}</span>
-                        </>
-                      ) : hasCanvas ? (
-                        <>
-                          <Monitor className="h-3 w-3 text-emerald-400 shrink-0" />
-                          <span className="text-zinc-300">Sandbox Active</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
-                          <span className="text-zinc-400">Averia Studio</span>
-                        </>
-                      )}
-                    </div>
-
                     {(() => {
                       const isPreviewFocused = isMobile ? mobileView === 'preview' : (hasCanvas && canvasMode === 'preview');
                       const isTaskEligible = selectedModel === 'genesis' || selectedModel === 'aegis';
@@ -6042,6 +6106,32 @@ export default function AveriaAI() {
                       const isTaskActive = isTaskEligible && genesisMode === 'task' && !(isMobile && mobileView === 'preview');
                       return (
                         <>
+                          {/* Mode-Aware Workspace Status Badge */}
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] text-zinc-400 select-none">
+                            {isTaskActive ? (
+                              localFolderName ? (
+                                <>
+                                  <FolderOpen className="h-3 w-3 text-sky-400 shrink-0" />
+                                  <span className="max-w-[120px] truncate text-zinc-300">{localFolderName}</span>
+                                </>
+                              ) : hasCanvas ? (
+                                <>
+                                  <Monitor className="h-3 w-3 text-emerald-400 shrink-0" />
+                                  <span className="text-zinc-300">Sandbox Active</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                                  <span className="text-zinc-300">Averia Studio Ready</span>
+                                </>
+                              )
+                            ) : (
+                              <>
+                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
+                                <span className="text-zinc-400">Chat Mode</span>
+                              </>
+                            )}
+                          </div>
                           <button
                             type="button"
                             data-compact-pill

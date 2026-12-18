@@ -46,17 +46,25 @@ export function parseAegisThinkTags(raw: string): AegisParsedReply {
   };
 }
 
+export interface AegisChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface CallAegisOptions {
-  promptWithWorkspaceContext: string;
+  promptWithWorkspaceContext?: string;
+  messages?: AegisChatMessage[];
   signal?: AbortSignal;
   timeoutMs?: number;
   endpointUrl?: string;
+  maxContinuations?: number;
 }
 
 /**
  * Isolated Aegis engine client.
  * Reads `import.meta.env.VITE_AVERIA_AEGIS_URL`, bypasses all Gemini key logic,
- * sends an OpenAI-compatible chat payload, and enforces a 90s cold-start timeout.
+ * sends an OpenAI-compatible chat payload, enforces a 180s timeout, and
+ * auto-continues up to 3 times when `finish_reason === 'length'`.
  */
 export async function callAegisEngine(options: CallAegisOptions): Promise<{
   rawContent: string;
@@ -64,10 +72,12 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
   answer: string;
 }> {
   const {
-    promptWithWorkspaceContext,
+    promptWithWorkspaceContext = '',
+    messages,
     signal,
     timeoutMs = AEGIS_TIMEOUT_MS,
     endpointUrl = (import.meta.env.VITE_AVERIA_AEGIS_URL as string | undefined) || '',
+    maxContinuations = 3,
   } = options;
 
   const targetUrl = endpointUrl.trim();
@@ -95,36 +105,58 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
   }, timeoutMs);
 
   try {
-    const response = await fetch(targetUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messages: [
-          {
-            role: 'user',
-            content: promptWithWorkspaceContext,
-          },
-        ],
-      }),
-      signal: controller.signal,
-    });
+    const conversationMessages: AegisChatMessage[] =
+      messages && messages.length > 0
+        ? [...messages]
+        : [{ role: 'user', content: promptWithWorkspaceContext }];
 
-    if (!response.ok) {
-      throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
+    let combinedRawContent = '';
+    let continuations = 0;
+
+    while (true) {
+      const response = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: conversationMessages,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
+      }
+
+      const data = await response.json().catch(() => null);
+      const choice = data?.choices?.[0];
+      const content = choice?.message?.content;
+
+      if (typeof content !== 'string' || !content.trim()) {
+        if (combinedRawContent.trim()) break;
+        throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
+      }
+
+      combinedRawContent += content;
+
+      const finishReason = choice?.finish_reason;
+      if (finishReason === 'length' && continuations < maxContinuations) {
+        continuations++;
+        conversationMessages.push({ role: 'assistant', content });
+        conversationMessages.push({
+          role: 'user',
+          content: 'Continue exactly from where you stopped without repeating anything.',
+        });
+        continue;
+      }
+
+      break;
     }
 
-    const data = await response.json().catch(() => null);
-    const content = data?.choices?.[0]?.message?.content;
-
-    if (typeof content !== 'string' || !content.trim()) {
-      throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
-    }
-
-    const parsed = parseAegisThinkTags(content);
+    const parsed = parseAegisThinkTags(combinedRawContent);
     return {
-      rawContent: content,
+      rawContent: combinedRawContent,
       thinking: parsed.thinking,
       answer: parsed.answer,
     };

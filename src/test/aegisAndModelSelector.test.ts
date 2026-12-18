@@ -106,8 +106,36 @@ Here is the completed code for your application.`;
 
     const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
     expect(aegisDef.label).toBe('Aegis');
-    expect(aegisDef.subtitle).toContain('Open-source self-hosted engine');
+    expect(aegisDef.subtitle).toBe('Custom Averia model • Hinglish & Code');
     expect(aegisDef.subtitle).not.toContain('v1');
     expect(DEFAULT_ACTIVE_MODEL.id).toBe('ignite');
+  });
+
+  it('auto-continues when finish_reason is length up to max 3 continuations', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: 'length', message: { content: 'Part 1 ' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: 'stop', message: { content: 'Part 2' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    const res = await callAegisEngine({
+      messages: [{ role: 'user', content: 'Generate full app' }],
+      endpointUrl: 'https://aegis.example.com/chat',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.answer).toBe('Part 1 Part 2');
   });
 });
