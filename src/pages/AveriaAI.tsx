@@ -98,6 +98,19 @@ import {
   repairFromRuntimeError,
   runPreSyncValidationGate,
 } from '@/lib/qaGuard';
+import {
+  ActiveModelState,
+  AVERIA_STUDIO_MODELS,
+  AveriaStudioModelDef,
+  DEFAULT_ACTIVE_MODEL,
+  ModelSelectorDropdown,
+} from '@/components/ai/ModelSelectorDropdown';
+import {
+  AEGIS_UNREACHABLE_MESSAGE,
+  AEGIS_WAKING_STATUS,
+  callAegisEngine,
+  parseAegisThinkTags,
+} from '@/services/aegisProvider';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
@@ -159,6 +172,8 @@ interface Message {
   attachments?: Attachment[];
   intent?: UserIntent;
   genesisTelemetry?: GenesisTelemetry;
+  aegisThinking?: string | null;
+  aegisError?: boolean;
 }
 
 export function classifyUserIntent(prompt: string, attachments: Attachment[] = []): UserIntent {
@@ -2908,7 +2923,12 @@ export default function AveriaAI() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<'ignite' | 'synthesis' | 'intelligence' | 'genesis'>('ignite');
+  const [activeModel, setActiveModel] = useState<ActiveModelState>(DEFAULT_ACTIVE_MODEL);
+  const selectedModel: 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis' =
+    activeModel.source === 'averia'
+      ? (activeModel.id as 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis')
+      : 'genesis';
+  const selectedCustomGeminiModel = activeModel.source === 'custom_gemini' ? activeModel.id : undefined;
   const [genesisMode, setGenesisMode] = useState<'chat' | 'task'>('task');
   const [folderSidebarOpen, setFolderSidebarOpen] = useState(false);
   const [localFolderHandle, setLocalFolderHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -2917,20 +2937,48 @@ export default function AveriaAI() {
   const [writtenFiles, setWrittenFiles] = useState<string[]>([]);
   const [workspaceContext, setWorkspaceContext] = useState<WorkspaceContext | null>(null);
 
-  // Gemini Single-Key Override & Default 10-Key Swarm Pool Status
+  // User Custom Gemini API Key Override (internal pool stays hidden from UI)
   const [showApiKeysModal, setShowApiKeysModal] = useState(false);
   const [customKeysInput, setCustomKeysInput] = useState('');
   const [activeCustomKey, setActiveCustomKey] = useState<string | null>(() => getCustomGeminiKey());
   const [showCustomKeyPlain, setShowCustomKeyPlain] = useState(false);
   const [customKeyError, setCustomKeyError] = useState<string | null>(null);
   const [detectedKeysCount, setDetectedKeysCount] = useState(0);
-  const [customKeyModels, setCustomKeyModels] = useState<AveriaCustomKeyModel[]>(KNOWN_GEMINI_MODELS);
-  const [selectedCustomGeminiModel, setSelectedCustomGeminiModel] = useState<string>(() => {
-    try { return localStorage.getItem('averia.genesis.customModel.v1') || 'gemini-4-neon'; } catch { return 'gemini-4-neon'; }
-  });
+  const [customKeyModels, setCustomKeyModels] = useState<AveriaCustomKeyModel[]>([]);
   const [loadingCustomModels, setLoadingCustomModels] = useState(false);
   const [supabaseConnecting, setSupabaseConnecting] = useState(false);
   const [supabaseError, setSupabaseError] = useState<string | null>(null);
+
+  const openApiKeyModal = useCallback(() => {
+    const existing = getCustomGeminiKey();
+    setActiveCustomKey(existing);
+    setCustomKeysInput('');
+    setCustomKeyError(null);
+    setShowCustomKeyPlain(false);
+    setShowApiKeysModal(true);
+  }, []);
+
+  const handleSelectAveriaModel = useCallback((m: AveriaStudioModelDef) => {
+    setActiveModel({
+      source: 'averia',
+      id: m.id,
+      label: m.label,
+      subtitle: m.subtitle,
+    });
+    if (m.id === 'genesis') setGenesisMode('task');
+  }, []);
+
+  const handleSelectCustomGeminiModel = useCallback((gm: AveriaCustomKeyModel) => {
+    setActiveModel({
+      source: 'custom_gemini',
+      id: gm.id,
+      label: gm.label,
+      subtitle: gm.id,
+    });
+    try { localStorage.setItem('averia.genesis.customModel.v1', gm.id); } catch {}
+    setGenesisMode('task');
+    toast.success(`Selected ${gm.label}`);
+  }, []);
 
   const refreshDetectedKeys = useCallback(async () => {
     try {
@@ -2944,7 +2992,7 @@ export default function AveriaAI() {
         setCustomKeyModels(fetched);
         setLoadingCustomModels(false);
       } else {
-        setCustomKeyModels(KNOWN_GEMINI_MODELS);
+        setCustomKeyModels([]);
       }
     } catch {
       setLoadingCustomModels(false);
@@ -4160,6 +4208,100 @@ export default function AveriaAI() {
       return { role: m.role, content: m.content };
     });
 
+    // ── ISOLATED AEGIS ENGINE ROUTE (Bypasses ALL Gemini API keys, rotation & quota checks) ──
+    if (activeModel.source === 'averia' && activeModel.id === 'aegis') {
+      try {
+        let aegisWorkspace: WorkspaceContext | null = workspaceContext;
+        if (localFolderHandle && folderPermissionGranted) {
+          try {
+            const scanned = await scanLocalWorkspace(localFolderHandle, 3);
+            if (scanned) {
+              aegisWorkspace = scanned;
+              setWorkspaceContext(scanned);
+            }
+          } catch {}
+        }
+
+        const vfsFiles = vfsRef.current.listFiles();
+        const contextFiles = vfsFiles.length > 0
+          ? vfsFiles.map(f => ({ path: f.path, content: f.content }))
+          : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
+
+        let promptWithWorkspaceContext = textContent;
+        if (contextFiles.length > 0) {
+          const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');
+          const snippets = contextFiles
+            .slice(0, 4)
+            .map(f => `=== ${f.path} ===\n${f.content.slice(0, 2000)}`)
+            .join('\n\n');
+          promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\nUser Request:\n${textContent}`;
+        }
+
+        const aegisRes = await callAegisEngine({
+          promptWithWorkspaceContext,
+          signal: abortController.signal,
+        });
+
+        const parsedFiles = extractProjectFiles(aegisRes.answer);
+        if (parsedFiles.length > 0) {
+          for (const pf of parsedFiles) {
+            vfsRef.current.writeFile(pf.path, pf.content, pf.language);
+          }
+          const allVfsFiles = vfsRef.current.listFiles();
+          const builtHtml = buildPreviewHTML(
+            '',
+            allVfsFiles,
+            activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
+            { plan: activePlanRef.current, supabaseConfig: getUserSupabaseConfig(activeConvId) }
+          );
+          if (builtHtml) {
+            setCanvasContent(builtHtml);
+            setCanvasMode('preview');
+            if (isMobile) setMobileView('preview');
+          }
+        }
+
+        const finalAnswer = aegisRes.answer || aegisRes.rawContent;
+        const assistantMsg: Message = {
+          role: 'assistant',
+          content: finalAnswer,
+          intent,
+          aegisThinking: aegisRes.thinking,
+        };
+        setMessages(prev => [...prev, assistantMsg]);
+
+        const persistedContent = aegisRes.thinking
+          ? `<think>\n${aegisRes.thinking}\n</think>\n\n${finalAnswer}`
+          : finalAnswer;
+        if (scope.isJoint && scope.workspaceId) {
+          await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: persistedContent });
+          await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+        } else {
+          await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: persistedContent });
+          await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+        }
+      } catch (aegisErr: any) {
+        if (aegisErr?.name === 'AbortError' || abortController.signal.aborted) {
+          return;
+        }
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: AEGIS_UNREACHABLE_MESSAGE,
+            intent,
+            aegisError: true,
+          },
+        ]);
+      } finally {
+        activeAbortCtrlRef.current = null;
+        activeGeneratingConvIdRef.current = null;
+        setIsLoading(false);
+        setIsStreaming(false);
+      }
+      return;
+    }
+
     // ── STRICT MODEL CAPABILITY GATING: ONLY Genesis can build apps, websites, and games ──
     if (selectedModel !== 'genesis' && intent === 'build_app') {
       const modelLabel = selectedModel === 'ignite' ? 'Averia Ignite' : selectedModel === 'synthesis' ? 'Averia Synthesis' : 'Averia Intelligence';
@@ -4350,7 +4492,7 @@ export default function AveriaAI() {
         clearQuarantinedKeys();
 
         // 1. Runtime Prompt-Driven Dynamic Planner (with Intent Classifier)
-        const activePreferredModel = activeCustomKey ? selectedCustomGeminiModel : undefined;
+        const activePreferredModel = activeCustomKey && activeModel.source === 'custom_gemini' ? activeModel.id : undefined;
         const plan = await runGenesisDynamicPlanner({
           userPrompt: textContent,
           workspaceFileTree: vfsRef.current.listPaths().length > 0
@@ -4824,7 +4966,7 @@ export default function AveriaAI() {
       setGenesisStage(null);
       stopTelemetry();
     }
-  }, [input, isLoading, activeConvId, messages, attachments, isMobile, voiceMode, selectedModel, genesisMode, localFolderHandle, folderPermissionGranted, localFolderName, startTelemetry, stopTelemetry]);
+  }, [input, isLoading, activeConvId, messages, attachments, isMobile, voiceMode, activeModel, selectedModel, genesisMode, activeCustomKey, localFolderHandle, folderPermissionGranted, localFolderName, workspaceContext, startTelemetry, stopTelemetry]);
 
   useEffect(() => {
     sendMessageRef.current = sendMessage;
@@ -5207,101 +5349,19 @@ export default function AveriaAI() {
               {!mirrorPeer && chatHeaderMenu && (
                 <div className="absolute top-2.5 right-3 z-30 flex items-center gap-1.5">
                   {isMobile && (
-                    <div className="relative shrink-0">
-                      <button
-                        type="button"
-                        data-compact-pill
-                        onClick={() => setShowModelMenu(v => !v)}
-                        className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] backdrop-blur-xl text-xs font-medium text-foreground transition"
-                        aria-label="Select Averia model"
-                      >
-                        <span className={`w-2 h-2 rounded-full ${
-                          selectedModel === 'ignite' ? 'bg-yellow-400' :
-                          selectedModel === 'synthesis' ? 'bg-purple-400' :
-                          selectedModel === 'intelligence' ? 'bg-cyan-400' :
-                          'bg-green-400'
-                        }`} />
-                        <span>{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
-                        <ChevronDown className="h-3 w-3 opacity-70" />
-                      </button>
-                      <AnimatePresence>
-                        {showModelMenu && (
-                          <>
-                            <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
-                            <motion.div
-                              initial={{ opacity: 0, y: -6, scale: 0.95 }}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              exit={{ opacity: 0, y: -6, scale: 0.95 }}
-                              transition={{ duration: 0.15 }}
-                              className="absolute top-11 right-0 z-50 w-68 rounded-2xl border border-white/[0.12] bg-[#16161f]/95 backdrop-blur-xl shadow-2xl p-1.5 overflow-hidden"
-                            >
-                              <div className="px-3 py-1.5 mb-1 border-b border-white/[0.06]">
-                                <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Select Model</p>
-                              </div>
-                              {[
-                                { id: 'ignite', label: 'Ignite', desc: 'Fast daily chat & instant help' },
-                                { id: 'synthesis', label: 'Synthesis', desc: 'Creative image & media generation' },
-                                { id: 'intelligence', label: 'Intelligence', desc: 'Deep pixel-to-pixel & fact forensics' },
-                                { id: 'genesis', label: 'Genesis', desc: 'Full-stack multi-file app & game builder' },
-                              ].map(m => (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => {
-                                    setSelectedModel(m.id as any);
-                                    if (m.id === 'genesis') setGenesisMode('task');
-                                    setShowModelMenu(false);
-                                  }}
-                                  className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${selectedModel === m.id ? 'bg-white/[0.12] text-white' : 'hover:bg-white/[0.06]'}`}
-                                >
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs text-foreground">{m.label}</div>
-                                    <div className="text-[11px] text-muted-foreground leading-snug mt-0.5 truncate">{m.desc}</div>
-                                  </div>
-                                  {selectedModel === m.id && (
-                                    <Check className="h-3.5 w-3.5 text-white shrink-0" />
-                                  )}
-                                </button>
-                              ))}
-                              <div className="px-3 py-1.5 mt-1 border-t border-white/[0.06] flex items-center justify-between">
-                                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                                  {activeCustomKey ? 'Custom Key Gemini Model' : 'Latest Gemini Models'}
-                                </p>
-                                {loadingCustomModels && <span className="text-[10px] text-indigo-400">Loading...</span>}
-                              </div>
-                              <div className="max-h-44 overflow-y-auto space-y-0.5">
-                                {customKeyModels.map(gm => (
-                                  <button
-                                    key={gm.id}
-                                    type="button"
-                                    data-compact-pill
-                                    onClick={() => {
-                                      setSelectedCustomGeminiModel(gm.id);
-                                      try { localStorage.setItem('averia.genesis.customModel.v1', gm.id); } catch {}
-                                      setSelectedModel('genesis');
-                                      setGenesisMode('task');
-                                      setShowModelMenu(false);
-                                      toast.success(`Selected ${gm.label}`);
-                                    }}
-                                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left transition-colors ${selectedCustomGeminiModel === gm.id ? 'bg-indigo-500/20 text-white' : 'hover:bg-white/[0.06]'}`}
-                                  >
-                                    <div className="flex-1 min-w-0">
-                                      <div className="font-medium text-[11px] text-foreground flex items-center gap-1.5">
-                                        <span className="truncate">{gm.label}</span>
-                                        {gm.isLatest && <span className="px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-semibold">NEW</span>}
-                                      </div>
-                                      <div className="text-[10px] text-muted-foreground truncate">{gm.id}</div>
-                                    </div>
-                                    {selectedCustomGeminiModel === gm.id && <Check className="h-3 w-3 text-indigo-400 shrink-0" />}
-                                  </button>
-                                ))}
-                              </div>
-                            </motion.div>
-                          </>
-                        )}
-                      </AnimatePresence>
-                    </div>
+                    <ModelSelectorDropdown
+                      open={showModelMenu}
+                      onOpenChange={setShowModelMenu}
+                      activeModel={activeModel}
+                      onSelectAveriaModel={handleSelectAveriaModel}
+                      onSelectCustomGeminiModel={handleSelectCustomGeminiModel}
+                      activeCustomKey={activeCustomKey}
+                      customKeyModels={customKeyModels}
+                      loadingCustomModels={loadingCustomModels}
+                      onOpenManageApiKey={openApiKeyModal}
+                      preferPlacement="down"
+                      triggerClassName="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] backdrop-blur-xl text-xs font-medium text-foreground transition max-w-[160px]"
+                    />
                   )}
                   {chatHeaderMenu}
                 </div>
@@ -5349,32 +5409,85 @@ export default function AveriaAI() {
                         msg.role === 'user' ? 'max-w-[90%] sm:max-w-[80%] rounded-br-sm' : 'w-full max-w-full sm:max-w-[88%] rounded-bl-sm'
                       }`}>
                         {msg.role === 'assistant' ? (() => {
-                          const projectFiles = extractProjectFiles(msg.content);
+                          const parsedAegis = parseAegisThinkTags(msg.content || '');
+                          const thinkingText = msg.aegisThinking ?? parsedAegis.thinking;
+                          const displayRaw = parsedAegis.answer || (msg.aegisError ? msg.content : '');
+                          const projectFiles = extractProjectFiles(displayRaw);
                           const hasFiles = projectFiles.length > 0;
-                          const hasCodeBlocks = msg.content.includes('```');
-                          const cleanedProse = hasCodeBlocks ? cleanProseFromCode(msg.content) : msg.content;
+                          const hasCodeBlocks = displayRaw.includes('```');
+                          const cleanedProse = hasCodeBlocks ? cleanProseFromCode(displayRaw) : displayRaw;
                           const promptForMsg = msg.genesisTelemetry?.userPrompt
                             || [...messages.slice(0, i)].reverse().find(m => m.role === 'user')?.content;
                           return (
                             <div className="prose dark:prose-invert max-w-none min-w-0 break-words overflow-x-hidden text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
-                              {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && !msg.genesisTelemetry && !hasFiles && selectedModel !== 'genesis' && (
-                                <SwarmAgentLiveBanner
-                                  model={
-                                    msg.content.includes('Genesis') ? 'genesis' :
-                                    msg.content.includes('Intelligence') ? 'intelligence' :
-                                    'synthesis'
-                                  }
-                                  isRunning={false}
-                                  content={msg.content}
-                                />
-                              )}
-                              {!hasFiles && hasCodeBlocks && !isLoading && (
-                                <div className="flex items-center gap-2 text-xs text-primary font-mono bg-primary/10 border border-primary/20 rounded-xl px-3 py-2 animate-pulse my-2">
-                                  <Rocket className="h-3.5 w-3.5 animate-spin" />
-                                  <span>Synthesizing project architecture...</span>
+                              {msg.aegisError ? (
+                                <div className="not-prose flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 my-1">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                                    <span>{AEGIS_UNREACHABLE_MESSAGE}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {!mirrorPeer && (
+                                      <button
+                                        type="button"
+                                        data-compact-pill
+                                        onClick={() => {
+                                          const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
+                                          if (precedingUser?.content) void sendMessage(precedingUser.content);
+                                        }}
+                                        className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-medium transition-colors"
+                                      >
+                                        Retry
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      data-compact-pill
+                                      onClick={() => {
+                                        const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
+                                        handleSelectAveriaModel(genesisDef);
+                                        toast.info('Switched to Genesis');
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 font-medium transition-colors"
+                                    >
+                                      Switch to Genesis
+                                    </button>
+                                  </div>
                                 </div>
+                              ) : (
+                                <>
+                                  {thinkingText && (
+                                    <details className="not-prose mb-2.5 rounded-xl border border-white/10 bg-white/[0.03] overflow-hidden group">
+                                      <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 flex items-center gap-2 list-none">
+                                        <Brain className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                                        <span>Thinking</span>
+                                        <ChevronDown className="h-3 w-3 ml-auto transition-transform group-open:rotate-180 opacity-70" />
+                                      </summary>
+                                      <div className="px-3 pb-2.5 pt-1 border-t border-white/[0.06] text-xs text-zinc-400 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto thin-scroll">
+                                        {thinkingText}
+                                      </div>
+                                    </details>
+                                  )}
+                                  {(msg.content.includes('Swarm Active') || msg.content.includes('✦ **')) && !msg.genesisTelemetry && !hasFiles && selectedModel !== 'genesis' && (
+                                    <SwarmAgentLiveBanner
+                                      model={
+                                        msg.content.includes('Genesis') ? 'genesis' :
+                                        msg.content.includes('Intelligence') ? 'intelligence' :
+                                        'synthesis'
+                                      }
+                                      isRunning={false}
+                                      content={msg.content}
+                                    />
+                                  )}
+                                  {!hasFiles && hasCodeBlocks && !isLoading && (
+                                    <div className="flex items-center gap-2 text-xs text-primary font-mono bg-primary/10 border border-primary/20 rounded-xl px-3 py-2 animate-pulse my-2">
+                                      <Rocket className="h-3.5 w-3.5 animate-spin" />
+                                      <span>Synthesizing project architecture...</span>
+                                    </div>
+                                  )}
+                                  {cleanedProse ? <MessageResponse>{cleanedProse}</MessageResponse> : null}
+                                </>
                               )}
-                              {cleanedProse ? <MessageResponse>{cleanedProse}</MessageResponse> : null}
                               {(msg.genesisTelemetry || hasFiles) && (
                                 <GenesisSwarmConsole
                                   workers={msg.genesisTelemetry?.workers}
@@ -5779,23 +5892,20 @@ export default function AveriaAI() {
                                   type="button"
                                   data-compact-pill
                                   onClick={() => {
-                                    const existing = getCustomGeminiKey();
-                                    setActiveCustomKey(existing);
-                                    setCustomKeysInput('');
-                                    setCustomKeyError(null);
-                                    setShowCustomKeyPlain(false);
-                                    setShowApiKeysModal(true);
+                                    openApiKeyModal();
                                     setShowPlusMenu(false);
                                   }}
                                   className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
                                 >
                                   <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Key className={`h-4 w-4 ${activeCustomKey || detectedKeysCount > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+                                    <Key className={`h-4 w-4 ${activeCustomKey ? 'text-emerald-400' : 'text-zinc-400'}`} />
                                   </div>
                                   <div className="flex-1 min-w-0">
                                     <div className="font-semibold text-xs">Gemini API Key</div>
-                                    <div className="text-[10.5px] text-muted-foreground">
-                                      {activeCustomKey ? `Custom Key Active (${maskGeminiKey(activeCustomKey)})` : `Default 10-Key Swarm Pool (${detectedKeysCount} active)`}
+                                    <div className="text-[10.5px] text-muted-foreground truncate">
+                                      {activeCustomKey
+                                        ? `Custom key connected (${maskGeminiKey(activeCustomKey)})`
+                                        : 'Add your own API key (Optional)'}
                                     </div>
                                   </div>
                                 </button>
@@ -5828,105 +5938,18 @@ export default function AveriaAI() {
                       {/* Right: Desktop Model Switcher, Mic & Send */}
                       <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
                         {!isMobile && (
-                          <div className="relative shrink-0">
-                            <button
-                              type="button"
-                              data-compact-pill
-                              onClick={() => setShowModelMenu(v => !v)}
-                              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-foreground transition"
-                              aria-label="Select Averia model"
-                            >
-                              <span className={`w-2 h-2 rounded-full ${
-                                selectedModel === 'ignite' ? 'bg-yellow-400' :
-                                selectedModel === 'synthesis' ? 'bg-purple-400' :
-                                selectedModel === 'intelligence' ? 'bg-cyan-400' :
-                                'bg-green-400'
-                              }`} />
-                              <span>{selectedModel.charAt(0).toUpperCase() + selectedModel.slice(1)}</span>
-                              <ChevronDown className="h-3 w-3 opacity-70" />
-                            </button>
-                            <AnimatePresence>
-                              {showModelMenu && (
-                                <>
-                                  <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
-                                  <motion.div
-                                    initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                                    exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                                    transition={{ duration: 0.15 }}
-                                    className="absolute bottom-12 right-0 z-50 w-72 rounded-2xl border border-white/[0.12] bg-[#16161f]/95 backdrop-blur-xl shadow-2xl p-1.5 overflow-hidden"
-                                  >
-                                    <div className="px-3 py-1.5 mb-1 border-b border-white/[0.06]">
-                                      <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Select Model</p>
-                                    </div>
-                                    {[
-                                      { id: 'ignite', label: 'Ignite', desc: 'Fast daily chat & instant help' },
-                                      { id: 'synthesis', label: 'Synthesis', desc: 'Creative image & media generation' },
-                                      { id: 'intelligence', label: 'Intelligence', desc: 'Deep pixel-to-pixel & fact forensics' },
-                                      { id: 'genesis', label: 'Genesis', desc: 'Full-stack multi-file app & game builder' },
-                                    ].map(m => (
-                                      <button
-                                        key={m.id}
-                                        type="button"
-                                        data-compact-pill
-                                        onClick={() => {
-                                          setSelectedModel(m.id as any);
-                                          if (m.id === 'genesis') setGenesisMode('task');
-                                          setShowModelMenu(false);
-                                        }}
-                                        className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${selectedModel === m.id ? 'bg-white/[0.12] text-white' : 'hover:bg-white/[0.06]'}`}
-                                      >
-                                        <div className="flex-1 min-w-0">
-                                          <div className="font-semibold text-xs text-foreground">{m.label}</div>
-                                          <div className="text-[11px] text-muted-foreground leading-snug mt-0.5 truncate">{m.desc}</div>
-                                        </div>
-                                        {selectedModel === m.id && (
-                                          <svg className="h-3.5 w-3.5 text-white shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                                          </svg>
-                                        )}
-                                      </button>
-                                    ))}
-                                    <div className="px-3 py-1.5 mt-1 border-t border-white/[0.06] flex items-center justify-between">
-                                      <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                                        {activeCustomKey ? 'Custom Key Gemini Model' : 'Latest Gemini Models'}
-                                      </p>
-                                      {loadingCustomModels && <span className="text-[10px] text-indigo-400">Loading...</span>}
-                                    </div>
-                                    <div className="max-h-44 overflow-y-auto space-y-0.5">
-                                      {customKeyModels.map(gm => (
-                                        <button
-                                          key={gm.id}
-                                          type="button"
-                                          data-compact-pill
-                                          onClick={() => {
-                                            setSelectedCustomGeminiModel(gm.id);
-                                            try { localStorage.setItem('averia.genesis.customModel.v1', gm.id); } catch {}
-                                            setSelectedModel('genesis');
-                                            setGenesisMode('task');
-                                            setShowModelMenu(false);
-                                            toast.success(`Selected ${gm.label}`);
-                                          }}
-                                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left transition-colors ${selectedCustomGeminiModel === gm.id ? 'bg-indigo-500/20 text-white' : 'hover:bg-white/[0.06]'}`}
-                                        >
-                                          <div className="flex-1 min-w-0">
-                                            <div className="font-medium text-[11px] text-foreground flex items-center gap-1.5">
-                                              <span className="truncate">{gm.label}</span>
-                                              {gm.isLatest && <span className="px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[9px] font-semibold">NEW</span>}
-                                            </div>
-                                            <div className="text-[10px] text-muted-foreground truncate">{gm.id}</div>
-                                          </div>
-                                          {selectedCustomGeminiModel === gm.id && (
-                                            <Check className="h-3 w-3 text-indigo-400 shrink-0" />
-                                          )}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </motion.div>
-                                </>
-                              )}
-                            </AnimatePresence>
-                          </div>
+                          <ModelSelectorDropdown
+                            open={showModelMenu}
+                            onOpenChange={setShowModelMenu}
+                            activeModel={activeModel}
+                            onSelectAveriaModel={handleSelectAveriaModel}
+                            onSelectCustomGeminiModel={handleSelectCustomGeminiModel}
+                            activeCustomKey={activeCustomKey}
+                            customKeyModels={customKeyModels}
+                            loadingCustomModels={loadingCustomModels}
+                            onOpenManageApiKey={openApiKeyModal}
+                            preferPlacement="up"
+                          />
                         )}
 
                         <button
@@ -5977,7 +6000,27 @@ export default function AveriaAI() {
                   </div>
 
                   {/* Centered Gemini-Style Chat / Task / Preview Pill Controls directly below chatbox */}
-                  <div className="mt-3.5 flex items-center justify-center gap-2 min-w-0 max-w-full">
+                  <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 min-w-0 max-w-full">
+                    {/* Compact Workspace Status Badge */}
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] text-zinc-400 select-none">
+                      {localFolderName ? (
+                        <>
+                          <FolderOpen className="h-3 w-3 text-sky-400 shrink-0" />
+                          <span className="max-w-[120px] truncate text-zinc-300">{localFolderName}</span>
+                        </>
+                      ) : hasCanvas ? (
+                        <>
+                          <Monitor className="h-3 w-3 text-emerald-400 shrink-0" />
+                          <span className="text-zinc-300">Sandbox Active</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
+                          <span className="text-zinc-400">Averia Studio</span>
+                        </>
+                      )}
+                    </div>
+
                     {(() => {
                       const isPreviewFocused = isMobile ? mobileView === 'preview' : (hasCanvas && canvasMode === 'preview');
                       const isChatActive = (selectedModel !== 'genesis' || genesisMode === 'chat') && !(isMobile && mobileView === 'preview');
@@ -6006,7 +6049,8 @@ export default function AveriaAI() {
                             data-compact-pill
                             aria-pressed={isTaskActive}
                             onClick={() => {
-                              setSelectedModel('genesis');
+                              const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
+                              handleSelectAveriaModel(genesisDef);
                               setGenesisMode('task');
                               if (isMobile) setMobileView('chat');
                               else if (hasCanvas && canvasMode === 'preview') setCanvasMode('files');
@@ -6056,7 +6100,7 @@ export default function AveriaAI() {
                               <p className="text-xs text-muted-foreground">
                                 {activeCustomKey
                                   ? 'Using your personal Google AI Studio key'
-                                  : `Default 10-key swarm pool active (${detectedKeysCount} keys)`}
+                                  : 'Connect your own Gemini API key to unlock your custom models.'}
                               </p>
                             </div>
                           </div>
@@ -6097,10 +6141,13 @@ export default function AveriaAI() {
                                   setActiveCustomKey(null);
                                   setCustomKeysInput('');
                                   setCustomKeyError(null);
-                                  setCustomKeyModels(KNOWN_GEMINI_MODELS);
+                                  setCustomKeyModels([]);
+                                  if (activeModel.source === 'custom_gemini') {
+                                    setActiveModel(DEFAULT_ACTIVE_MODEL);
+                                  }
                                   getAllAvailableGeminiKeys(supabase).then(all => {
                                     setDetectedKeysCount(all.length);
-                                    toast.info(`Custom key removed. Reverted to default ${all.length}-key swarm pool.`);
+                                    toast.info('Custom key removed.');
                                   });
                                 }}
                               >
@@ -6112,9 +6159,8 @@ export default function AveriaAI() {
 
                         <div className="text-xs text-muted-foreground space-y-1.5">
                           <p>
-                            Optional: Paste <strong>1 Gemini API key</strong> (<code className="text-foreground">AIza...</code> or <code className="text-foreground">AQ....</code>, at least 30 characters) to override the default pool.
+                            Optional: Paste 1 Gemini API key (<code className="text-foreground">AIza...</code> or <code className="text-foreground">AQ....</code>, at least 30 characters). Your key stays strictly in your browser.
                           </p>
-                          <p>When no custom key is saved, Genesis automatically runs on the built-in 10-key swarm pool.</p>
                         </div>
 
                         <div className="space-y-1.5">

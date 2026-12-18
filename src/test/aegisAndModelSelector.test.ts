@@ -1,0 +1,104 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  parseAegisThinkTags,
+  callAegisEngine,
+  AegisUnreachableError,
+  AEGIS_UNREACHABLE_MESSAGE,
+} from '@/services/aegisProvider';
+import {
+  AVERIA_STUDIO_MODELS,
+  DEFAULT_ACTIVE_MODEL,
+} from '@/components/ai/ModelSelectorDropdown';
+
+describe('Aegis Provider & Model Selector Rules', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('correctly parses and separates <think> reasoning tags from answer', () => {
+    const raw = `<think>
+Analyzing the project requirements.
+Planning architecture.
+</think>
+Here is the completed code for your application.`;
+
+    const parsed = parseAegisThinkTags(raw);
+    expect(parsed.thinking).toContain('Analyzing the project requirements.');
+    expect(parsed.thinking).toContain('Planning architecture.');
+    expect(parsed.answer).toBe('Here is the completed code for your application.');
+    expect(parsed.answer).not.toContain('<think>');
+  });
+
+  it('handles responses without think tags gracefully', () => {
+    const raw = 'Simple direct answer';
+    const parsed = parseAegisThinkTags(raw);
+    expect(parsed.thinking).toBeNull();
+    expect(parsed.answer).toBe('Simple direct answer');
+  });
+
+  it('handles unclosed <think> tag gracefully', () => {
+    const raw = `Here is partial answer.<think>Still thinking in progress`;
+    const parsed = parseAegisThinkTags(raw);
+    expect(parsed.thinking).toBe('Still thinking in progress');
+    expect(parsed.answer).toBe('Here is partial answer.');
+  });
+
+  it('throws AegisUnreachableError on missing URL or network error', async () => {
+    await expect(
+      callAegisEngine({
+        promptWithWorkspaceContext: 'Hello',
+        endpointUrl: '',
+      })
+    ).rejects.toThrow(AegisUnreachableError);
+
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Network error'));
+    await expect(
+      callAegisEngine({
+        promptWithWorkspaceContext: 'Hello',
+        endpointUrl: 'https://aegis.example.com/api',
+      })
+    ).rejects.toThrow(AEGIS_UNREACHABLE_MESSAGE);
+  });
+
+  it('sends correct JSON payload to endpoint and parses content', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: '<think>Brainstorming</think>\n===FILE: src/App.tsx===\nexport default function App() { return <div>Aegis</div>; }\n===END_FILE===',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const res = await callAegisEngine({
+      promptWithWorkspaceContext: 'Build App',
+      endpointUrl: 'https://aegis.example.com/chat',
+    });
+
+    expect(res.thinking).toBe('Brainstorming');
+    expect(res.answer).toContain('===FILE: src/App.tsx===');
+    expect(res.answer).not.toContain('<think>');
+  });
+
+  it('verifies EXACTLY 5 Averia Studio Models are defined with Aegis present and no v1 label', () => {
+    expect(AVERIA_STUDIO_MODELS).toHaveLength(5);
+    const ids = AVERIA_STUDIO_MODELS.map(m => m.id);
+    expect(ids).toEqual(['ignite', 'synthesis', 'intelligence', 'genesis', 'aegis']);
+
+    const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
+    expect(aegisDef.label).toBe('Aegis');
+    expect(aegisDef.subtitle).toContain('Open-source self-hosted engine');
+    expect(aegisDef.subtitle).not.toContain('v1');
+    expect(DEFAULT_ACTIVE_MODEL.id).toBe('ignite');
+  });
+});

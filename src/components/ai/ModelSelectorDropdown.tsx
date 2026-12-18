@@ -1,0 +1,368 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Check, ChevronDown, Key } from 'lucide-react';
+import { AveriaCustomKeyModel, maskGeminiKey } from '@/lib/genesisDirectEngine';
+
+export type AveriaStudioModelId = 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis';
+
+export interface ActiveModelState {
+  source: 'averia' | 'custom_gemini';
+  id: string;
+  label: string;
+  subtitle?: string;
+}
+
+export interface AveriaStudioModelDef {
+  id: AveriaStudioModelId;
+  label: string;
+  subtitle: string;
+  dotClass: string;
+}
+
+export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
+  {
+    id: 'ignite',
+    label: 'Ignite',
+    subtitle: 'Fast daily chat & instant help',
+    dotClass: 'bg-yellow-400',
+  },
+  {
+    id: 'synthesis',
+    label: 'Synthesis',
+    subtitle: 'Creative image & media generation',
+    dotClass: 'bg-purple-400',
+  },
+  {
+    id: 'intelligence',
+    label: 'Intelligence',
+    subtitle: 'Deep pixel-to-pixel & fact forensics',
+    dotClass: 'bg-cyan-400',
+  },
+  {
+    id: 'genesis',
+    label: 'Genesis',
+    subtitle: 'Full-stack multi-file app & game builder',
+    dotClass: 'bg-emerald-400',
+  },
+  {
+    id: 'aegis',
+    label: 'Aegis',
+    subtitle: 'Open-source self-hosted engine · No API key needed',
+    dotClass: 'bg-sky-400',
+  },
+];
+
+export const DEFAULT_ACTIVE_MODEL: ActiveModelState = {
+  source: 'averia',
+  id: 'ignite',
+  label: AVERIA_STUDIO_MODELS[0].label,
+  subtitle: AVERIA_STUDIO_MODELS[0].subtitle,
+};
+
+interface ModelSelectorDropdownProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  activeModel: ActiveModelState;
+  onSelectAveriaModel: (model: AveriaStudioModelDef) => void;
+  onSelectCustomGeminiModel: (model: AveriaCustomKeyModel) => void;
+  activeCustomKey: string | null;
+  customKeyModels: AveriaCustomKeyModel[];
+  loadingCustomModels: boolean;
+  onOpenManageApiKey: () => void;
+  preferPlacement?: 'up' | 'down';
+  triggerClassName?: string;
+}
+
+interface PopupPosition {
+  top?: number;
+  bottom?: number;
+  left: number;
+  maxHeight: number;
+  placement: 'up' | 'down';
+}
+
+export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
+  open,
+  onOpenChange,
+  activeModel,
+  onSelectAveriaModel,
+  onSelectCustomGeminiModel,
+  activeCustomKey,
+  customKeyModels,
+  loadingCustomModels,
+  onOpenManageApiKey,
+  preferPlacement = 'up',
+  triggerClassName = '',
+}) => {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [pos, setPos] = useState<PopupPosition | null>(null);
+
+  const updatePosition = () => {
+    const el = triggerRef.current;
+    if (!el || typeof window === 'undefined') return;
+
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const gap = 8;
+    const popupWidth = vw >= 640 ? 340 : Math.min(320, vw - margin * 2);
+    const maxCap = Math.min(460, Math.floor(vh * 0.68));
+
+    const spaceAbove = Math.max(120, rect.top - margin - gap);
+    const spaceBelow = Math.max(120, vh - rect.bottom - margin - gap);
+
+    let placement: 'up' | 'down' = preferPlacement;
+    if (preferPlacement === 'up') {
+      if (spaceAbove < 280 && spaceBelow > spaceAbove) {
+        placement = 'down';
+      }
+    } else {
+      if (spaceBelow < 280 && spaceAbove > spaceBelow) {
+        placement = 'up';
+      }
+    }
+
+    const availableSpace = placement === 'up' ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(220, Math.min(maxCap, availableSpace));
+
+    const rawLeft = rect.right - popupWidth;
+    const left = Math.max(margin, Math.min(rawLeft, vw - popupWidth - margin));
+
+    if (placement === 'up') {
+      setPos({
+        bottom: vh - rect.top + gap,
+        left,
+        maxHeight,
+        placement,
+      });
+    } else {
+      setPos({
+        top: rect.bottom + gap,
+        left,
+        maxHeight,
+        placement,
+      });
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open, activeCustomKey, customKeyModels.length, preferPlacement]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleReposition = () => updatePosition();
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [open, onOpenChange]);
+
+  const activeAveriaDef =
+    activeModel.source === 'averia'
+      ? AVERIA_STUDIO_MODELS.find(m => m.id === activeModel.id) || AVERIA_STUDIO_MODELS[0]
+      : null;
+
+  const popupContent = (
+    <AnimatePresence>
+      {open && pos && (
+        <>
+          <div
+            className="fixed inset-0 z-[90]"
+            onClick={() => onOpenChange(false)}
+            aria-hidden="true"
+          />
+          <motion.div
+            initial={{ opacity: 0, y: pos.placement === 'up' ? 8 : -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: pos.placement === 'up' ? 8 : -8, scale: 0.97 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+            style={{
+              position: 'fixed',
+              top: pos.top,
+              bottom: pos.bottom,
+              left: pos.left,
+              maxHeight: `${pos.maxHeight}px`,
+            }}
+            className="z-[100] w-[320px] sm:w-[340px] max-h-[min(460px,68vh)] flex flex-col overflow-hidden bg-[#0f0f14]/95 backdrop-blur-xl border border-white/10 shadow-2xl rounded-2xl"
+            role="listbox"
+            aria-label="Select Model"
+          >
+            {/* Pinned Header */}
+            <div className="shrink-0 px-3.5 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider">
+                Select Model
+              </span>
+              <span className="text-[10px] font-medium text-zinc-500">Averia Studio</span>
+            </div>
+
+            {/* Scrollable Middle Model List */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-1.5 space-y-1 thin-scroll">
+              <div className="px-2.5 pt-1 pb-0.5">
+                <p className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">
+                  AVERIA STUDIO MODELS
+                </p>
+              </div>
+              <div className="space-y-0.5">
+                {AVERIA_STUDIO_MODELS.map(m => {
+                  const isActive = activeModel.source === 'averia' && activeModel.id === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-compact-pill
+                      role="option"
+                      aria-selected={isActive}
+                      onClick={() => {
+                        onSelectAveriaModel(m);
+                        onOpenChange(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                        isActive
+                          ? 'bg-white/[0.11] text-white ring-1 ring-white/[0.12]'
+                          : 'hover:bg-white/[0.06] text-zinc-200'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${m.dotClass}`} />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-xs text-foreground leading-tight">
+                            {m.label}
+                          </div>
+                          <div className="text-[11px] text-zinc-400 leading-snug mt-0.5 truncate">
+                            {m.subtitle}
+                          </div>
+                        </div>
+                      </div>
+                      {isActive && <Check className="h-3.5 w-3.5 text-white shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Conditional Section 2: Only visible when user connects a valid custom Gemini API key */}
+              {activeCustomKey && (
+                <div className="pt-2 mt-1.5 border-t border-white/[0.08]">
+                  <div className="px-2.5 pb-1 flex items-center justify-between">
+                    <p className="text-[10px] font-semibold text-indigo-300/90 uppercase tracking-wider">
+                      CUSTOM GEMINI API KEY MODELS
+                    </p>
+                    {loadingCustomModels && (
+                      <span className="text-[10px] text-indigo-400">Loading...</span>
+                    )}
+                  </div>
+                  <div className="space-y-0.5">
+                    {customKeyModels.map(gm => {
+                      const isActive =
+                        activeModel.source === 'custom_gemini' && activeModel.id === gm.id;
+                      return (
+                        <button
+                          key={gm.id}
+                          type="button"
+                          data-compact-pill
+                          role="option"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            onSelectCustomGeminiModel(gm);
+                            onOpenChange(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
+                            isActive
+                              ? 'bg-indigo-500/20 text-white ring-1 ring-indigo-400/30'
+                              : 'hover:bg-white/[0.06] text-zinc-200'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-xs text-foreground flex items-center gap-1.5">
+                              <span className="truncate">{gm.label}</span>
+                              <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/25 text-indigo-300 text-[9px] font-semibold shrink-0">
+                                Custom Key
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-zinc-400 truncate mt-0.5">
+                              {gm.id}
+                            </div>
+                          </div>
+                          {isActive && <Check className="h-3.5 w-3.5 text-indigo-300 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Pinned Footer */}
+            <div className="shrink-0 border-t border-white/[0.08] p-1.5 bg-white/[0.02]">
+              <button
+                type="button"
+                data-compact-pill
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenManageApiKey();
+                }}
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/[0.07] text-left transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Key
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      activeCustomKey ? 'text-emerald-400' : 'text-zinc-400'
+                    }`}
+                  />
+                  <span className="text-xs font-medium text-zinc-200">Manage API Key</span>
+                </div>
+                <span
+                  className={`text-[10.5px] font-medium truncate ${
+                    activeCustomKey ? 'text-emerald-400' : 'text-zinc-500'
+                  }`}
+                >
+                  {activeCustomKey ? `Connected (${maskGeminiKey(activeCustomKey)})` : 'Not connected'}
+                </span>
+              </button>
+            </div>
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
+  );
+
+  return (
+    <div className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-compact-pill
+        onClick={() => onOpenChange(!open)}
+        className={
+          triggerClassName ||
+          'inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-foreground transition max-w-[180px]'
+        }
+        aria-label="Select Averia model"
+        aria-expanded={open}
+      >
+        {activeModel.source === 'custom_gemini' ? (
+          <Key className="w-3 h-3 text-indigo-400 shrink-0" />
+        ) : (
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              activeAveriaDef?.dotClass || 'bg-yellow-400'
+            }`}
+          />
+        )}
+        <span className="truncate">{activeModel.label}</span>
+        <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
+      </button>
+      {typeof document !== 'undefined' ? createPortal(popupContent, document.body) : null}
+    </div>
+  );
+};
