@@ -4297,7 +4297,6 @@ export default function AveriaAI() {
         activeAbortCtrlRef.current = null;
         activeGeneratingConvIdRef.current = null;
         setIsLoading(false);
-        setIsStreaming(false);
       }
       return;
     }
