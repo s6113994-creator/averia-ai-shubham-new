@@ -204,8 +204,8 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               left: pos.left,
               maxHeight: `${pos.maxHeight}px`,
             }}
-            className="z-[100] w-[320px] sm:w-[340px] max-h-[min(460px,68vh)] flex flex-col overflow-hidden bg-[#0f0f14]/95 backdrop-blur-xl border border-white/10 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.75)] rounded-2xl"
-            role="listbox"
+            className="z-[100] w-[320px] sm:w-[340px] max-h-[min(460px,68vh)] flex flex-col overflow-hidden bg-[#1e1f20]/95 backdrop-blur-xl border border-white/10 shadow-2xl rounded-2xl"
+            role="menu"
             aria-label="Select Model"
           >
             {/* Pinned Header */}
@@ -234,16 +234,19 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                       key={m.id}
                       type="button"
                       data-compact-pill
-                      role="option"
-                      aria-selected={isActive}
+                      data-no-dark
+                      data-preserve-global-button
+                      data-no-global-motion
+                      role="menuitemradio"
+                      aria-checked={isActive}
                       onClick={() => {
                         onSelectAveriaModel(m);
                         onOpenChange(false);
                       }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors ${
                         isActive
-                          ? 'bg-white/[0.11] text-white ring-1 ring-white/[0.12]'
-                          : 'hover:bg-white/[0.06] text-zinc-200'
+                          ? 'bg-white/10 text-white'
+                          : 'text-zinc-200 hover:bg-white/10 hover:text-white'
                       }`}
                     >
                       <span className="w-4 flex items-center justify-center shrink-0">
@@ -254,7 +257,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                         )}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-xs text-foreground leading-tight">
+                        <div className="font-semibold text-xs text-white leading-tight">
                           {m.label}
                         </div>
                         <div className="text-[11px] text-zinc-400 leading-snug mt-0.5 truncate">
@@ -286,8 +289,11 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                           key={gm.id}
                           type="button"
                           data-compact-pill
-                          role="option"
-                          aria-selected={isActive}
+                          data-no-dark
+                          data-preserve-global-button
+                          data-no-global-motion
+                          role="menuitemradio"
+                          aria-checked={isActive}
                           onClick={() => {
                             onSelectCustomGeminiModel(gm);
                             onOpenChange(false);
@@ -295,14 +301,14 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                           className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
                             isActive
                               ? 'bg-indigo-500/20 text-white ring-1 ring-indigo-400/30'
-                              : 'hover:bg-white/[0.06] text-zinc-200'
+                              : 'text-zinc-200 hover:bg-white/10 hover:text-white'
                           }`}
                         >
                           <span className="w-4 flex items-center justify-center shrink-0">
                             {isActive && <Check className="h-3.5 w-3.5 text-indigo-300" />}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <div className="font-medium text-xs text-foreground flex items-center gap-1.5">
+                            <div className="font-medium text-xs text-white flex items-center gap-1.5">
                               <span className="truncate">{gm.label}</span>
                               <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/25 text-indigo-300 text-[9px] font-semibold shrink-0">
                                 Custom Key

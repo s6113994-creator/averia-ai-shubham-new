@@ -1404,6 +1404,11 @@ export async function streamGeminiRoleDirect({
 
         // 429 Rate Limit / Quota -> Exponential backoff retry (2000ms * attempt, up to 4 retries) and rotate key slot
         if (response.status === 429) {
+          if (failFastOn429) {
+            const rateErr: any = new Error(`HTTP 429 on key #${currentSlot + 1}`);
+            rateErr.status = 429;
+            throw rateErr;
+          }
           hit429 = true;
           rateLimitRetries++;
           const attempt = Math.min(rateLimitRetries, 4);
@@ -3938,6 +3943,7 @@ export async function streamGeminiPromptWithPool({
   onChunk,
   onModelCascade,
   onKeyRotate,
+  failFastOn429 = false,
 }: {
   systemInstruction: string;
   userPrompt: string;
@@ -3951,6 +3957,7 @@ export async function streamGeminiPromptWithPool({
   onChunk?: (delta: string, bytes: number, fullText: string) => void;
   onModelCascade?: (model: string) => void;
   onKeyRotate?: (newSlot: number) => void;
+  failFastOn429?: boolean;
 }): Promise<{ text: string; modelUsed: string; apiKeyUsed: string; keyIndexUsed: number }> {
   if (!availableKeys || availableKeys.length === 0) {
     throw new Error('No Gemini API keys available.');
@@ -4039,6 +4046,11 @@ export async function streamGeminiPromptWithPool({
         }
 
         if (response.status === 429) {
+          if (failFastOn429) {
+            const rateErr: any = new Error(`HTTP 429 on key #${currentSlot + 1}`);
+            rateErr.status = 429;
+            throw rateErr;
+          }
           hit429 = true;
           lastErrorMsg = `HTTP 429 on key #${currentSlot + 1}`;
           healthy = getHealthyKeys();
@@ -4102,6 +4114,7 @@ export async function streamGeminiPromptWithPool({
         }
       } catch (err: any) {
         if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        if (failFastOn429 && err?.status === 429) throw err;
         lastErrorMsg = err?.message || String(err);
       }
     }

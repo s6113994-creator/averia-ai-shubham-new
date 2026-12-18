@@ -490,10 +490,26 @@ function buildEsModuleSandboxLoaderScript(): string {
         }
       }
 
+      function findFirstComponent(obj) {
+        if (!obj || typeof obj !== 'object') return null;
+        var keys = Object.keys(obj);
+        for (var k = 0; k < keys.length; k++) {
+          if (typeof obj[keys[k]] === 'function') return obj[keys[k]];
+        }
+        return null;
+      }
+
       // 2. Direct route key in __AVERIA_PAGES__
       if (typeof pages[clean] === 'function') return pages[clean];
       if (clean === '/' || clean === '/home') {
-        return pages.HomePage || window.HomePage || exp.HomePage || pages.App || window.App || null;
+        return (
+          pages.HomePage || window.HomePage || exp.HomePage ||
+          pages.Home || window.Home || exp.Home ||
+          pages.App || window.App || exp.App ||
+          pages.default || exp.default ||
+          findFirstComponent(pages) || findFirstComponent(appPages) || findFirstComponent(exp) ||
+          null
+        );
       }
 
       // 3. Segment name match
@@ -507,8 +523,15 @@ function buildEsModuleSandboxLoaderScript(): string {
         }
       }
 
-      // 4. Fallback to HomePage or first registered page component
-      return pages.HomePage || window.HomePage || exp.HomePage || null;
+      // 4. Fallback to HomePage, Home, App, or first registered/exported component
+      return (
+        pages.HomePage || window.HomePage || exp.HomePage ||
+        pages.Home || window.Home || exp.Home ||
+        pages.App || window.App || exp.App ||
+        pages.default || exp.default ||
+        findFirstComponent(pages) || findFirstComponent(appPages) || findFirstComponent(exp) ||
+        null
+      );
     }
 
     class SandboxErrorBoundary extends R.Component {

@@ -4262,7 +4262,12 @@ export default function AveriaAI() {
             : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
 
           if (isAegisTaskBuild) {
-            promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]\nOutput complete production code using fenced blocks with file paths (e.g. \`\`\`tsx src/App.tsx or ===FILE: src/App.tsx=== ... ===END_FILE===) so Averia Studio can preview and save every file.\n\nUser Request:\n${textContent}`;
+            promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]
+Output complete, working production files inside standard fenced code blocks with file paths (e.g. \`\`\`tsx src/App.tsx or \`\`\`html index.html).
+CRITICAL ROUTING REQUIREMENT: Always generate a valid \`src/App.tsx\` or \`src/router.tsx\` that exports and registers the default root \`/\` route (e.g. \`export default App\`, \`export function HomePage\`, and \`window.__AVERIA_PAGES__['/'] = App\`) so Averia Studio Live Preview mounts cleanly.
+
+User Request:
+${textContent}`;
           }
           if (contextFiles.length > 0) {
             const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');

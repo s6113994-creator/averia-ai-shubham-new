@@ -865,6 +865,7 @@ export async function streamWith429CooldownAndRetry(
         ...rest,
         availableKeys: activePool,
         keySlot: selectedIndex,
+        failFastOn429: true,
       });
     } catch (err: any) {
       if (err?.name === 'AbortError' || rest.signal?.aborted) {
@@ -1082,109 +1083,123 @@ Only touch files needed for the user's request. Maintain valid TypeScript/TSX, b
     };
   }
 
-  // ── PATH B: PARALLEL MULTI-AGENT SYNTHESIS ACROSS 10-KEY POOL (OR CONTROLLED STAGGER ON CUSTOM KEY) ──
+  // ── PATH B: SEQUENTIAL FILE-BY-FILE / LAYER-BY-LAYER SYNTHESIS WITH STRICT 1 -> 10 KEY FAILOVER ──
   if (availableKeys.length > 0) {
-    const isSingleCustomKey = Boolean(getCustomGeminiKey()) || availableKeys.length === 1;
-    const maxConcurrent = isSingleCustomKey ? 2 : Math.min(3, Math.max(2, availableKeys.length));
-    const launchStaggerMs = isSingleCustomKey ? 600 : 1200;
+    let activeKeySlot = 0;
 
     onLog?.({
       from: 'Genesis Orchestrator',
-      to: '5 Parallel Workers',
-      action: isSingleCustomKey
-        ? `Dispatching 5 workers via your custom Gemini API key (max 2 concurrent, 600ms stagger) for "${plan.appTitle}"`
-        : `Dispatching 5 specialized workers across ${availableKeys.length} Gemini keys for "${plan.appTitle}"`,
+      to: 'Sequential Layer Builder',
+      action: `Building "${plan.appTitle}" sequentially (${ORCHESTRATOR_WORKERS.length} layers, 1 active request at a time)`,
       icon: '🚀',
     });
 
-    await runSwarmConcurrencyPool(
-      ORCHESTRATOR_WORKERS,
-      maxConcurrent,
-      launchStaggerMs,
-      async (worker) => {
+    for (let wIdx = 0; wIdx < ORCHESTRATOR_WORKERS.length; wIdx++) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const worker = ORCHESTRATOR_WORKERS[wIdx];
+      onWorkerProgress?.({
+        workerId: worker.id,
+        workerName: worker.name,
+        status: 'active',
+        detail: `Step ${wIdx + 1}/${ORCHESTRATOR_WORKERS.length}: Generating ${worker.targetFiles.join(', ')}`,
+      });
+
+      const prompts = buildWorkerPrompts(worker, plan, sharedContract);
+      try {
+        const res = await streamWith429CooldownAndRetry({
+          systemInstruction: prompts.system,
+          userPrompt: prompts.user,
+          availableKeys,
+          preferredModel,
+          keySlot: activeKeySlot,
+          maxRetries: Math.max(MAX_429_RETRIES, availableKeys.length - 1),
+          maxOutputTokens: 16384,
+          temperature: 0.2,
+          signal,
+          on429Cooldown: (_failedKey, retryAttempt, nextKey) => {
+            const nextIdx = nextKey ? availableKeys.indexOf(nextKey) : -1;
+            onLog?.({
+              from: 'Genesis Key Failover',
+              to: worker.name,
+              action: `HTTP 429 cooldown applied; switched to key #${nextIdx >= 0 ? nextIdx + 1 : retryAttempt + 1} to continue ${worker.name}`,
+              icon: '🔄',
+            });
+          },
+          onModelCascade: (m) => {
+            onWorkerProgress?.({
+              workerId: worker.id,
+              workerName: worker.name,
+              status: 'active',
+              modelUsed: m,
+              detail: `Step ${wIdx + 1}/${ORCHESTRATOR_WORKERS.length}: Streaming via ${m}`,
+            });
+          },
+          onChunk: (_d, bytes, full) => {
+            totalBytes += bytes;
+            onWorkerProgress?.({
+              workerId: worker.id,
+              workerName: worker.name,
+              status: 'active',
+              bytes,
+              lines: full.split('\n').length,
+            });
+          },
+        });
+
+        const usedIdx = availableKeys.indexOf(res.apiKeyUsed);
+        if (usedIdx >= 0) {
+          activeKeySlot = usedIdx;
+        }
+
+        modelsUsed.add(res.modelUsed);
+        const parsed = extractFencedProjectFiles(res.text);
+        for (const f of parsed) {
+          const canonical = ensureCanonicalFileExtension(f.path, f.content);
+          if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(canonical)) continue;
+          const clean = deduplicateFileContent(f.content, canonical);
+          if (clean.length < 40) continue;
+          // Response Truncation Guard: if an existing working file is present, never overwrite with truncated code
+          const existing = vfs.readFile(canonical);
+          if (existing) {
+            const audit = auditFileStructuralIntegrity({ path: canonical, content: clean }, plan.manifest.userGoal, plan.appTitle);
+            if (audit.structuredErrors.some(e => e.rule === 'syntax-balance' || e.rule === 'jsx-tag-balance')) {
+              continue;
+            }
+          }
+          vfs.writeFile(canonical, clean, f.language);
+          createdOrUpdatedPaths.add(canonical);
+        }
+
         onWorkerProgress?.({
           workerId: worker.id,
           workerName: worker.name,
-          status: 'active',
-          detail: `Generating ${worker.targetFiles.join(', ')}`,
+          status: 'done',
+          modelUsed: res.modelUsed,
+          lines: res.text.split('\n').length,
+          detail: `Delivered ${parsed.length} file(s) via ${res.modelUsed}`,
         });
 
-        const prompts = buildWorkerPrompts(worker, plan, sharedContract);
-        try {
-          const res = await streamWith429CooldownAndRetry({
-            systemInstruction: prompts.system,
-            userPrompt: prompts.user,
-            availableKeys,
-            preferredModel,
-            keySlot: worker.keySlot,
-            maxOutputTokens: 16384,
-            temperature: 0.2,
-            signal,
-            onModelCascade: (m) => {
-              onWorkerProgress?.({
-                workerId: worker.id,
-                workerName: worker.name,
-                status: 'active',
-                modelUsed: m,
-                detail: `Streaming via ${m}`,
-              });
-            },
-            onChunk: (_d, bytes, full) => {
-              totalBytes += bytes;
-              onWorkerProgress?.({
-                workerId: worker.id,
-                workerName: worker.name,
-                status: 'active',
-                bytes,
-                lines: full.split('\n').length,
-              });
-            },
-          });
-
-          modelsUsed.add(res.modelUsed);
-          const parsed = extractFencedProjectFiles(res.text);
-          for (const f of parsed) {
-            const canonical = ensureCanonicalFileExtension(f.path, f.content);
-            if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(canonical)) continue;
-            const clean = deduplicateFileContent(f.content, canonical);
-            if (clean.length < 40) continue;
-            // Response Truncation Guard: if an existing working file is present, never overwrite with truncated code
-            const existing = vfs.readFile(canonical);
-            if (existing) {
-              const audit = auditFileStructuralIntegrity({ path: canonical, content: clean }, plan.manifest.userGoal, plan.appTitle);
-              if (audit.structuredErrors.some(e => e.rule === 'syntax-balance' || e.rule === 'jsx-tag-balance')) {
-                continue;
-              }
-            }
-            vfs.writeFile(canonical, clean, f.language);
-            createdOrUpdatedPaths.add(canonical);
-          }
-
-          onWorkerProgress?.({
-            workerId: worker.id,
-            workerName: worker.name,
-            status: 'done',
-            modelUsed: res.modelUsed,
-            lines: res.text.split('\n').length,
-            detail: `Delivered ${parsed.length} file(s) via ${res.modelUsed}`,
-          });
-
-          onLog?.({
-            from: worker.name,
-            to: 'Workspace VFS',
-            action: `Generated ${parsed.map(p => p.path).join(', ') || worker.targetFiles.join(', ')}`,
-            icon: '✓',
-          });
-        } catch (err: any) {
-          onWorkerProgress?.({
-            workerId: worker.id,
-            workerName: worker.name,
-            status: 'failed',
-            detail: err?.message || 'Worker failed',
-          });
+        onLog?.({
+          from: worker.name,
+          to: 'Workspace VFS',
+          action: `Step ${wIdx + 1}/${ORCHESTRATOR_WORKERS.length}: Generated ${parsed.map(p => p.path).join(', ') || worker.targetFiles.join(', ')}`,
+          icon: '✓',
+        });
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || signal?.aborted) {
+          throw err;
         }
+        onWorkerProgress?.({
+          workerId: worker.id,
+          workerName: worker.name,
+          status: 'failed',
+          detail: err?.message || 'Worker failed',
+        });
       }
-    );
+    }
   }
 
   // Ensure zero missing core files using domain-aware fallback synthesis + zero-config DataSDK
