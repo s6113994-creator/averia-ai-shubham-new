@@ -174,6 +174,7 @@ interface Message {
   genesisTelemetry?: GenesisTelemetry;
   aegisThinking?: string | null;
   aegisError?: boolean;
+  aegisPlaceholderNotice?: boolean;
 }
 
 export function classifyUserIntent(prompt: string, attachments: Attachment[] = []): UserIntent {
@@ -4294,7 +4295,12 @@ ${textContent}`;
         });
 
         const parsedFiles = extractProjectFiles(aegisRes.answer);
-        if (parsedFiles.length > 0) {
+        const tsxFiles = parsedFiles.filter(f => /\.(tsx|jsx|ts|js)$/i.test(f.path));
+        const totalTsxLines = tsxFiles.reduce((acc, f) => acc + f.content.split('\n').length, 0);
+        const hasValidComponents = tsxFiles.length > 0 && totalTsxLines >= 25;
+        const isAegisIncomplete = isAegisTaskBuild && !hasValidComponents;
+
+        if (hasValidComponents) {
           for (const pf of parsedFiles) {
             vfsRef.current.writeFile(pf.path, pf.content, pf.language);
           }
@@ -4323,7 +4329,8 @@ ${textContent}`;
           content: finalAnswer,
           intent,
           aegisThinking: aegisRes.thinking,
-          ...(isAegisTaskBuild || parsedFiles.length > 0
+          aegisPlaceholderNotice: isAegisIncomplete,
+          ...(isAegisTaskBuild && hasValidComponents
             ? {
                 genesisTelemetry: {
                   workers: [
@@ -4336,23 +4343,19 @@ ${textContent}`;
                       status: 'done',
                       modelUsed: 'via Aegis',
                       lines: finalAnswer.split('\n').length,
-                      detail: parsedFiles.length > 0
-                        ? `Delivered ${parsedFiles.length} file(s) via Aegis`
-                        : 'Completed via Aegis',
+                      detail: `Delivered ${parsedFiles.length} file(s) via Aegis`,
                     },
                   ],
                   collaborationLogs: [
                     {
                       from: 'Aegis',
                       to: 'Averia Studio',
-                      action: parsedFiles.length > 0
-                        ? `Built ${parsedFiles.length} file(s) via Aegis`
-                        : 'Responded via Aegis',
+                      action: `Built ${parsedFiles.length} file(s) via Aegis`,
                       icon: '✓',
                       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
                     },
                   ],
-                  hasCanvas: parsedFiles.length > 0,
+                  hasCanvas: true,
                   stage: 'verified',
                   userPrompt: textContent,
                   brandTitle: activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
@@ -5552,6 +5555,52 @@ ${textContent}`;
                                       className="h-7 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 font-medium transition-colors"
                                     >
                                       Switch to Genesis
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : msg.aegisPlaceholderNotice ? (
+                                <div className="not-prose flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 my-1">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                                    <span>Aegis returned an incomplete placeholder instead of a full app.</span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {!mirrorPeer && (
+                                      <button
+                                        type="button"
+                                        data-compact-pill
+                                        onClick={() => {
+                                          if (activeAbortCtrlRef.current) {
+                                            try { activeAbortCtrlRef.current.abort(); } catch {}
+                                            activeAbortCtrlRef.current = null;
+                                          }
+                                          const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
+                                          const retryPrompt = precedingUser?.content
+                                            ? `${precedingUser.content}\n\nIMPORTANT: Output complete production code blocks for all files now (code only, no placeholders).`
+                                            : 'Generate the full application code now (code only, no placeholders).';
+                                          void sendMessage(retryPrompt);
+                                        }}
+                                        className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-medium transition-colors"
+                                      >
+                                        Retry (Code Only)
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      data-compact-pill
+                                      onClick={() => {
+                                        const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
+                                        handleSelectAveriaModel(genesisDef);
+                                        setGenesisMode('task');
+                                        const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
+                                        if (precedingUser?.content) {
+                                          void sendMessage(precedingUser.content);
+                                        }
+                                        toast.info('Switched to Genesis & started build');
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 font-medium transition-colors"
+                                    >
+                                      Build with Genesis
                                     </button>
                                   </div>
                                 </div>
