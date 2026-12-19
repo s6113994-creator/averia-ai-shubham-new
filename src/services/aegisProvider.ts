@@ -2,6 +2,120 @@ export const AEGIS_TIMEOUT_MS = 240_000;
 export const AEGIS_WAKING_STATUS = 'Aegis engine waking up...';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis is temporarily unreachable. Retry in a moment or switch to Genesis.';
+export const AEGIS_TASK_NO_ROUTE_RULE =
+  'NEVER output JSON routes like app_builder or game_builder. NEVER output {"status":"queued"}.';
+
+export type AegisMediaRoute =
+  | 'video_generation'
+  | 'image_generation'
+  | 'audio_generation'
+  | 'image_verification';
+
+export interface AegisMediaRoutePayload {
+  route: AegisMediaRoute;
+  prompt: string;
+  raw: Record<string, unknown>;
+}
+
+const VALID_MEDIA_ROUTES = new Set<string>([
+  'video_generation',
+  'image_generation',
+  'audio_generation',
+  'image_verification',
+]);
+
+/**
+ * Detects and parses structured JSON media routing directives returned by Aegis in Chat Mode,
+ * e.g. `{"route":"image_generation","prompt":"..."}`.
+ */
+export function parseAegisMediaRoute(raw: string): AegisMediaRoutePayload | null {
+  if (!raw) return null;
+  let candidate = raw.trim();
+  const fenced = candidate.match(/^```(?:json)?\s*\n?([\s\S]*?)```$/i);
+  if (fenced?.[1]) {
+    candidate = fenced[1].trim();
+  }
+  if (!candidate.startsWith('{') || !candidate.endsWith('}')) {
+    const inlineObj = candidate.match(/\{\s*"route"\s*:\s*"(?:video_generation|image_generation|audio_generation|image_verification)"[\s\S]*?\}/);
+    if (!inlineObj) return null;
+    candidate = inlineObj[0];
+  }
+
+  try {
+    const parsed = JSON.parse(candidate);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const route = typeof parsed.route === 'string' ? parsed.route.trim() : '';
+    if (!VALID_MEDIA_ROUTES.has(route)) return null;
+
+    const promptCandidate =
+      parsed.prompt ??
+      parsed.query ??
+      parsed.description ??
+      parsed.title ??
+      parsed.claim ??
+      parsed.text ??
+      '';
+    return {
+      route: route as AegisMediaRoute,
+      prompt: typeof promptCandidate === 'string' ? promptCandidate.trim() : JSON.stringify(promptCandidate),
+      raw: parsed as Record<string, unknown>,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses a JSON array of 3-5 file paths returned by the Aegis Task Mode Planner.
+ * Falls back cleanly to `['src/App.tsx']` if parsing fails.
+ */
+export function parseAegisFilePlan(raw: string): string[] {
+  const fallback = ['src/App.tsx'];
+  if (!raw) return fallback;
+
+  let candidate = raw.trim();
+  const fenced = candidate.match(/```(?:json)?\s*\n?([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    candidate = fenced[1].trim();
+  }
+
+  const arrayMatch = candidate.match(/\[[\s\S]*?\]/);
+  if (!arrayMatch) return fallback;
+
+  try {
+    const parsed = JSON.parse(arrayMatch[0]);
+    if (!Array.isArray(parsed)) return fallback;
+
+    const cleaned = parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map(p => p.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/^\.\//, ''))
+      .filter(p => p.length > 0 && p.length < 120 && /\.(tsx|jsx|ts|js|css|html)$/i.test(p) && !p.includes('..'));
+
+    const unique = Array.from(new Set(cleaned)).slice(0, 5);
+    if (unique.length === 0) return fallback;
+    if (!unique.some(p => /(^|\/)App\.(tsx|jsx)$/i.test(p))) {
+      unique.push('src/App.tsx');
+    }
+    return unique.slice(0, 5);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Extracts code from a single fenced code block (or falls back to stripped raw output).
+ */
+export function extractSingleFencedCodeBlock(raw: string): string {
+  if (!raw) return '';
+  const match = raw.match(/```(?:tsx|jsx|ts|js|css|html)?[^\n]*\n([\s\S]*?)```/i);
+  if (match?.[1]) {
+    return match[1].trim();
+  }
+  return raw
+    .replace(/^```(?:tsx|jsx|ts|js|css|html)?[^\n]*\n?/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+}
 
 export class AegisUnreachableError extends Error {
   constructor(message = AEGIS_UNREACHABLE_MESSAGE) {
@@ -58,6 +172,7 @@ export interface CallAegisOptions {
   timeoutMs?: number;
   endpointUrl?: string;
   maxContinuations?: number;
+  maxTokens?: number;
 }
 
 /**
@@ -78,6 +193,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     timeoutMs = AEGIS_TIMEOUT_MS,
     endpointUrl = (import.meta.env.VITE_AVERIA_AEGIS_URL as string | undefined) || '',
     maxContinuations = 3,
+    maxTokens,
   } = options;
 
   const targetUrl = endpointUrl.trim();
@@ -121,6 +237,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
         },
         body: JSON.stringify({
           messages: conversationMessages,
+          ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
         }),
         signal: controller.signal,
       });

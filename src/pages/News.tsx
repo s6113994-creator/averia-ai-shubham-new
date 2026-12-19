@@ -37,6 +37,7 @@ import { isArticlePlayable, subscribeBlockedVideos } from '@/lib/playableMedia';
 import { stripHtml } from '@/lib/text';
 import { useUserNewsActivity } from '@/hooks/useUserNewsActivity';
 import { buildUserBehaviorProfile, rankFeedByUserBehavior, recordSearchInterestSignal } from '@/lib/upNextRecommender';
+import { storeTrustedNewsContext } from '@/lib/aegisDataFactory';
 
 const categories: { value: NewsCategory | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -634,6 +635,15 @@ export default function News() {
         setUsingSupabaseNewsItems(true);
         setRealNews(supaNonAi);
         saveToLocalStorage(supaNonAi);
+        storeTrustedNewsContext(
+          supaNonAi.slice(0, 12).map(a => ({
+            title: a.title,
+            summary: a.description || a.content || a.title,
+            evidence: a.source?.name ? `Verified feed: ${a.source.name}` : undefined,
+            url: a.url,
+            source: a.source?.name,
+          }))
+        );
         setHasMoreVideos({ long: verifiedLong.hasMore, short: verifiedShort.hasMore });
         setHasMoreNews(verifiedImage.hasMore || verifiedText.hasMore);
         setInitialFeedLoaded(true);

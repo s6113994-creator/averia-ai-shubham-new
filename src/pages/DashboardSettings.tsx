@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, User, History, Bookmark, Heart, Clock, Sun, Moon, Rocket, Crown,
   Settings as SettingsIcon, LogOut, Newspaper, Zap, Fingerprint, Copy, Bell,
-  Trash2, ExternalLink, Shield, Users, Play, FolderOpen,
+  Trash2, ExternalLink, Shield, Users, Play, FolderOpen, Download, Database,
 } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/ui/button';
@@ -22,6 +22,7 @@ import { lockPersonalVault } from '@/components/dashboard/TripleVault';
 import { useUserNewsActivity, type NewsActivityItem } from '@/hooks/useUserNewsActivity';
 import { UserUploadedContentGrid } from '@/components/dashboard/UserUploadedContentGrid';
 import { formatNewsDate } from '@/lib/date';
+import { exportVerifiedDatasetJsonl, getVerifiedDataset } from '@/lib/aegisDataFactory';
 
 const LAUNCH_KEY = 'averia.defaultLaunch';
 const THEME_KEY = 'averia.theme';
@@ -585,6 +586,38 @@ function SettingsAndLegalSection({ isSupported, isSubscribed, pushLoading, subsc
             <Switch checked={isSubscribed} onCheckedChange={() => isSubscribed ? unsubscribe() : subscribe()} disabled={pushLoading} />
           </div>
         )}
+      </div>
+
+      <div className="border-t border-border/40 pt-5 space-y-3">
+        <h3 className="font-heading font-semibold text-base flex items-center gap-2">
+          <Database className="h-4 w-4 text-primary" />
+          Aegis Developer &amp; Data Factory
+        </h3>
+        <div className="bg-secondary/30 border border-border/50 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 max-w-xl">
+          <div>
+            <h4 className="font-medium text-sm">Verified Training Dataset</h4>
+            <p className="text-xs text-muted-foreground">
+              {getVerifiedDataset().length} verified example(s) stored locally for LoRA/Modal fine-tuning.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-2 shrink-0"
+            onClick={() => {
+              const count = exportVerifiedDatasetJsonl();
+              if (count > 0) {
+                toast.success(`Exported ${count} example(s) to aegis_verified_dataset.jsonl`);
+              } else {
+                toast.info('No verified examples saved yet. Build an app or like a response first.');
+              }
+            }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Training Data (.jsonl)
+          </Button>
+        </div>
       </div>
 
       <div className="border-t border-border/40 pt-5 space-y-4">

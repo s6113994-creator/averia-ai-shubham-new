@@ -106,11 +106,20 @@ import {
   ModelSelectorDropdown,
 } from '@/components/ai/ModelSelectorDropdown';
 import {
+  AEGIS_TASK_NO_ROUTE_RULE,
   AEGIS_UNREACHABLE_MESSAGE,
   AEGIS_WAKING_STATUS,
   callAegisEngine,
+  extractSingleFencedCodeBlock,
+  parseAegisFilePlan,
+  parseAegisMediaRoute,
   parseAegisThinkTags,
+  type AegisMediaRoute,
 } from '@/services/aegisProvider';
+import {
+  getTrustedNewsRagPrompt,
+  recordVerifiedExample,
+} from '@/lib/aegisDataFactory';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
@@ -175,6 +184,12 @@ interface Message {
   aegisThinking?: string | null;
   aegisError?: boolean;
   aegisPlaceholderNotice?: boolean;
+  aegisMediaTask?: {
+    route: AegisMediaRoute;
+    prompt: string;
+    status: 'queued' | 'running' | 'completed' | 'failed';
+    detail?: string;
+  };
 }
 
 export function classifyUserIntent(prompt: string, attachments: Attachment[] = []): UserIntent {
@@ -3808,7 +3823,20 @@ export default function AveriaAI() {
           const updated = [...prev];
           const lastIdx = updated.length - 1;
           if (updated[lastIdx]?.role === 'assistant') {
-            updated[lastIdx] = { ...updated[lastIdx], imageUrl, content: updated[lastIdx].content.replace(/\[IMAGE_REQUEST:.*?\]/, `\n\n✅ Image generated successfully!`) };
+            updated[lastIdx] = {
+              ...updated[lastIdx],
+              imageUrl,
+              content: updated[lastIdx].content.replace(/\[IMAGE_REQUEST:.*?\]/, `\n\n✅ Image generated successfully!`),
+              ...(updated[lastIdx].aegisMediaTask
+                ? {
+                    aegisMediaTask: {
+                      ...updated[lastIdx].aegisMediaTask!,
+                      status: 'completed',
+                      detail: 'Image generated successfully.',
+                    },
+                  }
+                : {}),
+            };
           }
           return updated;
         });
@@ -3832,6 +3860,21 @@ export default function AveriaAI() {
       }
     } catch (err) {
       console.error('Image gen error:', err);
+      setMessages(prev => {
+        const updated = [...prev];
+        const lastIdx = updated.length - 1;
+        if (updated[lastIdx]?.aegisMediaTask) {
+          updated[lastIdx] = {
+            ...updated[lastIdx],
+            aegisMediaTask: {
+              ...updated[lastIdx].aegisMediaTask!,
+              status: 'failed',
+              detail: (err as Error)?.message || 'Image generation failed. Try again.',
+            },
+          };
+        }
+        return updated;
+      });
       toast.error((err as Error)?.message || 'Image generation failed. Try again.');
     }
   };
@@ -4227,22 +4270,287 @@ export default function AveriaAI() {
       const explicitCodeOrProjectMention = /\b(file|files|code|app\.tsx|tsx|jsx|html|css|fix|debug|error|preview|project|workspace|component|route|refactor)\b/i.test(textContent);
       const shouldAttachProjectContext = genesisMode === 'task' || explicitCodeOrProjectMention;
       const isAegisTaskBuild = genesisMode === 'task' && intent === 'build_app';
+      const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+      const detectFileLanguage = (filePath: string) =>
+        filePath.endsWith('.css') ? 'css' : filePath.endsWith('.html') ? 'html' : filePath.endsWith('.ts') ? 'ts' : filePath.endsWith('.jsx') ? 'jsx' : filePath.endsWith('.js') ? 'js' : 'tsx';
+
+      const appendAegisLog = (from: string, to: string, action: string, icon: string) => {
+        setCollaborationLogs(prev => [...prev, { from, to, action, icon, timestamp: nowTime() }]);
+      };
+
+      const checkBrowserBabelSyntax = (filePath: string, code: string): string | null => {
+        try {
+          const babel = (window as any)?.Babel;
+          if (!babel || typeof babel.transform !== 'function') return null;
+          if (!/\.(tsx|jsx|ts|js)$/i.test(filePath)) return null;
+          babel.transform(code, {
+            presets: [['react', { runtime: 'classic' }], 'typescript'],
+            filename: filePath,
+          });
+          return null;
+        } catch (err: any) {
+          return err?.message ? String(err.message) : String(err);
+        }
+      };
 
       if (isAegisTaskBuild) {
         setIsGeneratingApp(true);
-        setGenesisStage('generating');
+        setGenesisStage('planning');
         setCollaborationLogs([
           {
             from: 'Averia Studio',
-            to: 'Aegis',
-            action: `Routing Task Mode build request via Aegis`,
-            icon: '🚀',
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            to: 'Aegis Planner',
+            action: 'Step 1/3: Planning file architecture via Aegis',
+            icon: '🧠',
+            timestamp: nowTime(),
           },
         ]);
       }
 
       try {
+        // ── TASK MODE: Multi-Step Agentic Loop (Planner -> Iterative Coder -> Auto-Verifier + Single Self-Fix) ──
+        if (isAegisTaskBuild) {
+          let aegisWorkspace: WorkspaceContext | null = workspaceContext;
+          if (localFolderHandle && folderPermissionGranted) {
+            try {
+              const scanned = await scanLocalWorkspace(localFolderHandle, 3);
+              if (scanned) {
+                aegisWorkspace = scanned;
+                setWorkspaceContext(scanned);
+              }
+            } catch {}
+          }
+
+          const cleanUserRequest = textContent
+            .replace(/\n*IMPORTANT:\s*Output complete production code blocks[^\n]*/gi, '')
+            .trim();
+
+          // Step 1: Planner — request ONLY a JSON array of 3-5 file paths
+          const plannerPrompt = `[Task Mode Planner]
+${AEGIS_TASK_NO_ROUTE_RULE}
+Return ONLY a valid JSON array of 3 to 5 React/TypeScript file paths needed to build this app (for example: ["src/types.ts", "src/components/Header.tsx", "src/App.tsx"]).
+Do NOT include explanations, markdown prose, or code blocks.
+
+User Request:
+${cleanUserRequest}`;
+
+          const planRes = await callAegisEngine({
+            messages: [{ role: 'user', content: plannerPrompt }],
+            signal: abortController.signal,
+            timeoutMs: 240_000,
+            maxTokens: 256,
+            maxContinuations: 0,
+          });
+          console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
+
+          const plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
+          setGenesisStage('generating');
+          appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
+
+          // Step 2: Iterative Coder — generate 1 file per sequential call (max_tokens: 1024)
+          const builtFiles: Array<{ path: string; content: string; language: string }> = [];
+          for (let idx = 0; idx < plannedFiles.length; idx++) {
+            const filePath = plannedFiles[idx];
+            const progressLabel = `Building ${idx + 1}/${plannedFiles.length}: ${filePath}`;
+            appendAegisLog('Aegis Coder', 'Averia Studio', progressLabel, '⚙️');
+
+            const coderPrompt = `Write ONLY the complete production code for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.
+${AEGIS_TASK_NO_ROUTE_RULE}
+App Request: ${cleanUserRequest}
+Planned Files: ${plannedFiles.join(', ')}${builtFiles.length > 0 ? `\nAlready created: ${builtFiles.map(f => f.path).join(', ')}` : ''}`;
+
+            const fileRes = await callAegisEngine({
+              messages: [{ role: 'user', content: coderPrompt }],
+              signal: abortController.signal,
+              timeoutMs: 240_000,
+              maxTokens: 1024,
+              maxContinuations: 1,
+            });
+            const rawFileText = fileRes.rawContent || fileRes.answer || '';
+            console.log(`[Aegis Raw ${filePath}]`, rawFileText);
+
+            let fileCode = extractSingleFencedCodeBlock(fileRes.answer || rawFileText);
+            // Reject accidental JSON route payloads inside a file slot
+            if (!fileCode || parseAegisMediaRoute(fileCode) || /"status"\s*:\s*"queued"/.test(fileCode)) {
+              fileCode = '';
+            }
+            if (fileCode) {
+              const lang = detectFileLanguage(filePath);
+              vfsRef.current.writeFile(filePath, fileCode, lang);
+              builtFiles.push({ path: filePath, content: fileCode, language: lang });
+              appendAegisLog('Aegis Coder', 'Workspace', `Saved ${filePath} (${fileCode.split('\n').length} lines)`, '✓');
+            }
+          }
+
+          // Step 3: Auto-Verifier & Single Self-Fix
+          let allVfsFiles = vfsRef.current.listFiles();
+          setGenesisStage('auditing');
+          let verifyPassed = false;
+          let verifyErrorText: string | null = null;
+          let brokenFilePath: string | null = null;
+
+          const runVerification = () => {
+            const currentFiles = vfsRef.current.listFiles();
+            const gate = runPreSyncValidationGate({
+              files: currentFiles,
+              targetPaths: builtFiles.map(f => f.path),
+            });
+            if (!gate.ok && gate.errors.length > 0) {
+              const first = gate.errors[0];
+              return { ok: false, path: first.file, message: `${first.file}:${first.line} — ${first.message}` };
+            }
+            for (const f of builtFiles) {
+              const latest = currentFiles.find(cf => cf.path === f.path);
+              if (!latest) continue;
+              const babelErr = checkBrowserBabelSyntax(latest.path, latest.content);
+              if (babelErr) {
+                return { ok: false, path: latest.path, message: `${latest.path} — ${babelErr}` };
+              }
+            }
+            return { ok: true, path: null as string | null, message: null as string | null };
+          };
+
+          if (builtFiles.length > 0) {
+            const firstCheck = runVerification();
+            if (firstCheck.ok) {
+              verifyPassed = true;
+            } else {
+              verifyErrorText = firstCheck.message;
+              brokenFilePath = firstCheck.path;
+              setGenesisStage('repairing');
+              appendAegisLog('Auto-Verifier', 'Aegis Coder', `Fixing ${brokenFilePath}: ${verifyErrorText}`, '🔧');
+
+              const brokenFile = allVfsFiles.find(f => f.path === brokenFilePath);
+              if (brokenFile) {
+                const fixPrompt = `Fix the compilation error in ${brokenFile.path}.
+Error: ${verifyErrorText}
+Write ONLY the complete fixed production code for ${brokenFile.path} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.
+
+Broken file (${brokenFile.path}):
+\`\`\`tsx
+${brokenFile.content}
+\`\`\``;
+
+                try {
+                  const fixRes = await callAegisEngine({
+                    messages: [{ role: 'user', content: fixPrompt }],
+                    signal: abortController.signal,
+                    timeoutMs: 240_000,
+                    maxTokens: 1024,
+                    maxContinuations: 1,
+                  });
+                  const fixedCode = extractSingleFencedCodeBlock(fixRes.answer || fixRes.rawContent);
+                  if (fixedCode && !parseAegisMediaRoute(fixedCode)) {
+                    vfsRef.current.writeFile(brokenFile.path, fixedCode, detectFileLanguage(brokenFile.path));
+                    const idxToUpdate = builtFiles.findIndex(f => f.path === brokenFile.path);
+                    if (idxToUpdate !== -1) builtFiles[idxToUpdate].content = fixedCode;
+                  }
+                } catch {}
+              }
+
+              const secondCheck = runVerification();
+              verifyPassed = secondCheck.ok;
+              verifyErrorText = secondCheck.message;
+            }
+          }
+
+          allVfsFiles = vfsRef.current.listFiles();
+          const hasValidComponents = builtFiles.length > 0;
+          const isAegisIncomplete = !hasValidComponents;
+
+          if (hasValidComponents) {
+            setGenesisStage('verified');
+            const builtHtml = buildPreviewHTML(
+              '',
+              allVfsFiles,
+              activePlanRef.current?.appTitle || localFolderName || aegisWorkspace?.folderName || 'Averia Studio',
+              { plan: activePlanRef.current, supabaseConfig: getUserSupabaseConfig(activeConvId) }
+            );
+            if (builtHtml) {
+              setCanvasContent(builtHtml);
+              setCanvasMode('preview');
+              if (isMobile) setMobileView('preview');
+              setPreviewError(verifyPassed ? null : verifyErrorText);
+            }
+            if (localFolderHandle && folderPermissionGranted) {
+              try {
+                await syncVfsToLocalFolder(localFolderHandle, allVfsFiles, builtHtml || undefined);
+              } catch {}
+            }
+
+            if (verifyPassed) {
+              recordVerifiedExample({
+                sourceSection: 'studio',
+                prompt: cleanUserRequest,
+                response: builtFiles.map(f => `\`\`\`${f.language} ${f.path}\n${f.content}\n\`\`\``).join('\n\n'),
+                language: 'tsx',
+                passedVerification: true,
+                metadata: { model: 'aegis', fileCount: builtFiles.length, files: builtFiles.map(f => f.path) },
+              });
+            }
+          }
+
+          const finalSummary = hasValidComponents
+            ? `Built **${builtFiles.length} file(s)** via Aegis (${verifyPassed ? 'verified with 0 errors' : `preview ready with warning: ${verifyErrorText || 'check syntax'}`}):\n\n${builtFiles.map(f => `- \`${f.path}\` (${f.content.split('\n').length} lines)`).join('\n')}`
+            : '';
+
+          const assistantMsg: Message = {
+            role: 'assistant',
+            content: finalSummary,
+            intent,
+            aegisThinking: planRes.thinking,
+            aegisPlaceholderNotice: isAegisIncomplete,
+            ...(hasValidComponents
+              ? {
+                  genesisTelemetry: {
+                    workers: [
+                      {
+                        role: 'aegis_engine',
+                        workerIndex: 1,
+                        keySlot: 0,
+                        name: 'Aegis Agentic Loop',
+                        icon: '🛡️',
+                        status: 'done',
+                        modelUsed: 'via Aegis',
+                        lines: builtFiles.reduce((acc, f) => acc + f.content.split('\n').length, 0),
+                        detail: `Built ${builtFiles.length} file(s) via Aegis`,
+                      },
+                    ],
+                    collaborationLogs: [
+                      {
+                        from: 'Aegis',
+                        to: 'Averia Studio',
+                        action: `Built ${builtFiles.length} file(s) via Aegis${verifyPassed ? ' • Verified' : ''}`,
+                        icon: '✓',
+                        timestamp: nowTime(),
+                      },
+                    ],
+                    hasCanvas: true,
+                    stage: 'verified',
+                    userPrompt: textContent,
+                    brandTitle: activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
+                    builtFiles: builtFiles.map(f => f.path),
+                    hasProseWalkthrough: Boolean(finalSummary),
+                  },
+                }
+              : {}),
+          };
+          setMessages(prev => [...prev, assistantMsg]);
+
+          if (finalSummary) {
+            if (scope.isJoint && scope.workspaceId) {
+              await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: finalSummary });
+              await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+            } else {
+              await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: finalSummary });
+              await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+            }
+          }
+          return;
+        }
+
+        // ── CHAT MODE (with optional explicit project context & trusted news RAG) ──
         let promptWithWorkspaceContext = textContent;
 
         if (shouldAttachProjectContext) {
@@ -4262,16 +4570,6 @@ export default function AveriaAI() {
             ? vfsFiles.map(f => ({ path: f.path, content: f.content }))
             : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
 
-          if (isAegisTaskBuild) {
-            const hasImportantCodeBlockNote = /IMPORTANT:\s*Output complete production code blocks/i.test(textContent);
-            promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]
-Output complete, working production files inside standard fenced code blocks with file paths (e.g. \`\`\`tsx src/App.tsx or \`\`\`html index.html).
-Use Tailwind CSS utility classes only (no unstyled custom CSS classes like .navbar or .hero) and do NOT import react-router-dom.
-CRITICAL ROUTING REQUIREMENT: Always generate a valid \`src/App.tsx\` or \`src/router.tsx\` that exports and registers the default root \`/\` route (e.g. \`export default App\`, \`export function HomePage\`, and \`window.__AVERIA_PAGES__['/'] = App\`) so Averia Studio Live Preview mounts cleanly.${hasImportantCodeBlockNote ? '' : '\nIMPORTANT: Output complete production code blocks for all files inside fenced code blocks with file paths (e.g., ```ts src/types/index.ts, ```tsx src/App.tsx). Do NOT write essays, plans, or <think> text. Never write export window.__AVERIA_PAGES__.'}
-
-User Request:
-${textContent}`;
-          }
           if (contextFiles.length > 0) {
             const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');
             const snippets = contextFiles
@@ -4279,6 +4577,11 @@ ${textContent}`;
               .map(f => `=== ${f.path} ===\n${f.content.slice(0, 2000)}`)
               .join('\n\n');
             promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\n${promptWithWorkspaceContext}`;
+          }
+        } else {
+          const newsRag = getTrustedNewsRagPrompt(textContent);
+          if (newsRag) {
+            promptWithWorkspaceContext = `${newsRag}\n\nUser Question:\n${textContent}`;
           }
         }
 
@@ -4299,41 +4602,50 @@ ${textContent}`;
         const rawText = aegisRes.rawContent || aegisRes.answer || '';
         console.log('[Aegis Raw]', rawText);
 
-        let parsedFiles = extractProjectFiles(aegisRes.answer);
-        const hasJsxOrDefaultExport = /export\s+default\b|<[A-Z][A-Za-z0-9]*[\s/>]|return\s*\(\s*</.test(aegisRes.answer || rawText);
-        if (parsedFiles.length === 0 && hasJsxOrDefaultExport) {
-          const fencedMatch = (aegisRes.answer || rawText).match(/```(?:tsx|jsx|ts|js)?[^\n]*\n([\s\S]*?)```/i);
-          const candidateCode = (fencedMatch?.[1] || aegisRes.answer || rawText).trim();
-          if (candidateCode.length > 0) {
-            parsedFiles = [{ path: 'src/App.tsx', content: candidateCode, language: 'tsx' }];
-          }
-        }
-        const tsxFiles = parsedFiles.filter(f => /\.(tsx|jsx|ts|js)$/i.test(f.path));
-        const totalTsxLines = tsxFiles.reduce((acc, f) => acc + f.content.split('\n').length, 0);
-        const hasValidComponents = (tsxFiles.length > 0 && totalTsxLines >= 25) || hasJsxOrDefaultExport;
-        const isAegisIncomplete = isAegisTaskBuild && !hasValidComponents;
+        // 1. Chat Mode Media Routing Interceptor — never render raw JSON route strings in chat
+        const mediaDirective = parseAegisMediaRoute(aegisRes.answer || rawText);
+        if (mediaDirective) {
+          const mediaPrompt = mediaDirective.prompt || textContent;
+          const statusLabel =
+            mediaDirective.route === 'image_generation'
+              ? 'running'
+              : 'queued';
+          const detailText =
+            mediaDirective.route === 'image_generation'
+              ? 'Generating image with Averia Media Engine…'
+              : mediaDirective.route === 'image_verification'
+                ? 'Queued for Averia Forensic Image Verification. Open Scanner or attach an image to verify.'
+                : mediaDirective.route === 'video_generation'
+                  ? 'Queued for Video Generation pipeline.'
+                  : 'Queued for Audio Generation pipeline.';
 
-        if (hasValidComponents) {
-          for (const pf of parsedFiles) {
-            vfsRef.current.writeFile(pf.path, pf.content, pf.language);
+          const assistantMsg: Message = {
+            role: 'assistant',
+            content: '',
+            intent: mediaDirective.route === 'image_verification' ? 'verify_news' : 'generate_media',
+            aegisThinking: aegisRes.thinking,
+            aegisMediaTask: {
+              route: mediaDirective.route,
+              prompt: mediaPrompt,
+              status: statusLabel,
+              detail: detailText,
+            },
+          };
+          setMessages(prev => [...prev, assistantMsg]);
+
+          if (mediaDirective.route === 'image_generation') {
+            void handleImageGeneration(mediaPrompt, convId);
           }
-          const allVfsFiles = vfsRef.current.listFiles();
-          const builtHtml = buildPreviewHTML(
-            '',
-            allVfsFiles,
-            activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
-            { plan: activePlanRef.current, supabaseConfig: getUserSupabaseConfig(activeConvId) }
-          );
-          if (builtHtml) {
-            setCanvasContent(builtHtml);
-            setCanvasMode('preview');
-            if (isMobile) setMobileView('preview');
+
+          const persistedSummary = `[Media Task: ${mediaDirective.route}] ${mediaPrompt}`;
+          if (scope.isJoint && scope.workspaceId) {
+            await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: persistedSummary });
+            await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          } else {
+            await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: persistedSummary });
+            await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
           }
-          if (localFolderHandle && folderPermissionGranted) {
-            try {
-              await syncVfsToLocalFolder(localFolderHandle, allVfsFiles, builtHtml || undefined);
-            } catch {}
-          }
+          return;
         }
 
         const finalAnswer = aegisRes.answer || aegisRes.rawContent;
@@ -4342,41 +4654,6 @@ ${textContent}`;
           content: finalAnswer,
           intent,
           aegisThinking: aegisRes.thinking,
-          aegisPlaceholderNotice: isAegisIncomplete,
-          ...(isAegisTaskBuild && hasValidComponents
-            ? {
-                genesisTelemetry: {
-                  workers: [
-                    {
-                      role: 'aegis_engine',
-                      workerIndex: 1,
-                      keySlot: 0,
-                      name: 'Aegis Engine',
-                      icon: '🛡️',
-                      status: 'done',
-                      modelUsed: 'via Aegis',
-                      lines: finalAnswer.split('\n').length,
-                      detail: `Delivered ${parsedFiles.length} file(s) via Aegis`,
-                    },
-                  ],
-                  collaborationLogs: [
-                    {
-                      from: 'Aegis',
-                      to: 'Averia Studio',
-                      action: `Built ${parsedFiles.length} file(s) via Aegis`,
-                      icon: '✓',
-                      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-                    },
-                  ],
-                  hasCanvas: true,
-                  stage: 'verified',
-                  userPrompt: textContent,
-                  brandTitle: activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
-                  builtFiles: parsedFiles.map(f => f.path),
-                  hasProseWalkthrough: Boolean(cleanProseFromCode(finalAnswer)),
-                },
-              }
-            : {}),
         };
         setMessages(prev => [...prev, assistantMsg]);
 
@@ -5571,6 +5848,40 @@ ${textContent}`;
                                     </button>
                                   </div>
                                 </div>
+                              ) : msg.aegisMediaTask ? (
+                                <div className="not-prose rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-100 my-1 space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 font-semibold text-sky-200">
+                                      {msg.aegisMediaTask.route === 'image_generation' ? (
+                                        <ImageIcon className="h-4 w-4 text-sky-400 shrink-0" />
+                                      ) : msg.aegisMediaTask.route === 'video_generation' ? (
+                                        <Video className="h-4 w-4 text-sky-400 shrink-0" />
+                                      ) : msg.aegisMediaTask.route === 'audio_generation' ? (
+                                        <Music className="h-4 w-4 text-sky-400 shrink-0" />
+                                      ) : (
+                                        <CheckCircle2 className="h-4 w-4 text-sky-400 shrink-0" />
+                                      )}
+                                      <span className="capitalize">{msg.aegisMediaTask.route.replace(/_/g, ' ')}</span>
+                                    </div>
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider bg-sky-400/20 text-sky-200 font-medium">
+                                      {msg.aegisMediaTask.status}
+                                    </span>
+                                  </div>
+                                  <p className="text-zinc-200 leading-relaxed">{msg.aegisMediaTask.prompt}</p>
+                                  {msg.aegisMediaTask.detail && (
+                                    <p className="text-[11px] text-zinc-400">{msg.aegisMediaTask.detail}</p>
+                                  )}
+                                  {msg.aegisMediaTask.route === 'image_verification' && (
+                                    <button
+                                      type="button"
+                                      data-compact-pill
+                                      onClick={() => navigate('/scanner')}
+                                      className="mt-1 h-7 px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-sky-100 font-medium transition-colors"
+                                    >
+                                      Open Fact Scanner
+                                    </button>
+                                  )}
+                                </div>
                               ) : msg.aegisPlaceholderNotice ? (
                                 <div className="not-prose flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 my-1">
                                   <div className="flex items-center gap-2 min-w-0">
@@ -5735,7 +6046,20 @@ ${textContent}`;
                                         else delete copy[i];
                                         return copy;
                                       });
-                                      if (next === 'up') toast.success('Thanks for the feedback');
+                                      if (next === 'up') {
+                                        const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
+                                        if (precedingUser?.content && msg.content) {
+                                          recordVerifiedExample({
+                                            sourceSection: msg.intent === 'build_app' ? 'studio' : 'user_chat',
+                                            prompt: precedingUser.content,
+                                            response: msg.content,
+                                            language: msg.intent === 'build_app' ? 'tsx' : 'en',
+                                            passedVerification: true,
+                                            metadata: { feedback: 'thumbs_up', intent: msg.intent || 'chat' },
+                                          });
+                                        }
+                                        toast.success('Thanks for the feedback — saved to training dataset');
+                                      }
                                     }}
                                     className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
                                       feedbackMap[i] === 'up'
