@@ -1,4 +1,4 @@
-export const AEGIS_TIMEOUT_MS = 180_000;
+export const AEGIS_TIMEOUT_MS = 240_000;
 export const AEGIS_WAKING_STATUS = 'Aegis engine waking up...';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis is temporarily unreachable. Retry in a moment or switch to Genesis.';

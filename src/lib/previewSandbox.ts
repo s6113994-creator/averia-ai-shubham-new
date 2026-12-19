@@ -657,15 +657,18 @@ function buildEsModuleSandboxLoaderScript(): string {
         // Strip invalid export window.__AVERIA_PAGES__ declarations before Babel parse
         source = source.replace(/^\\s*export\\s+(?:window|\\(window\\s+as\\s+any\\))\\.__AVERIA_PAGES__.*?;?\\s*$/gm, '');
 
-        // Strip unused react-router-dom imports so Babel compiles cleanly without missing-module errors
-        source = source.replace(/^\\s*import\\s*\\{[^}]*\\bRoute\\b[^}]*\\}\\s*from\\s*['"]react-router-dom['"];?\\s*$/gm, function(line) {
-          var trimmed = line.replace(/\\bRoute\\s*,?\\s*/g, '').replace(/,\\s*\\}/, ' }');
+        // Strip unused react-router-dom imports (Link, Route) so Babel compiles cleanly without missing-module errors
+        source = source.replace(/^\\s*import\\s*\\{[^}]*\\b(?:Link|Route)\\b[^}]*\\}\\s*from\\s*['"]react-router-dom['"];?\\s*$/gm, function(line) {
+          var trimmed = line.replace(/\\b(?:Link|Route)\\s*(?:as\\s+\\w+\\s*)?,?\\s*/g, '').replace(/,\\s*\\}/, ' }');
           if (/import\\s*\\{\\s*\\}\\s*from/.test(trimmed)) {
             return '';
           }
           return trimmed;
         });
-        source = source.replace(/^\\s*import\\s+Route\\s+from\\s*['"]react-router-dom['"];?\\s*$/gm, '');
+        source = source.replace(/^\\s*import\\s+(?:Link|Route)\\s+from\\s*['"]react-router-dom['"];?\\s*$/gm, '');
+        // Replace <Link to=...> with <a href=...> and </Link> with </a>
+        source = source.replace(/<Link\\b([^>]*?)\\bto=/g, '<a$1href=');
+        source = source.replace(/<\\/Link>/g, '</a>');
 
         // Append export default HomePage; if no default export exists in a HomePage component file
         if (/HomePage\\.(tsx|jsx|ts|js)$/i.test(mod.path) && !/export\\s+default\\b/.test(source)) {

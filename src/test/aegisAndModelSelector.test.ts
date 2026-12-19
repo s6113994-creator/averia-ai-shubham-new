@@ -42,7 +42,7 @@ Here is the completed code for your application.`;
   });
 
   it('handles unclosed <think> tag and strips stray <|User|> / <|Assistant|> tokens', () => {
-    expect(AEGIS_TIMEOUT_MS).toBe(180_000);
+    expect(AEGIS_TIMEOUT_MS).toBe(240_000);
     const raw = `<|User|>Hello<|Assistant|><think>Thinking step</think>\n<|Assistant|>Clean final answer.<|User|>`;
     const parsed = parseAegisThinkTags(raw);
     expect(parsed.thinking).toBe('Thinking step');

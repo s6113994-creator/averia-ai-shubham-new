@@ -4263,10 +4263,11 @@ export default function AveriaAI() {
             : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
 
           if (isAegisTaskBuild) {
+            const hasImportantCodeBlockNote = /IMPORTANT:\s*Output complete production code blocks/i.test(textContent);
             promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]
 Output complete, working production files inside standard fenced code blocks with file paths (e.g. \`\`\`tsx src/App.tsx or \`\`\`html index.html).
-CRITICAL ROUTING REQUIREMENT: Always generate a valid \`src/App.tsx\` or \`src/router.tsx\` that exports and registers the default root \`/\` route (e.g. \`export default App\`, \`export function HomePage\`, and \`window.__AVERIA_PAGES__['/'] = App\`) so Averia Studio Live Preview mounts cleanly.
-IMPORTANT: Output complete production code blocks for all files inside fenced code blocks with file paths (e.g., \`\`\`ts src/types/index.ts, \`\`\`tsx src/App.tsx). Do NOT write essays, plans, or <think> text. Never write export window.__AVERIA_PAGES__.
+Use Tailwind CSS utility classes only (no unstyled custom CSS classes like .navbar or .hero) and do NOT import react-router-dom.
+CRITICAL ROUTING REQUIREMENT: Always generate a valid \`src/App.tsx\` or \`src/router.tsx\` that exports and registers the default root \`/\` route (e.g. \`export default App\`, \`export function HomePage\`, and \`window.__AVERIA_PAGES__['/'] = App\`) so Averia Studio Live Preview mounts cleanly.${hasImportantCodeBlockNote ? '' : '\nIMPORTANT: Output complete production code blocks for all files inside fenced code blocks with file paths (e.g., ```ts src/types/index.ts, ```tsx src/App.tsx). Do NOT write essays, plans, or <think> text. Never write export window.__AVERIA_PAGES__.'}
 
 User Request:
 ${textContent}`;
@@ -4292,13 +4293,24 @@ ${textContent}`;
         const aegisRes = await callAegisEngine({
           messages: aegisMessages,
           signal: abortController.signal,
-          timeoutMs: 180_000,
+          timeoutMs: 240_000,
         });
 
-        const parsedFiles = extractProjectFiles(aegisRes.answer);
+        const rawText = aegisRes.rawContent || aegisRes.answer || '';
+        console.log('[Aegis Raw]', rawText);
+
+        let parsedFiles = extractProjectFiles(aegisRes.answer);
+        const hasJsxOrDefaultExport = /export\s+default\b|<[A-Z][A-Za-z0-9]*[\s/>]|return\s*\(\s*</.test(aegisRes.answer || rawText);
+        if (parsedFiles.length === 0 && hasJsxOrDefaultExport) {
+          const fencedMatch = (aegisRes.answer || rawText).match(/```(?:tsx|jsx|ts|js)?[^\n]*\n([\s\S]*?)```/i);
+          const candidateCode = (fencedMatch?.[1] || aegisRes.answer || rawText).trim();
+          if (candidateCode.length > 0) {
+            parsedFiles = [{ path: 'src/App.tsx', content: candidateCode, language: 'tsx' }];
+          }
+        }
         const tsxFiles = parsedFiles.filter(f => /\.(tsx|jsx|ts|js)$/i.test(f.path));
         const totalTsxLines = tsxFiles.reduce((acc, f) => acc + f.content.split('\n').length, 0);
-        const hasValidComponents = tsxFiles.length > 0 && totalTsxLines >= 25;
+        const hasValidComponents = (tsxFiles.length > 0 && totalTsxLines >= 25) || hasJsxOrDefaultExport;
         const isAegisIncomplete = isAegisTaskBuild && !hasValidComponents;
 
         if (hasValidComponents) {
@@ -5576,8 +5588,10 @@ ${textContent}`;
                                             activeAbortCtrlRef.current = null;
                                           }
                                           const precedingUser = [...messages.slice(0, i)].reverse().find(m => m.role === 'user');
-                                          const retryPrompt = precedingUser?.content
-                                            ? `${precedingUser.content}\n\nIMPORTANT: Output complete production code blocks for all files now (code only, no placeholders).`
+                                          const retryNote = 'IMPORTANT: Output complete production code blocks for all files now (code only, no placeholders).';
+                                          const baseUserContent = (precedingUser?.content || '').trim();
+                                          const retryPrompt = baseUserContent
+                                            ? (baseUserContent.includes(retryNote) ? baseUserContent : `${baseUserContent}\n\n${retryNote}`)
                                             : 'Generate the full application code now (code only, no placeholders).';
                                           void sendMessage(retryPrompt);
                                         }}
