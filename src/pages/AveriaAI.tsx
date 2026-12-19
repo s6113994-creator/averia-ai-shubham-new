@@ -4266,6 +4266,7 @@ export default function AveriaAI() {
             promptWithWorkspaceContext = `[Task Mode: Full-Stack Multi-File App Builder]
 Output complete, working production files inside standard fenced code blocks with file paths (e.g. \`\`\`tsx src/App.tsx or \`\`\`html index.html).
 CRITICAL ROUTING REQUIREMENT: Always generate a valid \`src/App.tsx\` or \`src/router.tsx\` that exports and registers the default root \`/\` route (e.g. \`export default App\`, \`export function HomePage\`, and \`window.__AVERIA_PAGES__['/'] = App\`) so Averia Studio Live Preview mounts cleanly.
+IMPORTANT: Output complete production code blocks for all files inside fenced code blocks with file paths (e.g., \`\`\`ts src/types/index.ts, \`\`\`tsx src/App.tsx). Do NOT write essays, plans, or <think> text. Never write export window.__AVERIA_PAGES__.
 
 User Request:
 ${textContent}`;
