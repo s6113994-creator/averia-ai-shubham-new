@@ -99,16 +99,23 @@ Here is the completed code for your application.`;
     expect(res.answer).not.toContain('<think>');
   });
 
-  it('verifies EXACTLY 5 Averia Studio Models are defined with Aegis present and no v1 label', () => {
-    expect(AVERIA_STUDIO_MODELS).toHaveLength(5);
+  it('verifies EXACTLY 6 Averia Studio Models are defined with Aegis default and Aurex Chat-only', () => {
+    expect(AVERIA_STUDIO_MODELS).toHaveLength(6);
     const ids = AVERIA_STUDIO_MODELS.map(m => m.id);
-    expect(ids).toEqual(['ignite', 'synthesis', 'intelligence', 'genesis', 'aegis']);
+    expect(ids).toEqual(['aegis', 'aurex', 'ignite', 'synthesis', 'intelligence', 'genesis']);
 
     const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
     expect(aegisDef.label).toBe('Aegis');
     expect(aegisDef.subtitle).toBe('Custom Averia model • Hinglish & Code');
     expect(aegisDef.subtitle).not.toContain('v1');
-    expect(DEFAULT_ACTIVE_MODEL.id).toBe('ignite');
+    expect(aegisDef.modes).toEqual(['chat', 'task']);
+
+    const aurexDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aurex')!;
+    expect(aurexDef.label).toBe('Aurex');
+    expect(aurexDef.badge).toBe('Deep Reasoning • Math & Logic');
+    expect(aurexDef.modes).toEqual(['chat']);
+
+    expect(DEFAULT_ACTIVE_MODEL.id).toBe('aegis');
   });
 
   it('auto-continues when finish_reason is length up to max 3 continuations', async () => {

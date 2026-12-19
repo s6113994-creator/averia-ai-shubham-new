@@ -1,10 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, ChevronDown, Key } from 'lucide-react';
+import { Brain, Check, ChevronDown, Code2, Eye, Key, Rocket, Sparkles, Zap } from 'lucide-react';
 import { AveriaCustomKeyModel, maskGeminiKey } from '@/lib/genesisDirectEngine';
 
-export type AveriaStudioModelId = 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis';
+export type AveriaStudioModelId = 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis' | 'aurex';
 
 export interface ActiveModelState {
   source: 'averia' | 'custom_gemini';
@@ -18,44 +18,82 @@ export interface AveriaStudioModelDef {
   label: string;
   subtitle: string;
   dotClass: string;
+  badge?: string;
+  badgeClass?: string;
+  accentBorderClass?: string;
+  iconBgClass?: string;
+  modes?: Array<'chat' | 'task'>;
 }
 
 export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
+  {
+    id: 'aegis',
+    label: 'Aegis',
+    subtitle: 'Custom Averia model • Hinglish & Code',
+    dotClass: 'bg-emerald-400',
+    badge: 'Fast Coder • Builder',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
+    accentBorderClass: 'border-emerald-400/35 bg-emerald-500/[0.08]',
+    iconBgClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25',
+    modes: ['chat', 'task'],
+  },
+  {
+    id: 'aurex',
+    label: 'Aurex',
+    subtitle: 'Deep step-by-step reasoning engine',
+    dotClass: 'bg-violet-400',
+    badge: 'Deep Reasoning • Math & Logic',
+    badgeClass: 'bg-violet-500/15 text-amber-200 border-violet-400/35',
+    accentBorderClass: 'border-violet-400/35 bg-violet-500/[0.08]',
+    iconBgClass: 'bg-gradient-to-br from-violet-500/25 to-amber-500/20 text-amber-200 border-violet-400/30',
+    modes: ['chat'],
+  },
   {
     id: 'ignite',
     label: 'Ignite',
     subtitle: 'Fast daily chat & instant help',
     dotClass: 'bg-yellow-400',
+    iconBgClass: 'bg-yellow-500/15 text-yellow-300 border-yellow-400/25',
+    modes: ['chat'],
   },
   {
     id: 'synthesis',
     label: 'Synthesis',
     subtitle: 'Creative image & media generation',
     dotClass: 'bg-purple-400',
+    iconBgClass: 'bg-purple-500/15 text-purple-300 border-purple-400/25',
+    modes: ['chat'],
   },
   {
     id: 'intelligence',
     label: 'Intelligence',
     subtitle: 'Deep pixel-to-pixel & fact forensics',
     dotClass: 'bg-cyan-400',
+    iconBgClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/25',
+    modes: ['chat'],
   },
   {
     id: 'genesis',
     label: 'Genesis',
     subtitle: 'Multi-file agent & fast app builder',
     dotClass: 'bg-emerald-400',
-  },
-  {
-    id: 'aegis',
-    label: 'Aegis',
-    subtitle: 'Custom Averia model • Hinglish & Code',
-    dotClass: 'bg-sky-400',
+    iconBgClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25',
+    modes: ['chat', 'task'],
   },
 ];
 
+function ModelGlyph({ id, className = 'h-3.5 w-3.5' }: { id: AveriaStudioModelId; className?: string }) {
+  if (id === 'aegis') return <Code2 className={className} />;
+  if (id === 'aurex') return <Brain className={className} />;
+  if (id === 'ignite') return <Zap className={className} />;
+  if (id === 'synthesis') return <Sparkles className={className} />;
+  if (id === 'intelligence') return <Eye className={className} />;
+  return <Rocket className={className} />;
+}
+
 export const DEFAULT_ACTIVE_MODEL: ActiveModelState = {
   source: 'averia',
-  id: 'ignite',
+  id: 'aegis',
   label: AVERIA_STUDIO_MODELS[0].label,
   subtitle: AVERIA_STUDIO_MODELS[0].subtitle,
 };
@@ -226,8 +264,10 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                   AVERIA STUDIO MODELS
                 </p>
               </div>
-              <div className="space-y-0.5">
-                {AVERIA_STUDIO_MODELS.map(m => {
+              <div className="space-y-1">
+                {AVERIA_STUDIO_MODELS.filter(m =>
+                  activeModeContext === 'task' ? m.id !== 'aurex' : true
+                ).map(m => {
                   const isActive = activeModel.source === 'averia' && activeModel.id === m.id;
                   return (
                     <button
@@ -243,26 +283,45 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                         onSelectAveriaModel(m);
                         onOpenChange(false);
                       }}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                      className={`w-full flex items-start gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all ${
                         isActive
-                          ? 'bg-white/10 text-white'
-                          : 'text-zinc-200 hover:bg-white/10 hover:text-white'
+                          ? m.accentBorderClass || 'border-white/15 bg-white/10 text-white'
+                          : 'border-transparent text-zinc-200 hover:bg-white/[0.07] hover:border-white/10 hover:text-white'
                       }`}
                     >
-                      <span className="w-4 flex items-center justify-center shrink-0">
-                        {isActive ? (
-                          <Check className="h-3.5 w-3.5 text-white" />
-                        ) : (
-                          <span className={`w-2 h-2 rounded-full opacity-75 ${m.dotClass}`} />
-                        )}
+                      <span
+                        className={`mt-0.5 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${
+                          m.iconBgClass || 'bg-white/10 text-zinc-200 border-white/10'
+                        }`}
+                      >
+                        <ModelGlyph id={m.id} className="h-3.5 w-3.5" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-xs text-white leading-tight">
-                          {m.label}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-xs text-white leading-tight">
+                            {m.label}
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {m.modes && (
+                              <span className="text-[9px] font-medium text-zinc-400 uppercase tracking-wide">
+                                {m.modes.length === 2 ? 'Chat & Task' : 'Chat Only'}
+                              </span>
+                            )}
+                            {isActive && <Check className="h-3.5 w-3.5 text-white shrink-0" />}
+                          </span>
                         </div>
                         <div className="text-[11px] text-zinc-400 leading-snug mt-0.5 truncate">
                           {m.subtitle}
                         </div>
+                        {m.badge && (
+                          <span
+                            className={`inline-flex items-center mt-1.5 px-1.5 py-0.5 rounded-md border text-[9.5px] font-medium leading-none ${
+                              m.badgeClass || 'bg-white/10 text-zinc-300 border-white/15'
+                            }`}
+                          >
+                            {m.badge}
+                          </span>
+                        )}
                       </div>
                     </button>
                   );

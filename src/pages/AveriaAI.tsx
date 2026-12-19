@@ -120,6 +120,11 @@ import {
   getTrustedNewsRagPrompt,
   recordVerifiedExample,
 } from '@/lib/aegisDataFactory';
+import {
+  AUREX_DEFAULT_MAX_TOKENS,
+  AUREX_UNREACHABLE_MESSAGE,
+  callAurexEngine,
+} from '@/lib/aurexProvider';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
@@ -184,6 +189,7 @@ interface Message {
   aegisThinking?: string | null;
   aegisError?: boolean;
   aegisPlaceholderNotice?: boolean;
+  modelTag?: 'aegis' | 'aurex';
   aegisMediaTask?: {
     route: AegisMediaRoute;
     prompt: string;
@@ -2946,9 +2952,9 @@ export default function AveriaAI() {
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [activeModel, setActiveModel] = useState<ActiveModelState>(DEFAULT_ACTIVE_MODEL);
-  const selectedModel: 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis' =
+  const selectedModel: 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis' | 'aurex' =
     activeModel.source === 'averia'
-      ? (activeModel.id as 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis')
+      ? (activeModel.id as 'ignite' | 'synthesis' | 'intelligence' | 'genesis' | 'aegis' | 'aurex')
       : 'genesis';
   const selectedCustomGeminiModel = activeModel.source === 'custom_gemini' ? activeModel.id : undefined;
   const [genesisMode, setGenesisMode] = useState<'chat' | 'task'>('task');
@@ -4499,6 +4505,7 @@ ${brokenFile.content}
             role: 'assistant',
             content: finalSummary,
             intent,
+            modelTag: 'aegis',
             aegisThinking: planRes.thinking,
             aegisPlaceholderNotice: isAegisIncomplete,
             ...(hasValidComponents
@@ -4623,6 +4630,7 @@ ${brokenFile.content}
             role: 'assistant',
             content: '',
             intent: mediaDirective.route === 'image_verification' ? 'verify_news' : 'generate_media',
+            modelTag: 'aegis',
             aegisThinking: aegisRes.thinking,
             aegisMediaTask: {
               route: mediaDirective.route,
@@ -4653,6 +4661,7 @@ ${brokenFile.content}
           role: 'assistant',
           content: finalAnswer,
           intent,
+          modelTag: 'aegis',
           aegisThinking: aegisRes.thinking,
         };
         setMessages(prev => [...prev, assistantMsg]);
@@ -4677,6 +4686,74 @@ ${brokenFile.content}
             role: 'assistant',
             content: AEGIS_UNREACHABLE_MESSAGE,
             intent,
+            modelTag: 'aegis',
+            aegisError: true,
+          },
+        ]);
+      } finally {
+        activeAbortCtrlRef.current = null;
+        activeGeneratingConvIdRef.current = null;
+        setIsLoading(false);
+        setIsGeneratingApp(false);
+        setGenesisStage(null);
+      }
+      return;
+    }
+
+    // ── ISOLATED AUREX DEEP REASONING ENGINE (Chat Mode Only) ──
+    if (activeModel.source === 'averia' && activeModel.id === 'aurex') {
+      try {
+        const newsRag = getTrustedNewsRagPrompt(textContent);
+        const promptWithRag = newsRag
+          ? `${newsRag}\n\nUser Question:\n${textContent}`
+          : textContent;
+
+        const aurexMessages = newMessages.map((m, idx) => ({
+          role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content:
+            idx === newMessages.length - 1
+              ? promptWithRag
+              : (typeof m.content === 'string' ? m.content : ''),
+        })).filter(m => m.content.trim().length > 0);
+
+        const aurexRes = await callAurexEngine({
+          messages: aurexMessages,
+          signal: abortController.signal,
+          timeoutMs: 240_000,
+          maxTokens: AUREX_DEFAULT_MAX_TOKENS,
+        });
+
+        const finalAnswer = aurexRes.answer || aurexRes.rawContent;
+        const assistantMsg: Message = {
+          role: 'assistant',
+          content: finalAnswer,
+          intent: 'chat',
+          modelTag: 'aurex',
+          aegisThinking: aurexRes.thinking,
+        };
+        setMessages(prev => [...prev, assistantMsg]);
+
+        const persistedContent = aurexRes.thinking
+          ? `<think>\n${aurexRes.thinking}\n</think>\n\n${finalAnswer}`
+          : finalAnswer;
+        if (scope.isJoint && scope.workspaceId) {
+          await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: persistedContent });
+          await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+        } else {
+          await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: persistedContent });
+          await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+        }
+      } catch (aurexErr: any) {
+        if (aurexErr?.name === 'AbortError' || abortController.signal.aborted) {
+          return;
+        }
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: aurexErr?.message || AUREX_UNREACHABLE_MESSAGE,
+            intent: 'chat',
+            modelTag: 'aurex',
             aegisError: true,
           },
         ]);
@@ -5932,14 +6009,29 @@ ${brokenFile.content}
                                 </div>
                               ) : (
                                 <>
+                                  {msg.modelTag === 'aurex' && (
+                                    <div className="not-prose mb-2 inline-flex items-center gap-1.5 rounded-full border border-violet-400/35 bg-gradient-to-r from-violet-500/15 to-amber-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-amber-200">
+                                      <Brain className="h-3 w-3 text-violet-300" />
+                                      <span>Aurex • Deep Reasoning</span>
+                                    </div>
+                                  )}
+                                  {msg.modelTag === 'aegis' && (
+                                    <div className="not-prose mb-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-300">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                                      <span>Aegis • Coder</span>
+                                    </div>
+                                  )}
                                   {thinkingText && (
-                                    <details className="not-prose mb-2.5 rounded-xl border border-white/10 bg-white/[0.03] overflow-hidden group">
-                                      <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 flex items-center gap-2 list-none">
-                                        <Brain className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-                                        <span>Thinking</span>
-                                        <ChevronDown className="h-3 w-3 ml-auto transition-transform group-open:rotate-180 opacity-70" />
+                                    <details className="not-prose mb-3 rounded-xl border border-violet-400/20 bg-white/[0.025] backdrop-blur-sm overflow-hidden group transition-colors hover:border-violet-400/35">
+                                      <summary className="cursor-pointer select-none px-3.5 py-2.5 text-xs font-medium text-zinc-300 hover:text-white flex items-center gap-2 list-none">
+                                        <Brain className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                                        <span>Thought Process</span>
+                                        <span className="text-[10px] text-zinc-500 font-normal">
+                                          {msg.modelTag === 'aurex' ? 'Reasoning trace' : 'Internal notes'}
+                                        </span>
+                                        <ChevronDown className="h-3.5 w-3.5 ml-auto text-zinc-400 transition-transform duration-200 group-open:rotate-180" />
                                       </summary>
-                                      <div className="px-3 pb-2.5 pt-1 border-t border-white/[0.06] text-xs text-zinc-400 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto thin-scroll">
+                                      <div className="px-3.5 pb-3 pt-2 border-t border-white/[0.06] font-mono text-[11.5px] text-zinc-400 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto thin-scroll">
                                         {thinkingText}
                                       </div>
                                     </details>
@@ -6055,7 +6147,11 @@ ${brokenFile.content}
                                             response: msg.content,
                                             language: msg.intent === 'build_app' ? 'tsx' : 'en',
                                             passedVerification: true,
-                                            metadata: { feedback: 'thumbs_up', intent: msg.intent || 'chat' },
+                                            metadata: {
+                                              feedback: 'thumbs_up',
+                                              intent: msg.intent || 'chat',
+                                              ...(msg.modelTag ? { model: msg.modelTag } : {}),
+                                            },
                                           });
                                         }
                                         toast.success('Thanks for the feedback — saved to training dataset');
@@ -6547,7 +6643,10 @@ ${brokenFile.content}
                             data-compact-pill
                             aria-pressed={isTaskActive}
                             onClick={() => {
-                              if (activeModel.source === 'averia' && activeModel.id !== 'genesis' && activeModel.id !== 'aegis') {
+                              if (activeModel.source === 'averia' && activeModel.id === 'aurex') {
+                                const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
+                                handleSelectAveriaModel(aegisDef);
+                              } else if (activeModel.source === 'averia' && activeModel.id !== 'genesis' && activeModel.id !== 'aegis') {
                                 const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
                                 handleSelectAveriaModel(genesisDef);
                               }

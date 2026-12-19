@@ -214,7 +214,7 @@ export function storeTrustedNewsContext(
  * Returns compact trusted-news RAG context when the user asks a fresh-news question.
  */
 export function getTrustedNewsRagPrompt(query: string, maxItems = 4): string | null {
-  const isNewsQuery = /\b(news|latest|today|breaking|headline|headlines|update|khabar|taaza|recent|verify|fact)\b/i.test(
+  const isNewsQuery = /\b(news|latest|today|breaking|headline|headlines|update|updates|khabar|taaza|recent|verify|fact|current|event|events|trade|market|markets|stock|stocks|nifty|sensex|crypto|economy)\b/i.test(
     query || ''
   );
   if (!isNewsQuery) return null;
