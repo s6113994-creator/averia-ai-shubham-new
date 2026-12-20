@@ -111,6 +111,7 @@ import {
   AEGIS_WAKING_STATUS,
   callAegisEngine,
   extractSingleFencedCodeBlock,
+  isAsciiTreeOrInvalidCode,
   parseAegisFilePlan,
   parseAegisMediaRoute,
   parseAegisThinkTags,
@@ -121,6 +122,7 @@ import {
   fetchLiveNewsItems,
   fetchLiveNewsRagPrompt,
   recordVerifiedExample,
+  type NewsCardMediaFilter,
 } from '@/lib/aegisDataFactory';
 import {
   AUREX_DEFAULT_MAX_TOKENS,
@@ -3801,6 +3803,9 @@ export default function AveriaAI() {
 
   const handleImageGeneration = async (prompt: string, convId: string) => {
     try {
+      const enhancedPrompt = /\b(logo|brand|icon|badge|futuristic|sci-?fi|cyber|neon|art|banner|poster|illustration)\b/i.test(prompt)
+        ? `${prompt}, photorealistic, ultra detailed, cinematic lighting, clean vector logo aesthetics, no text watermark, 8k`
+        : `${prompt}, photorealistic, ultra detailed, cinematic lighting, no text watermark, 8k`;
       const { data: sessionData } = await supabase.auth.getSession();
       const authToken = sessionData?.session?.access_token || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
       
@@ -3812,7 +3817,7 @@ export default function AveriaAI() {
           apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
           'x-client-info': 'averia-ai-client',
         },
-        body: JSON.stringify({ messages: [{ role: 'user', content: prompt }], conversationId: convId, mode: 'image' }),
+        body: JSON.stringify({ messages: [{ role: 'user', content: enhancedPrompt }], conversationId: convId, mode: 'image' }),
       });
 
       if (!resp.ok) {
@@ -4365,7 +4370,7 @@ ${cleanUserRequest}`;
             appendAegisLog('Aegis Coder', 'Averia Studio', progressLabel, '⚙️');
 
             const entryAppInstruction = isEntryAppFile
-              ? `\nCRITICAL FOR src/App.tsx: Import and render ALL components and pages you created earlier inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props of every component you created — do NOT invent mismatched props.`
+              ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created earlier inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props of every component you created — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
               : '';
 
             const coderPrompt = `Write complete, rich, production-grade code (180–250+ lines with real interactive state, filters, CRUD, and polished Tailwind UI — NO placeholders or stubs) for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.${entryAppInstruction}
@@ -4384,11 +4389,38 @@ Planned Files: ${plannedFiles.join(', ')}${builtFiles.length > 0 ? `\nAlready cr
             console.log(`[Aegis Raw ${filePath}]`, rawFileText);
 
             let fileCode = extractSingleFencedCodeBlock(fileRes.answer || rawFileText);
-            // Reject accidental JSON route payloads inside a file slot
-            if (!fileCode || parseAegisMediaRoute(fileCode) || /"status"\s*:\s*"queued"/.test(fileCode)) {
-              fileCode = '';
+            // Guardrail: reject ASCII directory trees, JSON route payloads, or empty/prose stubs
+            const needsCodeRetry =
+              !fileCode ||
+              isAsciiTreeOrInvalidCode(fileCode) ||
+              Boolean(parseAegisMediaRoute(fileCode)) ||
+              /"status"\s*:\s*"queued"/.test(fileCode);
+
+            if (needsCodeRetry && /\.(tsx|jsx|ts|js)$/i.test(filePath)) {
+              appendAegisLog('Guardrail', 'Aegis Coder', `Retrying ${filePath} (rejected invalid/ASCII tree output)`, '🛡️');
+              const retryRes = await callAegisEngine({
+                messages: [
+                  {
+                    role: 'user',
+                    content: `Output ONLY valid runnable React TSX code starting with import statements, NOT a directory tree. File: ${filePath}.\n${AEGIS_TASK_NO_ROUTE_RULE}\nApp Request: ${cleanUserRequest}`,
+                  },
+                ],
+                signal: abortController.signal,
+                timeoutMs: 240_000,
+                maxTokens: 2048,
+                maxContinuations: 2,
+              });
+              const retriedRaw = retryRes.rawContent || retryRes.answer || '';
+              const retriedCode = extractSingleFencedCodeBlock(retryRes.answer || retriedRaw);
+              fileCode =
+                retriedCode &&
+                !isAsciiTreeOrInvalidCode(retriedCode) &&
+                !parseAegisMediaRoute(retriedCode) &&
+                !/"status"\s*:\s*"queued"/.test(retriedCode)
+                  ? retriedCode
+                  : '';
             }
-            if (fileCode) {
+            if (fileCode && !/(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i.test(filePath)) {
               const lang = detectFileLanguage(filePath);
               vfsRef.current.writeFile(filePath, fileCode, lang);
               builtFiles.push({ path: filePath, content: fileCode, language: lang });
@@ -4592,16 +4624,27 @@ ${brokenFile.content}
           return;
         }
 
-        // ── CHAT MODE: Live News Cards Preview Shortcut (read-only Supabase news_items) ──
-        const wantsNewsCardsPreview = /\b(show|display|render|preview|open|build)\b.*\b(news\s*cards?|latest\s*news|news\s*feed)\b/i.test(textContent);
+        // ── CHAT MODE: Live News Cards Preview Shortcut (English + Hinglish, read-only Supabase news_items) ──
+        const wantsNewsCardsPreview =
+          /(news|headline|market|trade|samachar|reel|video|update)/i.test(textContent) &&
+          /(card|preview|dikhao|show|latest|fresh|aaj|today|supabase)/i.test(textContent);
         if (wantsNewsCardsPreview) {
-          const liveItems = await fetchLiveNewsItems(8);
-          const newsHtml = buildInteractiveNewsCardsHtml(liveItems);
+          const initialFilter: NewsCardMediaFilter = /\breels?\b|\bshorts?\b/i.test(textContent)
+            ? 'reel'
+            : /\bvideos?\b|\blong\b/i.test(textContent)
+              ? 'video'
+              : /\bimages?\b|\bphotos?\b/i.test(textContent)
+                ? 'image'
+                : /\btext\b|\barticles?\b/i.test(textContent)
+                  ? 'text'
+                  : 'all';
+          const liveItems = await fetchLiveNewsItems(12, initialFilter);
+          const newsHtml = buildInteractiveNewsCardsHtml(liveItems, initialFilter);
           setCanvasContent(newsHtml);
           setCanvasMode('preview');
           if (isMobile) setMobileView('preview');
           const summaryReply = liveItems.length > 0
-            ? `Opened **Live Verified News Cards** in Preview with **${liveItems.length}** real headlines from Supabase \`news_items\`:\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_`).join('\n')}`
+            ? `Opened **Live Verified News Cards** in Preview with **${liveItems.length}** real records from Supabase \`news_items\`:\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_ (${n.mediaType})`).join('\n')}`
             : 'No live news items were available from Supabase `news_items` or local cache right now.';
           setMessages(prev => [...prev, { role: 'assistant', content: summaryReply, intent: 'chat', modelTag: 'aegis' }]);
           if (scope.isJoint && scope.workspaceId) {
@@ -4783,6 +4826,39 @@ ${brokenFile.content}
             await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
           } else {
             await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: persistedSummary });
+            await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          }
+          return;
+        }
+
+        // Live News Cards Preview Shortcut for Aurex (English + Hinglish, read-only Supabase news_items)
+        const wantsNewsCardsPreviewAurex =
+          /(news|headline|market|trade|samachar|reel|video|update)/i.test(textContent) &&
+          /(card|preview|dikhao|show|latest|fresh|aaj|today|supabase)/i.test(textContent);
+        if (wantsNewsCardsPreviewAurex) {
+          const initialFilter: NewsCardMediaFilter = /\breels?\b|\bshorts?\b/i.test(textContent)
+            ? 'reel'
+            : /\bvideos?\b|\blong\b/i.test(textContent)
+              ? 'video'
+              : /\bimages?\b|\bphotos?\b/i.test(textContent)
+                ? 'image'
+                : /\btext\b|\barticles?\b/i.test(textContent)
+                  ? 'text'
+                  : 'all';
+          const liveItems = await fetchLiveNewsItems(12, initialFilter);
+          const newsHtml = buildInteractiveNewsCardsHtml(liveItems, initialFilter);
+          setCanvasContent(newsHtml);
+          setCanvasMode('preview');
+          if (isMobile) setMobileView('preview');
+          const summaryReply = liveItems.length > 0
+            ? `Opened **Live Verified News Cards** in Preview with **${liveItems.length}** real records from Supabase \`news_items\`:\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_ (${n.mediaType})`).join('\n')}`
+            : 'No live news items were available from Supabase `news_items` or local cache right now.';
+          setMessages(prev => [...prev, { role: 'assistant', content: summaryReply, intent: 'chat', modelTag: 'aurex' }]);
+          if (scope.isJoint && scope.workspaceId) {
+            await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: summaryReply });
+            await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          } else {
+            await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: summaryReply });
             await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
           }
           return;

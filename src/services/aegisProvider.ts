@@ -65,9 +65,22 @@ export function parseAegisMediaRoute(raw: string): AegisMediaRoutePayload | null
   }
 }
 
+const NEXTJS_ONLY_FILE_RE = /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
+
+/**
+ * Checks whether generated code contains ASCII directory tree characters or prose plans
+ * instead of valid runnable React/TypeScript code.
+ */
+export function isAsciiTreeOrInvalidCode(code: string): boolean {
+  if (!code || !code.trim()) return true;
+  if (/[├└│]/.test(code)) return true;
+  return false;
+}
+
 /**
  * Parses a JSON array of 12-15 modular file paths returned by the Aegis Task Mode Planner.
- * ALWAYS guarantees `src/App.tsx` is included as the LAST file in the returned array.
+ * Filters out Next.js-only files (`_app.tsx`, `_document.tsx`, `next.config.*`, `prisma/schema.prisma`)
+ * and ALWAYS guarantees `src/App.tsx` is included as the LAST file in the returned array.
  * Falls back cleanly to `['src/App.tsx']` if parsing fails.
  */
 export function parseAegisFilePlan(raw: string, maxFiles = 15): string[] {
@@ -90,7 +103,14 @@ export function parseAegisFilePlan(raw: string, maxFiles = 15): string[] {
     const cleaned = parsed
       .filter((item): item is string => typeof item === 'string')
       .map(p => p.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/^\.\//, ''))
-      .filter(p => p.length > 0 && p.length < 120 && /\.(tsx|jsx|ts|js|css|html)$/i.test(p) && !p.includes('..'));
+      .filter(
+        p =>
+          p.length > 0 &&
+          p.length < 120 &&
+          /\.(tsx|jsx|ts|js|css|html)$/i.test(p) &&
+          !p.includes('..') &&
+          !NEXTJS_ONLY_FILE_RE.test(p)
+      );
 
     const unique = Array.from(new Set(cleaned)).filter(p => !/(^|\/)App\.(tsx|jsx)$/i.test(p));
     const capped = unique.slice(0, Math.max(1, maxFiles - 1));

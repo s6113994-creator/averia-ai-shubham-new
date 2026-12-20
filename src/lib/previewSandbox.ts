@@ -19,6 +19,10 @@ const RUNTIME_EXCLUSIONS = [
   /vite\.config\./i,
   /tailwind\.config\./i,
   /drizzle\.config\./i,
+  /next\.config\./i,
+  /prisma\/schema\.prisma$/i,
+  /(^|\/)_app\.(tsx|jsx|ts|js)$/i,
+  /(^|\/)_document\.(tsx|jsx|ts|js)$/i,
   /\.d\.ts$/i,
   /src\/db\/schema/i,
 ];

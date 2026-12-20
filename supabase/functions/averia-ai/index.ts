@@ -729,10 +729,16 @@ async function generateAveriaImage(
   }
   console.warn("[averia-ai] All Gemini keys failed for image generation — falling back to Pollinations.ai");
 
-  // Step 2: Emergency Fallback to Pollinations.ai (FLUX 16:9 1280x720)
+  // Step 2: Emergency Fallback to Pollinations.ai (FLUX 1024x1024, enhanced, no watermark)
+  const isLogoOrArt = /\b(logo|brand|icon|badge|futuristic|sci-?fi|cyber|neon|art|banner|poster|illustration)\b/i.test(rawPrompt || studioPrompt);
+  const enhancedStudioPrompt = isLogoOrArt
+    ? `${studioPrompt}, photorealistic, ultra detailed, cinematic lighting, clean vector logo aesthetics, no text watermark, 8k`
+    : `${studioPrompt}, photorealistic, ultra detailed, cinematic lighting, no text watermark, 8k`;
+  const pollinationsParams = `model=flux&nologo=true&enhance=true&width=1024&height=1024&safe=true`;
+
   try {
     const seed = Math.floor(Math.random() * 999999);
-    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(studioPrompt)}?width=1280&height=720&nologo=true&seed=${seed}&model=flux`;
+    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedStudioPrompt)}?seed=${seed}&${pollinationsParams}`;
     const pollResp = await fetch(pollinationsUrl);
     if (pollResp.ok) {
       const imgBuffer = await pollResp.arrayBuffer();
@@ -742,14 +748,14 @@ async function generateAveriaImage(
       const base64 = btoa(binary);
       const contentType = pollResp.headers.get("Content-Type") || "image/jpeg";
       console.log("[averia-ai] Image generated via Pollinations.ai fallback");
-      return { dataUrl: `data:${contentType};base64,${base64}`, prompt: studioPrompt };
+      return { dataUrl: `data:${contentType};base64,${base64}`, prompt: enhancedStudioPrompt };
     }
   } catch (pollErr) {
     console.error("[averia-ai] Pollinations fallback error:", pollErr);
   }
 
-  const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(studioPrompt)}?width=1280&height=720&nologo=true`;
-  return { dataUrl: directUrl, prompt: studioPrompt };
+  const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedStudioPrompt)}?${pollinationsParams}`;
+  return { dataUrl: directUrl, prompt: enhancedStudioPrompt };
 }
 
 serve(async (req) => {
