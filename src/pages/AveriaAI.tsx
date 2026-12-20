@@ -117,7 +117,9 @@ import {
   type AegisMediaRoute,
 } from '@/services/aegisProvider';
 import {
-  getTrustedNewsRagPrompt,
+  buildInteractiveNewsCardsHtml,
+  fetchLiveNewsItems,
+  fetchLiveNewsRagPrompt,
   recordVerifiedExample,
 } from '@/lib/aegisDataFactory';
 import {
@@ -4332,10 +4334,10 @@ export default function AveriaAI() {
             .replace(/\n*IMPORTANT:\s*Output complete production code blocks[^\n]*/gi, '')
             .trim();
 
-          // Step 1: Planner — request ONLY a JSON array of 3-5 file paths
+          // Step 1: Planner — request ONLY a JSON array of 12 to 15 modular file paths for full-stack/SaaS builds
           const plannerPrompt = `[Task Mode Planner]
 ${AEGIS_TASK_NO_ROUTE_RULE}
-Return ONLY a valid JSON array of 3 to 5 React/TypeScript file paths needed to build this app (for example: ["src/types.ts", "src/components/Header.tsx", "src/App.tsx"]).
+Return ONLY a valid JSON array of 12 to 15 modular React/TypeScript file paths needed to build a complete 2,500+ line production SaaS app (include types, mock/data store with localStorage CRUD, layout/navigation, 4-6 feature pages/views, modals/forms, charts/analytics, utilities, and ALWAYS end with "src/App.tsx" as the LAST element).
 Do NOT include explanations, markdown prose, or code blocks.
 
 User Request:
@@ -4345,23 +4347,28 @@ ${cleanUserRequest}`;
             messages: [{ role: 'user', content: plannerPrompt }],
             signal: abortController.signal,
             timeoutMs: 240_000,
-            maxTokens: 256,
+            maxTokens: 512,
             maxContinuations: 0,
           });
           console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
 
-          const plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
+          const plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent, 15);
           setGenesisStage('generating');
           appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
 
-          // Step 2: Iterative Coder — generate 1 file per sequential call (max_tokens: 1024)
+          // Step 2: Iterative Coder — generate 1 file per sequential call (max_tokens: 2048, auto-continue on length)
           const builtFiles: Array<{ path: string; content: string; language: string }> = [];
           for (let idx = 0; idx < plannedFiles.length; idx++) {
             const filePath = plannedFiles[idx];
+            const isEntryAppFile = /(^|\/)App\.(tsx|jsx)$/i.test(filePath);
             const progressLabel = `Building ${idx + 1}/${plannedFiles.length}: ${filePath}`;
             appendAegisLog('Aegis Coder', 'Averia Studio', progressLabel, '⚙️');
 
-            const coderPrompt = `Write ONLY the complete production code for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.
+            const entryAppInstruction = isEntryAppFile
+              ? `\nCRITICAL FOR src/App.tsx: Import and render ALL components and pages you created earlier inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props of every component you created — do NOT invent mismatched props.`
+              : '';
+
+            const coderPrompt = `Write complete, rich, production-grade code (180–250+ lines with real interactive state, filters, CRUD, and polished Tailwind UI — NO placeholders or stubs) for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.${entryAppInstruction}
 ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
 Planned Files: ${plannedFiles.join(', ')}${builtFiles.length > 0 ? `\nAlready created: ${builtFiles.map(f => f.path).join(', ')}` : ''}`;
@@ -4370,8 +4377,8 @@ Planned Files: ${plannedFiles.join(', ')}${builtFiles.length > 0 ? `\nAlready cr
               messages: [{ role: 'user', content: coderPrompt }],
               signal: abortController.signal,
               timeoutMs: 240_000,
-              maxTokens: 1024,
-              maxContinuations: 1,
+              maxTokens: 2048,
+              maxContinuations: 3,
             });
             const rawFileText = fileRes.rawContent || fileRes.answer || '';
             console.log(`[Aegis Raw ${filePath}]`, rawFileText);
@@ -4443,8 +4450,8 @@ ${brokenFile.content}
                     messages: [{ role: 'user', content: fixPrompt }],
                     signal: abortController.signal,
                     timeoutMs: 240_000,
-                    maxTokens: 1024,
-                    maxContinuations: 1,
+                    maxTokens: 2048,
+                    maxContinuations: 2,
                   });
                   const fixedCode = extractSingleFencedCodeBlock(fixRes.answer || fixRes.rawContent);
                   if (fixedCode && !parseAegisMediaRoute(fixedCode)) {
@@ -4557,7 +4564,57 @@ ${brokenFile.content}
           return;
         }
 
-        // ── CHAT MODE (with optional explicit project context & trusted news RAG) ──
+        // ── CHAT MODE: Direct Image Generation Interceptor (before calling Aegis) ──
+        const isDirectImageRequest = /\b(generate|create|make|draw)\b.*\b(image|logo|photo|picture|art|banner)\b/i.test(textContent);
+        if (isDirectImageRequest) {
+          const assistantMsg: Message = {
+            role: 'assistant',
+            content: '',
+            intent: 'generate_media',
+            modelTag: 'aegis',
+            aegisMediaTask: {
+              route: 'image_generation',
+              prompt: textContent,
+              status: 'running',
+              detail: 'Generating image with Averia Media Engine…',
+            },
+          };
+          setMessages(prev => [...prev, assistantMsg]);
+          void handleImageGeneration(textContent, convId);
+          const persistedSummary = `[Media Task: image_generation] ${textContent}`;
+          if (scope.isJoint && scope.workspaceId) {
+            await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: persistedSummary });
+            await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          } else {
+            await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: persistedSummary });
+            await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          }
+          return;
+        }
+
+        // ── CHAT MODE: Live News Cards Preview Shortcut (read-only Supabase news_items) ──
+        const wantsNewsCardsPreview = /\b(show|display|render|preview|open|build)\b.*\b(news\s*cards?|latest\s*news|news\s*feed)\b/i.test(textContent);
+        if (wantsNewsCardsPreview) {
+          const liveItems = await fetchLiveNewsItems(8);
+          const newsHtml = buildInteractiveNewsCardsHtml(liveItems);
+          setCanvasContent(newsHtml);
+          setCanvasMode('preview');
+          if (isMobile) setMobileView('preview');
+          const summaryReply = liveItems.length > 0
+            ? `Opened **Live Verified News Cards** in Preview with **${liveItems.length}** real headlines from Supabase \`news_items\`:\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_`).join('\n')}`
+            : 'No live news items were available from Supabase `news_items` or local cache right now.';
+          setMessages(prev => [...prev, { role: 'assistant', content: summaryReply, intent: 'chat', modelTag: 'aegis' }]);
+          if (scope.isJoint && scope.workspaceId) {
+            await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: summaryReply });
+            await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          } else {
+            await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: summaryReply });
+            await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          }
+          return;
+        }
+
+        // ── CHAT MODE (with optional explicit project context & live read-only news RAG) ──
         let promptWithWorkspaceContext = textContent;
 
         if (shouldAttachProjectContext) {
@@ -4586,7 +4643,7 @@ ${brokenFile.content}
             promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\n${promptWithWorkspaceContext}`;
           }
         } else {
-          const newsRag = getTrustedNewsRagPrompt(textContent);
+          const newsRag = await fetchLiveNewsRagPrompt(textContent, 8);
           if (newsRag) {
             promptWithWorkspaceContext = `${newsRag}\n\nUser Question:\n${textContent}`;
           }
@@ -4703,7 +4760,35 @@ ${brokenFile.content}
     // ── ISOLATED AUREX DEEP REASONING ENGINE (Chat Mode Only) ──
     if (activeModel.source === 'averia' && activeModel.id === 'aurex') {
       try {
-        const newsRag = getTrustedNewsRagPrompt(textContent);
+        // Direct Image Generation Interceptor (before calling Aurex)
+        const isDirectImageRequest = /\b(generate|create|make|draw)\b.*\b(image|logo|photo|picture|art|banner)\b/i.test(textContent);
+        if (isDirectImageRequest) {
+          const assistantMsg: Message = {
+            role: 'assistant',
+            content: '',
+            intent: 'generate_media',
+            modelTag: 'aurex',
+            aegisMediaTask: {
+              route: 'image_generation',
+              prompt: textContent,
+              status: 'running',
+              detail: 'Generating image with Averia Media Engine…',
+            },
+          };
+          setMessages(prev => [...prev, assistantMsg]);
+          void handleImageGeneration(textContent, convId);
+          const persistedSummary = `[Media Task: image_generation] ${textContent}`;
+          if (scope.isJoint && scope.workspaceId) {
+            await supabase.from('shared_ai_messages').insert({ workspace_id: scope.workspaceId, conversation_id: convId, author_id: null, role: 'assistant', content: persistedSummary });
+            await supabase.from('shared_ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          } else {
+            await supabase.from('ai_messages').insert({ conversation_id: convId, role: 'assistant', content: persistedSummary });
+            await supabase.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', convId);
+          }
+          return;
+        }
+
+        const newsRag = await fetchLiveNewsRagPrompt(textContent, 8);
         const promptWithRag = newsRag
           ? `${newsRag}\n\nUser Question:\n${textContent}`
           : textContent;

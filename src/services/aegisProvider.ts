@@ -66,10 +66,11 @@ export function parseAegisMediaRoute(raw: string): AegisMediaRoutePayload | null
 }
 
 /**
- * Parses a JSON array of 3-5 file paths returned by the Aegis Task Mode Planner.
+ * Parses a JSON array of 12-15 modular file paths returned by the Aegis Task Mode Planner.
+ * ALWAYS guarantees `src/App.tsx` is included as the LAST file in the returned array.
  * Falls back cleanly to `['src/App.tsx']` if parsing fails.
  */
-export function parseAegisFilePlan(raw: string): string[] {
+export function parseAegisFilePlan(raw: string, maxFiles = 15): string[] {
   const fallback = ['src/App.tsx'];
   if (!raw) return fallback;
 
@@ -91,12 +92,12 @@ export function parseAegisFilePlan(raw: string): string[] {
       .map(p => p.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/^\.\//, ''))
       .filter(p => p.length > 0 && p.length < 120 && /\.(tsx|jsx|ts|js|css|html)$/i.test(p) && !p.includes('..'));
 
-    const unique = Array.from(new Set(cleaned)).slice(0, 5);
-    if (unique.length === 0) return fallback;
-    if (!unique.some(p => /(^|\/)App\.(tsx|jsx)$/i.test(p))) {
-      unique.push('src/App.tsx');
+    const unique = Array.from(new Set(cleaned)).filter(p => !/(^|\/)App\.(tsx|jsx)$/i.test(p));
+    const capped = unique.slice(0, Math.max(1, maxFiles - 1));
+    if (capped.length === 0 && !cleaned.some(p => /(^|\/)App\.(tsx|jsx)$/i.test(p))) {
+      return fallback;
     }
-    return unique.slice(0, 5);
+    return [...capped, 'src/App.tsx'];
   } catch {
     return fallback;
   }

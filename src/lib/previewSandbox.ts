@@ -624,7 +624,7 @@ function buildEsModuleSandboxLoaderScript(): string {
 
     if (!window.Babel || !window.React || !window.ReactDOM) {
       var waited = 0;
-      while ((!window.Babel || !window.React || !window.ReactDOM) && waited < 4000) {
+      while ((!window.Babel || !window.React || !window.ReactDOM) && waited < 10000) {
         await new Promise(function(r) { setTimeout(r, 80); });
         waited += 80;
       }
