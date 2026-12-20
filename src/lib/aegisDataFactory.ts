@@ -258,28 +258,38 @@ export interface LiveNewsRagItem {
   publishedAt?: string;
   imageUrl?: string;
   videoUrl?: string;
+  trustScore?: number;
   mediaType: Exclude<NewsCardMediaFilter, 'all'>;
 }
 
 const LIVE_NEWS_QUERY_REGEX =
   /\b(news|latest|today|breaking|headline|headlines|update|updates|khabar|taaza|samachar|recent|verify|fact|current|event|events|trade|market|markets|stock|stocks|nifty|sensex|crypto|economy|reel|video)\b/i;
 
+function extractYouTubeVideoId(url?: string): string | null {
+  if (!url) return null;
+  const match = url.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i);
+  return match?.[1] || null;
+}
+
 function inferMediaType(row: any): Exclude<NewsCardMediaFilter, 'all'> {
+  const combinedUrl = `${row?.video_url || ''} ${row?.url || ''}`;
+  if (/youtube\.com\/shorts\//i.test(combinedUrl)) return 'reel';
+  if (/youtube\.com\/watch|youtu\.be\/|\.(mp4|webm|ogg)(\?|$)/i.test(combinedUrl)) return 'video';
+
   const rawType = String(row?.media_type || row?.type || '').toLowerCase();
   if (rawType === 'reel' || rawType === 'short' || rawType === 'shorts') return 'reel';
   if (rawType === 'video' || rawType === 'long' || rawType === 'long_video') return 'video';
   if (rawType === 'image' || rawType === 'photo') return 'image';
   if (rawType === 'text' || rawType === 'article') return 'text';
-  if (row?.video_url) {
-    return /shorts?|reel/i.test(`${row?.url || ''} ${row?.video_url || ''} ${row?.title || ''}`) ? 'reel' : 'video';
-  }
+  if (row?.video_url) return 'video';
   if (row?.image_url) return 'image';
   return 'text';
 }
 
 /**
  * Read-only query for the latest rows from permanent Supabase `news_items`,
- * including `title`, `summary`, `source`, `published_at`, `image_url`, `video_url`, `media_type`, and `url`.
+ * including `title`, `summary`, `source`, `published_at`, `image_url`, `video_url`, `media_type`, `trust_score`, and `url`.
+ * Auto-derives YouTube thumbnails (`https://img.youtube.com/vi/<ID>/hqdefault.jpg`) when missing.
  * Falls back cleanly to cached `localStorage` news if unavailable.
  */
 export async function fetchLiveNewsItems(
@@ -289,28 +299,38 @@ export async function fetchLiveNewsItems(
   try {
     const { data, error } = await (supabase as any)
       .from('news_items')
-      .select('title, summary, description, content, source, source_name, published_at, created_at, image_url, video_url, media_type, category, url')
+      .select('title, summary, description, content, source, source_name, published_at, created_at, image_url, video_url, media_type, category, trust_score, url')
       .order('published_at', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(Math.max(limit * 2, 24));
 
     if (!error && Array.isArray(data) && data.length > 0) {
       const mapped: LiveNewsRagItem[] = data
-        .map((row: any): LiveNewsRagItem => ({
-          title: String(row?.title || '').trim(),
-          summary: String(row?.summary || row?.description || row?.content || row?.title || '')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 260),
-          source: String(row?.source || row?.source_name || 'Averia News').trim(),
-          url: row?.url ? String(row.url) : undefined,
-          category: row?.category ? String(row.category) : undefined,
-          publishedAt: row?.published_at || row?.created_at || undefined,
-          imageUrl: row?.image_url ? String(row.image_url) : undefined,
-          videoUrl: row?.video_url ? String(row.video_url) : undefined,
-          mediaType: inferMediaType(row),
-        }))
+        .map((row: any): LiveNewsRagItem => {
+          const videoUrl = row?.video_url ? String(row.video_url) : undefined;
+          const url = row?.url ? String(row.url) : undefined;
+          const ytId = extractYouTubeVideoId(videoUrl || url);
+          const rawImage = row?.image_url ? String(row.image_url) : undefined;
+          const imageUrl = rawImage || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : undefined);
+          const rawTrust = Number(row?.trust_score);
+
+          return {
+            title: String(row?.title || '').trim(),
+            summary: String(row?.summary || row?.description || row?.content || row?.title || '')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 260),
+            source: String(row?.source || row?.source_name || 'Averia News').trim(),
+            url,
+            category: row?.category ? String(row.category) : undefined,
+            publishedAt: row?.published_at || row?.created_at || undefined,
+            imageUrl,
+            videoUrl,
+            trustScore: Number.isFinite(rawTrust) && rawTrust > 0 ? Math.round(rawTrust) : undefined,
+            mediaType: inferMediaType(row),
+          };
+        })
         .filter((n: LiveNewsRagItem) => n.title.length > 0);
 
       if (mapped.length > 0) {

@@ -696,13 +696,47 @@ async function tryGoogleImageCascade(
   return null;
 }
 
-// ── Master Image Generation Pipeline (7-Model Cascade + Pollinations Fallback) ──
+// ── Master Image Generation Pipeline (HF FLUX.1-schnell -> 7-Model Cascade -> Pollinations Fallback) ──
 async function generateAveriaImage(
   supabase: any,
   rawPrompt: string
 ): Promise<{ dataUrl: string; prompt: string }> {
-  const keys = await getGeminiKeys(supabase);
   const studioPrompt = await enhanceStudioPrompt(supabase, rawPrompt || "Futuristic masterpiece");
+
+  // Step 0 (Primary): Hugging Face black-forest-labs/FLUX.1-schnell when HF_API_KEY is configured
+  const hfApiKey = Deno.env.get("HF_API_KEY")?.trim();
+  if (hfApiKey) {
+    try {
+      const hfResp = await fetch(
+        "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${hfApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            inputs: `${studioPrompt}, photorealistic, ultra detailed, cinematic lighting, no text watermark`,
+          }),
+        }
+      );
+      if (hfResp.ok) {
+        const imgBuffer = await hfResp.arrayBuffer();
+        const uint8 = new Uint8Array(imgBuffer);
+        let binary = "";
+        for (let i = 0; i < uint8.length; i++) binary += String.fromCharCode(uint8[i]);
+        const base64 = btoa(binary);
+        const contentType = hfResp.headers.get("Content-Type") || "image/jpeg";
+        console.log("[averia-ai] Image generated via Hugging Face FLUX.1-schnell");
+        return { dataUrl: `data:${contentType};base64,${base64}`, prompt: studioPrompt };
+      }
+      console.warn(`[averia-ai] HF FLUX.1-schnell returned HTTP ${hfResp.status} — falling back`);
+    } catch (hfErr) {
+      console.warn("[averia-ai] HF FLUX.1-schnell error — falling back:", hfErr);
+    }
+  }
+
+  const keys = await getGeminiKeys(supabase);
 
   // Step 1: 7-Model Google Cascade across all available rotated keys
   for (let k = 0; k < keys.length; k++) {

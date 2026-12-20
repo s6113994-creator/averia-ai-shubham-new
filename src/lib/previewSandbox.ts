@@ -425,6 +425,15 @@ function buildEsModuleSandboxLoaderScript(): string {
     return names;
   }
 
+  function createPassThroughStub(spec, pkgUrls) {
+    var cacheKey = '__rel_stub__:' + spec;
+    if (pkgUrls[cacheKey]) return pkgUrls[cacheKey];
+    var src = 'const R = window.React; export default function MissingComponent(props) { return R.createElement(R.Fragment, null, props && props.children); }';
+    var url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    pkgUrls[cacheKey] = url;
+    return url;
+  }
+
   function rewriteSpecifiers(jsCode, fromPath, blobUrlByPath, pkgUrls) {
     // Strip side-effect CSS imports (CSS is already inlined as <style>)
     var out = jsCode.replace(/^\\s*import\\s+['"][^'"]+\\.css['"];?\\s*$/gm, '');
@@ -432,7 +441,11 @@ function buildEsModuleSandboxLoaderScript(): string {
     out = out.replace(/(from\\s*|import\\s*)(['"])([^'"]+)\\2/g, function(full, prefix, quote, spec) {
       if (pkgUrls[spec]) return prefix + quote + pkgUrls[spec] + quote;
       if (spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@/')) {
-        var resolved = resolveModulePath(fromPath, spec);
+        var normalizedSpec = spec;
+        if (/(^|\\/)App\\.(tsx|jsx|ts|js)$/i.test(fromPath || '') && /^\\.\\.\\/(components|pages)\\//i.test(normalizedSpec)) {
+          normalizedSpec = normalizedSpec.replace(/^\\.\\.\\//, './');
+        }
+        var resolved = resolveModulePath(fromPath, normalizedSpec);
         if (resolved) {
           var candidates = [resolved, resolved + '.tsx', resolved + '.ts', resolved + '.jsx', resolved + '.js', resolved + '/index.tsx', resolved + '/index.ts'];
           for (var i = 0; i < candidates.length; i++) {
@@ -440,7 +453,9 @@ function buildEsModuleSandboxLoaderScript(): string {
             if (hit) return prefix + quote + hit + quote;
           }
         }
-        return full;
+        // Safe pass-through Blob ES module stub instead of leaving an unresolved relative path
+        var relStubUrl = createPassThroughStub(normalizedSpec, pkgUrls);
+        return prefix + quote + relStubUrl + quote;
       }
       // Dynamic fallback Blob ES-module stub for unknown bare npm specifiers (clsx, tailwind-merge, date-fns, etc.)
       if (!/^(https?:|blob:|data:|\\/)/i.test(spec)) {

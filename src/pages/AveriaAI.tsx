@@ -118,12 +118,13 @@ import {
   type AegisMediaRoute,
 } from '@/services/aegisProvider';
 import {
-  buildInteractiveNewsCardsHtml,
   fetchLiveNewsItems,
   fetchLiveNewsRagPrompt,
   recordVerifiedExample,
+  type LiveNewsRagItem,
   type NewsCardMediaFilter,
 } from '@/lib/aegisDataFactory';
+import { LiveNewsPreviewPanel } from '@/components/ai/LiveNewsPreviewPanel';
 import {
   AUREX_DEFAULT_MAX_TOKENS,
   AUREX_UNREACHABLE_MESSAGE,
@@ -2817,6 +2818,7 @@ export default function AveriaAI() {
   const [canvasContent, setCanvasContent] = useState<string | null>(null);
   const [canvasMode, setCanvasMode] = useState<'preview' | 'code' | 'files' | 'database'>('preview');
   const [canvasImageUrl, setCanvasImageUrl] = useState<string | null>(null);
+  const [liveNewsPreview, setLiveNewsPreview] = useState<{ items: LiveNewsRagItem[]; initialFilter: NewsCardMediaFilter } | null>(null);
   const [isDeploying, setIsDeploying] = useState(false);
   const [deployUrl, setDeployUrl] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'chat' | 'preview'>('chat');
@@ -4373,10 +4375,26 @@ ${cleanUserRequest}`;
               ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created earlier inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props of every component you created — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
               : '';
 
+            const computeRelativeImportPath = (fromFile: string, toFile: string) => {
+              const fromParts = fromFile.split('/').slice(0, -1);
+              const toParts = toFile.replace(/\.(tsx|jsx|ts|js)$/i, '').split('/');
+              let i = 0;
+              while (i < fromParts.length && i < toParts.length && fromParts[i] === toParts[i]) i++;
+              const ups = '../'.repeat(fromParts.length - i);
+              const rel = ups + toParts.slice(i).join('/');
+              return rel.startsWith('.') ? rel : `./${rel}`;
+            };
+
+            const existingImportsBlock = builtFiles.length > 0
+              ? `\nAlready-created files (exact paths and relative import paths from ${filePath}):\n${builtFiles
+                  .map(f => `- ${f.path}  (import from '${computeRelativeImportPath(filePath, f.path)}')`)
+                  .join('\n')}\nONLY import files from the exact list above. Do NOT invent non-existent files like Layout.tsx.`
+              : `\nNo other project files have been created yet. ONLY import from 'react' or 'lucide-react'. Do NOT invent non-existent files like Layout.tsx.`;
+
             const coderPrompt = `Write complete, rich, production-grade code (180–250+ lines with real interactive state, filters, CRUD, and polished Tailwind UI — NO placeholders or stubs) for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.${entryAppInstruction}
 ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
-Planned Files: ${plannedFiles.join(', ')}${builtFiles.length > 0 ? `\nAlready created: ${builtFiles.map(f => f.path).join(', ')}` : ''}`;
+Planned Files: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
             const fileRes = await callAegisEngine({
               messages: [{ role: 'user', content: coderPrompt }],
@@ -4639,12 +4657,14 @@ ${brokenFile.content}
                   ? 'text'
                   : 'all';
           const liveItems = await fetchLiveNewsItems(12, initialFilter);
-          const newsHtml = buildInteractiveNewsCardsHtml(liveItems, initialFilter);
-          setCanvasContent(newsHtml);
+          setCanvasContent(null);
+          setCanvasImageUrl(null);
+          setPreviewError(null);
+          setLiveNewsPreview({ items: liveItems, initialFilter });
           setCanvasMode('preview');
           if (isMobile) setMobileView('preview');
           const summaryReply = liveItems.length > 0
-            ? `Opened **Live Verified News Cards** in Preview with **${liveItems.length}** real records from Supabase \`news_items\`:\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_ (${n.mediaType})`).join('\n')}`
+            ? `Showing **${liveItems.length}** real records from Supabase \`news_items\` in the live React News Preview panel (no generated HTML or project files):\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_ (${n.mediaType})`).join('\n')}`
             : 'No live news items were available from Supabase `news_items` or local cache right now.';
           setMessages(prev => [...prev, { role: 'assistant', content: summaryReply, intent: 'chat', modelTag: 'aegis' }]);
           if (scope.isJoint && scope.workspaceId) {
@@ -4846,12 +4866,14 @@ ${brokenFile.content}
                   ? 'text'
                   : 'all';
           const liveItems = await fetchLiveNewsItems(12, initialFilter);
-          const newsHtml = buildInteractiveNewsCardsHtml(liveItems, initialFilter);
-          setCanvasContent(newsHtml);
+          setCanvasContent(null);
+          setCanvasImageUrl(null);
+          setPreviewError(null);
+          setLiveNewsPreview({ items: liveItems, initialFilter });
           setCanvasMode('preview');
           if (isMobile) setMobileView('preview');
           const summaryReply = liveItems.length > 0
-            ? `Opened **Live Verified News Cards** in Preview with **${liveItems.length}** real records from Supabase \`news_items\`:\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_ (${n.mediaType})`).join('\n')}`
+            ? `Showing **${liveItems.length}** real records from Supabase \`news_items\` in the live React News Preview panel (no generated HTML or project files):\n\n${liveItems.map((n, i) => `${i + 1}. **${n.title}** — _${n.source}_ (${n.mediaType})`).join('\n')}`
             : 'No live news items were available from Supabase `news_items` or local cache right now.';
           setMessages(prev => [...prev, { role: 'assistant', content: summaryReply, intent: 'chat', modelTag: 'aurex' }]);
           if (scope.isJoint && scope.workspaceId) {
@@ -5604,7 +5626,7 @@ ${brokenFile.content}
 
   if (!user) return null;
 
-  const hasCanvas = Boolean(canvasContent || canvasImageUrl || isGeneratingApp || previewError);
+  const hasCanvas = Boolean(canvasContent || canvasImageUrl || liveNewsPreview || isGeneratingApp || previewError);
   const userName = user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0] || '';
   const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
   const fileTree = generateFileTree(canvasContent, lastAssistant?.content, selectedFileName || undefined);
@@ -7508,6 +7530,13 @@ ${brokenFile.content}
                             </Button>
                           </div>
                         </div>
+                      )}
+                      {liveNewsPreview && canvasMode === 'preview' && !canvasContent && (
+                        <LiveNewsPreviewPanel
+                          items={liveNewsPreview.items}
+                          initialFilter={liveNewsPreview.initialFilter}
+                          onClose={() => setLiveNewsPreview(null)}
+                        />
                       )}
                       {canvasContent && canvasMode === 'preview' && (
                         <div className="w-full h-full flex items-start justify-center bg-muted/30" style={{ padding: previewDevice === 'desktop' ? 0 : '1rem' }}>
