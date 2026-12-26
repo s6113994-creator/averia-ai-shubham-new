@@ -127,6 +127,7 @@ import {
 } from '@/lib/aegisDataFactory';
 import { LiveNewsPreviewPanel } from '@/components/ai/LiveNewsPreviewPanel';
 import { SandpackPreviewPanel } from '@/components/ai/SandpackPreviewPanel';
+import { parseMultiFileCodeBlocks } from '@/lib/previewSandbox';
 import {
   AUREX_DEFAULT_MAX_TOKENS,
   AUREX_UNREACHABLE_MESSAGE,
@@ -4343,10 +4344,10 @@ export default function AveriaAI() {
             .replace(/\n*IMPORTANT:\s*Output complete production code blocks[^\n]*/gi, '')
             .trim();
 
-          // Step 1: Planner — request ONLY a JSON array of 12 to 15 modular file paths for full-stack/SaaS builds
+          // Step 1: Planner — request ALL file paths genuinely required (no artificial cap), ending with src/App.tsx
           const plannerPrompt = `[Task Mode Planner]
 ${AEGIS_TASK_NO_ROUTE_RULE}
-Return ONLY a valid JSON array of 12 to 15 modular React/TypeScript file paths needed to build a complete 2,500+ line production SaaS app (include types, mock/data store with localStorage CRUD, layout/navigation, 4-6 feature pages/views, modals/forms, charts/analytics, utilities, and ALWAYS end with "src/App.tsx" as the LAST element).
+Return ONLY a valid JSON array of ALL modular React/TypeScript file paths genuinely required to build a complete, production-grade app (include types, data/store, layout/navigation, feature pages/views, modals/forms, charts/analytics, utilities as needed, and ALWAYS end with "src/App.tsx" as the LAST element).
 Do NOT include explanations, markdown prose, or code blocks.
 
 User Request:
@@ -4356,39 +4357,43 @@ ${cleanUserRequest}`;
             messages: [{ role: 'user', content: plannerPrompt }],
             signal: abortController.signal,
             timeoutMs: 240_000,
-            maxTokens: 512,
+            maxTokens: 1024,
             maxContinuations: 0,
+            enableThinking: true,
+            onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
           });
           console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
 
-          const plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent, 15);
+          const plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
           setGenesisStage('generating');
           appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
 
-          // Step 2: Iterative Coder — generate 1 file per sequential call (max_tokens: 2048, auto-continue on length)
-          const builtFiles: Array<{ path: string; content: string; language: string }> = [];
-          for (let idx = 0; idx < plannedFiles.length; idx++) {
-            const filePath = plannedFiles[idx];
-            const isEntryAppFile = /(^|\/)App\.(tsx|jsx)$/i.test(filePath);
-            const progressLabel = `Building ${idx + 1}/${plannedFiles.length}: ${filePath}`;
-            appendAegisLog('Aegis Coder', 'Averia Studio', progressLabel, '⚙️');
+          // Step 2: Dynamic Batching Coder — ~4–5 files per API call (max_tokens: 8192, enable_thinking: true)
+          const BATCH_SIZE = 5;
+          const fileBatches: string[][] = [];
+          for (let i = 0; i < plannedFiles.length; i += BATCH_SIZE) {
+            fileBatches.push(plannedFiles.slice(i, i + BATCH_SIZE));
+          }
 
-            const entryAppInstruction = isEntryAppFile
-              ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created earlier inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props of every component you created — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
+          const builtFiles: Array<{ path: string; content: string; language: string }> = [];
+          const nextJsExcludeRe = /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
+
+          for (let batchIdx = 0; batchIdx < fileBatches.length; batchIdx++) {
+            const batch = fileBatches[batchIdx];
+            const includesEntryApp = batch.some(fp => /(^|\/)App\.(tsx|jsx)$/i.test(fp));
+            appendAegisLog(
+              'Aegis Coder',
+              'Averia Studio',
+              `Building batch ${batchIdx + 1}/${fileBatches.length}: ${batch.join(', ')}`,
+              '⚙️'
+            );
+
+            const entryAppInstruction = includesEntryApp
+              ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props and exported names of every component — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
               : '';
 
-            const computeRelativeImportPath = (fromFile: string, toFile: string) => {
-              const fromParts = fromFile.split('/').slice(0, -1);
-              const toParts = toFile.replace(/\.(tsx|jsx|ts|js)$/i, '').split('/');
-              let i = 0;
-              while (i < fromParts.length && i < toParts.length && fromParts[i] === toParts[i]) i++;
-              const ups = '../'.repeat(fromParts.length - i);
-              const rel = ups + toParts.slice(i).join('/');
-              return rel.startsWith('.') ? rel : `./${rel}`;
-            };
-
             const existingImportsBlock = builtFiles.length > 0
-              ? `\nAlready-created files (exact paths, relative import paths, and exported symbol names from ${filePath}):\n${builtFiles
+              ? `\nAlready-created files and their exported symbol names:\n${builtFiles
                   .map(f => {
                     const symbols = extractFileExportSymbols(f.content);
                     const exportsDesc = [
@@ -4397,64 +4402,79 @@ ${cleanUserRequest}`;
                     ]
                       .filter(Boolean)
                       .join(', ');
-                    return `- ${f.path}  (import from '${computeRelativeImportPath(filePath, f.path)}'${exportsDesc ? ` | exports: ${exportsDesc}` : ''})`;
+                    return `- ${f.path}${exportsDesc ? ` | exports: ${exportsDesc}` : ''}`;
                   })
-                  .join('\n')}\nONLY import paths and export names from the exact list above. Do NOT invent non-existent files like Layout.tsx or missing hooks.`
-              : `\nNo other project files have been created yet. ONLY import from 'react' or 'lucide-react'. Do NOT invent non-existent files like Layout.tsx.`;
+                  .join('\n')}\nONLY import paths and export names from the exact list above (or files generated in this batch). Do NOT invent non-existent files like Layout.tsx or missing hooks.`
+              : `\nONLY import from 'react', 'lucide-react', or files generated in this batch. Do NOT invent non-existent files like Layout.tsx.`;
 
-            const coderPrompt = `Write complete, rich, production-grade code (180–250+ lines with real interactive state, filters, CRUD, and polished Tailwind UI — NO placeholders or stubs) for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.${entryAppInstruction}
+            const batchPrompt = `Generate complete, rich, production-grade code for ALL ${batch.length} files in this batch:
+${batch.map((fp, i) => `${i + 1}. ${fp}`).join('\n')}
+
+Format EVERY file as its own fenced code block with the exact file path on the fence line (e.g. \`\`\`tsx src/components/Header.tsx).
+Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default for React components.${entryAppInstruction}
 ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
-Planned Files: ${plannedFiles.join(', ')}${existingImportsBlock}`;
+Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
-            const fileRes = await callAegisEngine({
-              messages: [{ role: 'user', content: coderPrompt }],
+            const batchRes = await callAegisEngine({
+              messages: [{ role: 'user', content: batchPrompt }],
               signal: abortController.signal,
               timeoutMs: 240_000,
-              maxTokens: 2048,
+              maxTokens: 8192,
               maxContinuations: 3,
+              enableThinking: true,
               onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
             });
-            const rawFileText = fileRes.rawContent || fileRes.answer || '';
-            console.log(`[Aegis Raw ${filePath}]`, rawFileText);
 
-            let fileCode = extractSingleFencedCodeBlock(fileRes.answer || rawFileText);
-            // Guardrail: reject ASCII directory trees, JSON route payloads, or empty/prose stubs
-            const needsCodeRetry =
-              !fileCode ||
-              isAsciiTreeOrInvalidCode(fileCode) ||
-              Boolean(parseAegisMediaRoute(fileCode)) ||
-              /"status"\s*:\s*"queued"/.test(fileCode);
+            const rawBatchText = batchRes.rawContent || batchRes.answer || '';
+            console.log(`[Aegis Raw Batch ${batchIdx + 1}/${fileBatches.length}]`, rawBatchText);
 
-            if (needsCodeRetry && /\.(tsx|jsx|ts|js)$/i.test(filePath)) {
-              appendAegisLog('Guardrail', 'Aegis Coder', `Retrying ${filePath} (rejected invalid/ASCII tree output)`, '🛡️');
+            const parsedBatchFiles = parseMultiFileCodeBlocks(batchRes.answer || rawBatchText);
+            for (const pf of parsedBatchFiles) {
+              if (nextJsExcludeRe.test(pf.path)) continue;
+              if (isAsciiTreeOrInvalidCode(pf.content) || parseAegisMediaRoute(pf.content) || /"status"\s*:\s*"queued"/.test(pf.content)) {
+                continue;
+              }
+              const lang = detectFileLanguage(pf.path);
+              vfsRef.current.writeFile(pf.path, pf.content, lang);
+              const existingIdx = builtFiles.findIndex(f => f.path.toLowerCase() === pf.path.toLowerCase());
+              if (existingIdx !== -1) builtFiles[existingIdx] = { path: pf.path, content: pf.content, language: lang };
+              else builtFiles.push({ path: pf.path, content: pf.content, language: lang });
+              appendAegisLog('Aegis Coder', 'Workspace', `Saved ${pf.path} (${pf.content.split('\n').length} lines)`, '✓');
+            }
+
+            // Targeted retry only for files missed or rejected in this batch
+            const missingInBatch = batch.filter(
+              fp => !nextJsExcludeRe.test(fp) && !builtFiles.some(bf => bf.path.toLowerCase() === fp.toLowerCase())
+            );
+            for (const missingPath of missingInBatch) {
+              appendAegisLog('Guardrail', 'Aegis Coder', `Retrying missing file: ${missingPath}`, '🛡️');
               const retryRes = await callAegisEngine({
                 messages: [
                   {
                     role: 'user',
-                    content: `Output ONLY valid runnable React TSX code starting with import statements, NOT a directory tree. File: ${filePath}.\n${AEGIS_TASK_NO_ROUTE_RULE}\nApp Request: ${cleanUserRequest}`,
+                    content: `Output ONLY valid runnable React TSX code starting with import statements, NOT a directory tree, inside a single fenced code block for ${missingPath}.\n${AEGIS_TASK_NO_ROUTE_RULE}\nApp Request: ${cleanUserRequest}`,
                   },
                 ],
                 signal: abortController.signal,
                 timeoutMs: 240_000,
-                maxTokens: 2048,
+                maxTokens: 8192,
                 maxContinuations: 2,
+                enableThinking: true,
               });
               const retriedRaw = retryRes.rawContent || retryRes.answer || '';
               const retriedCode = extractSingleFencedCodeBlock(retryRes.answer || retriedRaw);
-              fileCode =
+              if (
                 retriedCode &&
                 !isAsciiTreeOrInvalidCode(retriedCode) &&
                 !parseAegisMediaRoute(retriedCode) &&
                 !/"status"\s*:\s*"queued"/.test(retriedCode)
-                  ? retriedCode
-                  : '';
-            }
-            if (fileCode && !/(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i.test(filePath)) {
-              const lang = detectFileLanguage(filePath);
-              vfsRef.current.writeFile(filePath, fileCode, lang);
-              builtFiles.push({ path: filePath, content: fileCode, language: lang });
-              appendAegisLog('Aegis Coder', 'Workspace', `Saved ${filePath} (${fileCode.split('\n').length} lines)`, '✓');
+              ) {
+                const lang = detectFileLanguage(missingPath);
+                vfsRef.current.writeFile(missingPath, retriedCode, lang);
+                builtFiles.push({ path: missingPath, content: retriedCode, language: lang });
+                appendAegisLog('Aegis Coder', 'Workspace', `Saved ${missingPath} (${retriedCode.split('\n').length} lines)`, '✓');
+              }
             }
           }
 
@@ -7552,19 +7572,23 @@ ${brokenFile.content}
                           onClose={() => setLiveNewsPreview(null)}
                         />
                       )}
-                      {canvasContent && canvasMode === 'preview' && (
-                        <div className="w-full h-full flex items-start justify-center bg-muted/30" style={{ padding: previewDevice === 'desktop' ? 0 : '1rem' }}>
+                      {canvasContent && (canvasMode === 'preview' || (canvasMode === 'code' && !selectedFileCode)) && (
+                        <div
+                          className="w-full h-full flex items-start justify-center bg-muted/30"
+                          style={{ padding: canvasMode === 'preview' && previewDevice !== 'desktop' ? '1rem' : 0 }}
+                        >
                           <div
                             className="h-full overflow-hidden border border-white/10 transition-all duration-300"
                             style={{
-                              width: deviceWidths[previewDevice],
+                              width: canvasMode === 'preview' ? deviceWidths[previewDevice] : '100%',
                               maxWidth: '100%',
-                              borderRadius: previewDevice !== 'desktop' ? '12px' : 0,
-                              boxShadow: previewDevice !== 'desktop' ? '0 4px 24px rgba(0,0,0,0.15)' : 'none',
+                              borderRadius: canvasMode === 'preview' && previewDevice !== 'desktop' ? '12px' : 0,
+                              boxShadow: canvasMode === 'preview' && previewDevice !== 'desktop' ? '0 4px 24px rgba(0,0,0,0.15)' : 'none',
                             }}
                           >
                             <SandpackPreviewPanel
                               key={previewKey}
+                              controlledView={canvasMode === 'code' ? 'code' : 'preview'}
                               files={
                                 vfsRef.current.listFiles().length > 0
                                   ? vfsRef.current.listFiles()
@@ -7582,7 +7606,7 @@ ${brokenFile.content}
                           </div>
                         </div>
                       )}
-                      {(canvasContent || selectedFileCode) && canvasMode === 'code' && (
+                      {selectedFileCode && canvasMode === 'code' && (
                         <div className="flex flex-col h-full w-full bg-card overflow-hidden">
                           {selectedFileName && (
                             <div className="px-4 py-2 border-b border-border bg-secondary/30 flex items-center justify-between text-xs font-mono shrink-0">
@@ -7595,12 +7619,12 @@ ${brokenFile.content}
                                 className="h-6 text-[10px] text-muted-foreground hover:text-foreground"
                                 onClick={() => { setSelectedFileCode(null); setSelectedFileName(null); }}
                               >
-                                View Main Preview File
+                                Back to Sandpack Code
                               </Button>
                             </div>
                           )}
                           <pre className="p-4 text-xs font-mono text-foreground overflow-auto flex-1 w-full">
-                            <code>{selectedFileCode || canvasContent}</code>
+                            <code>{selectedFileCode}</code>
                           </pre>
                         </div>
                       )}

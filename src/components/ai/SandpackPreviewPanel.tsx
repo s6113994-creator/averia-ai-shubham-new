@@ -13,27 +13,54 @@ import type { GenesisProjectFile } from '@/lib/genesisOrchestrator';
 export interface SandpackPreviewPanelProps {
   files: GenesisProjectFile[];
   initialView?: 'preview' | 'code';
+  /** Controlled view mode from parent unified header; when provided, internal duplicate header is hidden. */
+  controlledView?: 'preview' | 'code';
   onFixWithAegis?: (errorTrace: string) => void;
 }
 
 const NEXTJS_EXCLUDED_RE =
   /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
 
+function containsJsxSyntax(code: string): boolean {
+  return /className\s*=|return\s*\(\s*<|<[A-Z][A-Za-z0-9]*[\s/>]|<(?:div|span|main|section|header|footer|nav|button|input|form|h[1-6]|p|ul|li|a|img|svg)\b[\s>]/.test(
+    code
+  );
+}
+
 /**
  * Converts a project's VFS files into Sandpack's virtual filesystem format (`/{path}`).
+ * Auto-upgrades any `.ts` file containing JSX syntax to `.tsx` (and updates relative imports).
  * Always provides a valid `/App.tsx` entry point and `/index.tsx` mount file.
  */
 export function mapFilesToSandpack(files: GenesisProjectFile[]): Record<string, string> {
   const mapped: Record<string, string> = {};
+  const renamedFromTs = new Map<string, string>();
 
   for (const f of files || []) {
     if (!f?.path || typeof f.content !== 'string') continue;
     const clean = f.path.trim().replace(/^\/+/, '').replace(/^\.\//, '');
     if (!clean || NEXTJS_EXCLUDED_RE.test(clean)) continue;
     // Strip leading src/ so imports like `./components/...` match Sandpack's react-ts root
-    const spPath = clean.startsWith('src/') ? `/${clean.slice(4)}` : `/${clean}`;
+    let spPath = clean.startsWith('src/') ? `/${clean.slice(4)}` : `/${clean}`;
     if (spPath === '/index.html') continue;
+
+    // Auto-fix .ts files containing JSX syntax -> .tsx
+    if (/\.ts$/i.test(spPath) && !/\.d\.ts$/i.test(spPath) && containsJsxSyntax(f.content)) {
+      const baseName = spPath.replace(/\.ts$/i, '');
+      spPath = `${baseName}.tsx`;
+      renamedFromTs.set(`${baseName}.ts`, `${baseName}.tsx`);
+    }
+
     mapped[spPath] = f.content;
+  }
+
+  // Update explicit `.ts` relative import specifiers if any were auto-renamed to `.tsx`
+  if (renamedFromTs.size > 0) {
+    for (const [path, code] of Object.entries(mapped)) {
+      mapped[path] = code.replace(/(from\s*['"]|import\s*['"])([^'"]+\.ts)(['"])/g, (_m, p1, spec, p3) => {
+        return `${p1}${spec.replace(/\.ts$/i, '.tsx')}${p3}`;
+      });
+    }
   }
 
   if (!mapped['/App.tsx']) {
@@ -113,9 +140,12 @@ const SandpackErrorWatcher: React.FC<{ onRuntimeError: (msg: string) => void }> 
 export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
   files,
   initialView = 'preview',
+  controlledView,
   onFixWithAegis,
 }) => {
-  const [view, setView] = useState<'preview' | 'code'>(initialView);
+  const [internalView, setInternalView] = useState<'preview' | 'code'>(initialView);
+  const view = controlledView ?? internalView;
+  const setView = setInternalView;
   const [reloadKey, setReloadKey] = useState(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
@@ -192,55 +222,57 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
 
   return (
     <div className="w-full h-full flex flex-col bg-[#0b0d11] overflow-hidden">
-      {/* Toolbar: Preview | Code toggle + Reset/Reload */}
-      <div className="shrink-0 h-10 px-3 border-b border-white/10 bg-[#111318] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            data-compact-pill
-            onClick={() => setView('preview')}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
-              view === 'preview'
-                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
-                : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            Preview
-          </button>
-          <button
-            type="button"
-            data-compact-pill
-            onClick={() => setView('code')}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
-              view === 'code'
-                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
-                : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
-            }`}
-          >
-            <Code className="h-3.5 w-3.5" />
-            Code
-          </button>
+      {/* Only show internal toolbar when not controlled by the unified outer top bar */}
+      {!controlledView && (
+        <div className="shrink-0 h-10 px-3 border-b border-white/10 bg-[#111318] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => setView('preview')}
+              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                view === 'preview'
+                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Preview
+            </button>
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => setView('code')}
+              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                view === 'code'
+                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Code className="h-3.5 w-3.5" />
+              Code
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono text-zinc-500 hidden sm:inline">
+              Sandpack Bundler • {Object.keys(sandpackFiles).length} files
+            </span>
+            <button
+              type="button"
+              data-compact-pill
+              onClick={() => {
+                setRuntimeError(null);
+                setReloadKey(k => k + 1);
+              }}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-xs font-medium transition-colors"
+              title="Reset / Reload Preview"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reload
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono text-zinc-500 hidden sm:inline">
-            Sandpack Bundler • {Object.keys(sandpackFiles).length} files
-          </span>
-          <button
-            type="button"
-            data-compact-pill
-            onClick={() => {
-              setRuntimeError(null);
-              setReloadKey(k => k + 1);
-            }}
-            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-xs font-medium transition-colors"
-            title="Reset / Reload Preview"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reload
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Main Sandpack Area wrapped in strict ErrorBoundary */}
       <div className="flex-1 min-h-0 overflow-hidden">

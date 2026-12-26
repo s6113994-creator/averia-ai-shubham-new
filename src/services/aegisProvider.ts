@@ -1,5 +1,7 @@
 export const AEGIS_TIMEOUT_MS = 240_000;
 export const AEGIS_MODEL_NAME = 'aegis-14b';
+export const AEGIS_IDENTITY_SYSTEM_PROMPT =
+  'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant.';
 export const AEGIS_WAKING_STATUS = 'Aegis-14B engine waking up (Modal GPU cold start)…';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis-14B is temporarily unreachable. Retry in a moment or switch to Genesis.';
@@ -136,12 +138,13 @@ export function isAsciiTreeOrInvalidCode(code: string): boolean {
 }
 
 /**
- * Parses a JSON array of 12-15 modular file paths returned by the Aegis Task Mode Planner.
+ * Parses a JSON array of file paths returned by the Aegis-14B Task Mode Planner.
+ * Does NOT artificially cap the number of files — keeps all valid client files needed for the app.
  * Filters out Next.js-only files (`_app.tsx`, `_document.tsx`, `next.config.*`, `prisma/schema.prisma`)
  * and ALWAYS guarantees `src/App.tsx` is included as the LAST file in the returned array.
  * Falls back cleanly to `['src/App.tsx']` if parsing fails.
  */
-export function parseAegisFilePlan(raw: string, maxFiles = 15): string[] {
+export function parseAegisFilePlan(raw: string): string[] {
   const fallback = ['src/App.tsx'];
   if (!raw) return fallback;
 
@@ -171,11 +174,10 @@ export function parseAegisFilePlan(raw: string, maxFiles = 15): string[] {
       );
 
     const unique = Array.from(new Set(cleaned)).filter(p => !/(^|\/)App\.(tsx|jsx)$/i.test(p));
-    const capped = unique.slice(0, Math.max(1, maxFiles - 1));
-    if (capped.length === 0 && !cleaned.some(p => /(^|\/)App\.(tsx|jsx)$/i.test(p))) {
+    if (unique.length === 0 && !cleaned.some(p => /(^|\/)App\.(tsx|jsx)$/i.test(p))) {
       return fallback;
     }
-    return [...capped, 'src/App.tsx'];
+    return [...unique, 'src/App.tsx'];
   } catch {
     return fallback;
   }
@@ -240,7 +242,7 @@ export function parseAegisThinkTags(raw: string): AegisParsedReply {
 }
 
 export interface AegisChatMessage {
-  role: 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
@@ -253,13 +255,14 @@ export interface CallAegisOptions {
   model?: string;
   maxContinuations?: number;
   maxTokens?: number;
+  enableThinking?: boolean;
   onColdStart?: (status: string) => void;
 }
 
 /**
  * Isolated Aegis-14B engine client.
- * Reads `import.meta.env.VITE_AVERIA_AEGIS_URL` strictly (zero hardcoded Modal URLs),
- * calls OpenAI-compatible `/v1/chat/completions` with `model: 'aegis-14b'`,
+ * Routes through `/api/chat-proxy` (server-to-server proxy avoiding Modal CORS/303 issues),
+ * keeps `enable_thinking: true`, injects model identity system prompt when missing,
  * supports AbortController, GPU cold-start notification, and auto-continue on `finish_reason === 'length'`.
  */
 export async function callAegisEngine(options: CallAegisOptions): Promise<{
@@ -273,17 +276,20 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     messages,
     signal,
     timeoutMs = AEGIS_TIMEOUT_MS,
-    endpointUrl = (import.meta.env.VITE_AVERIA_AEGIS_URL as string | undefined) || '',
+    endpointUrl,
     model = AEGIS_MODEL_NAME,
     maxContinuations = 3,
     maxTokens,
+    enableThinking = true,
     onColdStart,
   } = options;
 
-  const targetUrl = resolveChatCompletionsUrl(endpointUrl);
-  if (!targetUrl) {
+  // If caller explicitly passed an empty string in a test, treat as missing configuration
+  if (endpointUrl !== undefined && !endpointUrl.trim()) {
     throw new AegisUnreachableError(AEGIS_MISSING_ENDPOINT_MESSAGE);
   }
+  const fetchTarget = endpointUrl ? resolveChatCompletionsUrl(endpointUrl) : '/api/chat-proxy';
+  const useProxy = !endpointUrl;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -311,26 +317,31 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
   }, timeoutMs);
 
   try {
-    const conversationMessages: AegisChatMessage[] =
+    const rawMessages: AegisChatMessage[] =
       messages && messages.length > 0
         ? [...messages]
         : [{ role: 'user', content: promptWithWorkspaceContext }];
+    const conversationMessages: AegisChatMessage[] = rawMessages.some(m => m.role === 'system')
+      ? rawMessages
+      : [{ role: 'system', content: AEGIS_IDENTITY_SYSTEM_PROMPT }, ...rawMessages];
 
     let combinedRawContent = '';
     let continuations = 0;
     let activeModelName = model;
 
     while (true) {
-      const response = await fetch(targetUrl, {
+      const payload = {
+        model,
+        messages: conversationMessages,
+        enable_thinking: enableThinking,
+        ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
+      };
+      const response = await fetch(fetchTarget, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model,
-          messages: conversationMessages,
-          ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
-        }),
+        body: JSON.stringify(useProxy ? { target: 'aegis', payload } : payload),
         signal: controller.signal,
       });
 

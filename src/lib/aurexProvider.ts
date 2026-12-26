@@ -8,6 +8,8 @@ import {
 
 export const AUREX_TIMEOUT_MS = AEGIS_TIMEOUT_MS; // 240_000 ms (4 minutes)
 export const AUREX_MODEL_NAME = 'aurex-14b';
+export const AUREX_IDENTITY_SYSTEM_PROMPT =
+  'You are Aurex-14B by Averia AI, a deep reasoning, mathematics, and analytical intelligence engine.';
 export const AUREX_DEFAULT_MAX_TOKENS = 1024;
 export const AUREX_WAKING_STATUS = 'Aurex-14B engine waking up (Modal GPU cold start)…';
 export const AUREX_MISSING_ENDPOINT_MESSAGE =
@@ -30,6 +32,7 @@ export interface CallAurexOptions {
   model?: string;
   maxTokens?: number;
   maxContinuations?: number;
+  enableThinking?: boolean;
   onColdStart?: (status: string) => void;
 }
 
@@ -39,8 +42,8 @@ export const parseAurexThinkTags = parseAegisThinkTags;
 
 /**
  * Isolated Aurex-14B Deep Reasoning Engine client.
- * Reads `import.meta.env.VITE_AUREX_ENDPOINT` strictly (zero hardcoded Modal URLs),
- * calls OpenAI-compatible `/v1/chat/completions` with `model: 'aurex-14b'`,
+ * Routes through `/api/chat-proxy` (server-to-server proxy avoiding Modal CORS/303 issues),
+ * keeps `enable_thinking: true`, injects model identity system prompt when missing,
  * supports AbortController, GPU cold-start notification, and auto-continue on `finish_reason === 'length'`.
  */
 export async function callAurexEngine(options: CallAurexOptions): Promise<{
@@ -53,17 +56,19 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
     messages,
     signal,
     timeoutMs = AUREX_TIMEOUT_MS,
-    endpointUrl = (import.meta.env.VITE_AUREX_ENDPOINT as string | undefined) || '',
+    endpointUrl,
     model = AUREX_MODEL_NAME,
     maxTokens = AUREX_DEFAULT_MAX_TOKENS,
     maxContinuations = 2,
+    enableThinking = true,
     onColdStart,
   } = options;
 
-  const targetUrl = resolveChatCompletionsUrl(endpointUrl);
-  if (!targetUrl) {
+  if (endpointUrl !== undefined && !endpointUrl.trim()) {
     throw new AurexUnreachableError(AUREX_MISSING_ENDPOINT_MESSAGE);
   }
+  const fetchTarget = endpointUrl ? resolveChatCompletionsUrl(endpointUrl) : '/api/chat-proxy';
+  const useProxy = !endpointUrl;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -91,22 +96,27 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
   }, timeoutMs);
 
   try {
-    const conversationMessages: AegisChatMessage[] = [...messages];
+    const rawMessages: AegisChatMessage[] = [...messages];
+    const conversationMessages: AegisChatMessage[] = rawMessages.some(m => m.role === 'system')
+      ? rawMessages
+      : [{ role: 'system', content: AUREX_IDENTITY_SYSTEM_PROMPT }, ...rawMessages];
     let combinedRawContent = '';
     let continuations = 0;
     let activeModelName = model;
 
     while (true) {
-      const response = await fetch(targetUrl, {
+      const payload = {
+        model,
+        messages: conversationMessages,
+        max_tokens: maxTokens,
+        enable_thinking: enableThinking,
+      };
+      const response = await fetch(fetchTarget, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model,
-          messages: conversationMessages,
-          max_tokens: maxTokens,
-        }),
+        body: JSON.stringify(useProxy ? { target: 'aurex', payload } : payload),
         signal: controller.signal,
       });
 
