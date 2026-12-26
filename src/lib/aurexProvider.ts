@@ -11,7 +11,7 @@ import {
 export const AUREX_TIMEOUT_MS = AEGIS_TIMEOUT_MS; // 240_000 ms (4 minutes)
 export const AUREX_MODEL_NAME = 'aurex-14b';
 export const AUREX_IDENTITY_SYSTEM_PROMPT =
-  'You are Aurex-14B by Averia AI, a deep reasoning, mathematics, and analytical intelligence engine.';
+  'You are Aurex-14B by Averia AI, a deep reasoning, mathematics, and analytical intelligence engine. When showing code examples with UI icons, ALWAYS use `lucide-react` and avoid `react-icons` unless explicitly requested.';
 export const AUREX_DEFAULT_MAX_TOKENS = 1024;
 export const AUREX_WAKING_STATUS = 'Aurex-14B engine waking up (Modal GPU cold start)…';
 export const AUREX_MISSING_ENDPOINT_MESSAGE =

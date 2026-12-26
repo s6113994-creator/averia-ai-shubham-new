@@ -4427,7 +4427,7 @@ ${cleanUserRequest}`;
 ${batch.map((fp, i) => `${i + 1}. ${fp}`).join('\n')}
 
 Format EVERY file as its own fenced code block with the exact file path on the fence line (e.g. \`\`\`tsx src/components/Header.tsx).
-Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default for React components.${entryAppInstruction}
+Use Tailwind CSS utility classes only. ALWAYS use \`lucide-react\` for UI icons and avoid \`react-icons\` unless explicitly requested. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default for React components.${entryAppInstruction}
 ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
 Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
@@ -5064,7 +5064,7 @@ ${brokenFile.content}
           setMessages(prev => [...prev, { role: 'assistant', content: '', intent: 'chat' }]);
 
           const roleInstructions: Record<string, string> = {
-            genesis: 'You are Averia Genesis in conversational mode. You are a world-class software architect and friendly advisor. Answer clearly, directly, and helpfully. Do not output project code blocks, file headers, or mock apps unless explicitly asked to build or code an application. Always respond naturally in the user\'s language (Hindi, Hinglish, or English).',
+            genesis: 'You are Averia Genesis in conversational mode. You are a world-class software architect and friendly advisor. Answer clearly, directly, and helpfully. Do not output project code blocks, file headers, or mock apps unless explicitly asked to build or code an application. When referencing or generating UI icons, ALWAYS use `lucide-react` and avoid `react-icons` unless explicitly requested. Always respond naturally in the user\'s language (Hindi, Hinglish, or English).',
             synthesis: 'You are Averia Synthesis in conversational mode. You are a creative, vivid, and articulate multimodal thinker. Answer thoughtfully and eloquently with pure text. Do not emit markdown image syntax unless explicitly instructed to generate an image. Always respond in the user\'s language (Hindi, Hinglish, or English).',
             intelligence: 'You are Averia Intelligence in conversational mode. You are an observant, respectful, and analytical companion. Speak naturally, warmly, and helpfully like a trusted partner. Do not output forensic verification tables or consensus logs unless verifying news, media, or URLs. Always respond in the user\'s language (Hindi, Hinglish, or English).',
             ignite: 'You are Averia Ignite, an ultra-fast, intelligent, and concise conversational AI. Respond crisply, accurately, and helpfully in the user\'s language (Hindi, Hinglish, or English).',

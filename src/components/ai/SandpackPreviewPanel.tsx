@@ -21,6 +21,94 @@ export interface SandpackPreviewPanelProps {
 const NEXTJS_EXCLUDED_RE =
   /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
 
+export const CURATED_SANDPACK_DEPS: Record<string, string> = {
+  'react-icons': '^5.3.0',
+  'lucide-react': '^0.460.0',
+  'framer-motion': '^11.0.0',
+  'recharts': '^2.12.0',
+  'clsx': '^2.1.1',
+  'tailwind-merge': '^2.5.0',
+  'date-fns': '^3.6.0',
+  'zod': '^3.23.0',
+  'zustand': '^4.5.0',
+  'axios': '^1.7.0',
+};
+
+/**
+ * Resolves a bare npm import specifier to its root package name:
+ * e.g. `react-icons/fa` -> `react-icons`, `@radix-ui/react-dialog/dist` -> `@radix-ui/react-dialog`.
+ */
+export function extractRootPackageName(specifier: string): string | null {
+  const s = (specifier || '').trim();
+  if (!s || s.startsWith('./') || s.startsWith('../') || s.startsWith('@/') || s.startsWith('/') || s.startsWith('node:') || /^(https?:|blob:|data:)/i.test(s)) {
+    return null;
+  }
+  const parts = s.split('/');
+  const root = s.startsWith('@')
+    ? (parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null)
+    : parts[0];
+  if (!root || root === 'react' || root === 'react-dom' || root === 'typescript') {
+    return null;
+  }
+  return root;
+}
+
+/**
+ * Scans every `.ts/.tsx/.js/.jsx` file in the Sandpack virtual filesystem for bare package
+ * imports and maps them to curated versions (fallback `'latest'`).
+ */
+export function resolveSandpackDependencies(
+  files: Record<string, string>,
+  extraPackages: string[] = []
+): Record<string, string> {
+  const deps: Record<string, string> = {
+    'lucide-react': CURATED_SANDPACK_DEPS['lucide-react'],
+  };
+
+  const addPkg = (rawSpec: string) => {
+    const root = extractRootPackageName(rawSpec);
+    if (!root) return;
+    if (!deps[root]) {
+      deps[root] = CURATED_SANDPACK_DEPS[root] || 'latest';
+    }
+  };
+
+  for (const [path, code] of Object.entries(files || {})) {
+    if (!/\.(ts|tsx|js|jsx)$/i.test(path) || typeof code !== 'string') continue;
+    // Match `import ... from 'pkg'`, `export ... from 'pkg'`, and side-effect `import 'pkg'`
+    const fromRe = /(?:from\s+|import\s+)(['"])([^'"]+)\1/g;
+    let m: RegExpExecArray | null;
+    while ((m = fromRe.exec(code)) !== null) {
+      addPkg(m[2]);
+    }
+  }
+
+  for (const extra of extraPackages) {
+    addPkg(extra);
+  }
+
+  return deps;
+}
+
+/**
+ * Parses a missing package name from Sandpack `DependencyNotFoundError` messages.
+ */
+export function parseMissingDependencyFromError(errMsg: string): string | null {
+  if (!errMsg) return null;
+  const patterns = [
+    /Could not find dependency:\s*['"]([^'"]+)['"]/i,
+    /DependencyNotFoundError[^'"]*['"]([^'"]+)['"]/i,
+    /Cannot find module\s*['"]([^'"]+)['"]/i,
+  ];
+  for (const re of patterns) {
+    const m = errMsg.match(re);
+    if (m?.[1]) {
+      return extractRootPackageName(m[1]);
+    }
+  }
+  return null;
+}
+
 function containsJsxSyntax(code: string): boolean {
   return /className\s*=|return\s*\(\s*<|<[A-Z][A-Za-z0-9]*[\s/>]|<(?:div|span|main|section|header|footer|nav|button|input|form|h[1-6]|p|ul|li|a|img|svg)\b[\s>]/.test(
     code
@@ -226,6 +314,8 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
   const [reloadKey, setReloadKey] = useState(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [autoRetriedTimeout, setAutoRetriedTimeout] = useState(false);
+  const [extraDeps, setExtraDeps] = useState<string[]>([]);
+  const [autoRetriedDeps, setAutoRetriedDeps] = useState<Record<string, boolean>>({});
 
   // Stable content signature prevents duplicate Sandpack remounts/canceled preflights during unrelated streaming renders
   const filesSignature = useMemo(() => {
@@ -236,11 +326,28 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
   }, [files]);
 
   const sandpackFiles = useMemo(() => mapFilesToSandpack(files), [filesSignature]); // eslint-disable-line react-hooks/exhaustive-deps
+  const resolvedDeps = useMemo(
+    () => resolveSandpackDependencies(sandpackFiles, extraDeps),
+    [sandpackFiles, extraDeps]
+  );
 
   useEffect(() => {
     setRuntimeError(null);
     setAutoRetriedTimeout(false);
+    setAutoRetriedDeps({});
   }, [filesSignature]);
+
+  // Auto-add missing dependency once when Sandpack reports DependencyNotFoundError
+  useEffect(() => {
+    if (!runtimeError) return;
+    const missingPkg = parseMissingDependencyFromError(runtimeError);
+    if (missingPkg && !autoRetriedDeps[missingPkg]) {
+      setAutoRetriedDeps(prev => ({ ...prev, [missingPkg]: true }));
+      setExtraDeps(prev => (prev.includes(missingPkg) ? prev : [...prev, missingPkg]));
+      setRuntimeError(null);
+      setReloadKey(k => k + 1);
+    }
+  }, [runtimeError, autoRetriedDeps]);
 
   // Auto-retry once gracefully when Sandpack reports `TIME_OUT`
   useEffect(() => {
@@ -388,9 +495,7 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
               theme="dark"
               files={sandpackFiles}
               customSetup={{
-                dependencies: {
-                  'lucide-react': 'latest',
-                },
+                dependencies: resolvedDeps,
               }}
               options={{
                 externalResources: ['https://cdn.tailwindcss.com'],

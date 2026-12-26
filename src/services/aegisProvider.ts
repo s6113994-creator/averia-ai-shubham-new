@@ -1,7 +1,7 @@
 export const AEGIS_TIMEOUT_MS = 240_000;
 export const AEGIS_MODEL_NAME = 'aegis-14b';
 export const AEGIS_IDENTITY_SYSTEM_PROMPT =
-  'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant.';
+  'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant. ALWAYS use `lucide-react` for UI icons and avoid `react-icons` unless explicitly requested.';
 export const AEGIS_WAKING_STATUS = 'Aegis-14B engine waking up (Modal GPU cold start)…';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis-14B is temporarily unreachable. Retry in a moment or switch to Genesis.';
