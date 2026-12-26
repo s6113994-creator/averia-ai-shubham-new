@@ -424,7 +424,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
         ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
       };
 
-      // Retry once with short backoff on HTTP 504 or transient network errors
+      // Retry once automatically (2s delay) on HTTP 504 / 502 or transient network errors
       let response: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -436,14 +436,14 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
             body: JSON.stringify(useProxy ? { target: 'aegis', payload } : payload),
             signal: controller.signal,
           });
-          if (response.status === 504 && attempt === 0) {
-            await new Promise(r => setTimeout(r, 1500));
+          if ((response.status === 504 || response.status === 502) && attempt === 0) {
+            await new Promise(r => setTimeout(r, 2000));
             continue;
           }
           break;
         } catch (fetchErr: any) {
           if (fetchErr?.name === 'AbortError' || attempt === 1) throw fetchErr;
-          await new Promise(r => setTimeout(r, 1500));
+          await new Promise(r => setTimeout(r, 2000));
         }
       }
 

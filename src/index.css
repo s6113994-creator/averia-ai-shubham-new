@@ -595,3 +595,33 @@ button:disabled { cursor: not-allowed; }
 .sidebar-scroll.is-scrolling::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.22);
 }
+
+/* Force @codesandbox/sandpack-react containers and preview iframe to fill 100% panel height */
+.sp-wrapper,
+.sp-layout,
+.sp-stack,
+.sp-preview,
+.sp-preview-container,
+.sp-preview-iframe {
+  height: 100% !important;
+  min-height: 100% !important;
+  width: 100%;
+  flex: 1 1 0%;
+}
+.sp-wrapper,
+.sp-layout,
+.sp-stack,
+.sp-preview,
+.sp-preview-container {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.sp-layout {
+  flex-direction: row;
+  border: none !important;
+}
+.sp-preview-iframe {
+  border: none !important;
+  display: block;
+}

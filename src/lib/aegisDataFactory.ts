@@ -32,6 +32,7 @@ export const AEGIS_DATASET_KEY = 'aegis_verified_dataset';
 export const AEGIS_NEWS_RAG_KEY = 'aegis_news_rag_context';
 const MAX_LOCAL_EXAMPLES = 500;
 const MAX_NEWS_RAG_ITEMS = 40;
+let trainingFactoryDisabledForSession = false;
 
 function simpleHash(input: string): string {
   let hash = 5381;
@@ -100,28 +101,34 @@ export function recordVerifiedExample(input: VerifiedExampleInput): VerifiedExam
   safeWriteStorage(AEGIS_DATASET_KEY, next);
 
   // Non-blocking best-effort cloud sync into Supabase `aegis_training_factory`
-  void (async () => {
-    try {
-      const { error } = await (supabase as any).from('aegis_training_factory').insert({
-        source_section: record.sourceSection,
-        prompt: record.prompt,
-        response: record.response,
-        language: record.language,
-        passed_verification: record.passedVerification,
-        metadata: {
-          ...(record.metadata || {}),
-          dedup_hash: record.hash,
-          client_created_at: record.createdAt,
-        },
-      });
-      if (error) {
-        // Table may not exist yet or RLS may reject; keep local dataset intact
-        return;
+  if (!trainingFactoryDisabledForSession) {
+    void (async () => {
+      try {
+        const { error } = await (supabase as any).from('aegis_training_factory').insert({
+          source_section: record.sourceSection,
+          prompt: record.prompt,
+          response: record.response,
+          language: record.language,
+          passed_verification: record.passedVerification,
+          metadata: {
+            ...(record.metadata || {}),
+            dedup_hash: record.hash,
+            client_created_at: record.createdAt,
+          },
+        });
+        if (error) {
+          const status = (error as any)?.status ?? (error as any)?.statusCode;
+          const code = String((error as any)?.code || '');
+          if (status === 403 || status === 404 || code === 'PGRST205' || code === '42P01' || code === '42501') {
+            trainingFactoryDisabledForSession = true;
+          }
+          return;
+        }
+      } catch {
+        // Silently ignore missing table / 403 / network errors so UI & console stay clean
       }
-    } catch {
-      // Never crash UI on missing table/env/network errors
-    }
-  })();
+    })();
+  }
 
   return record;
 }

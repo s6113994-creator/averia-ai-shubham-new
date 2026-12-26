@@ -227,12 +227,20 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [autoRetriedTimeout, setAutoRetriedTimeout] = useState(false);
 
-  const sandpackFiles = useMemo(() => mapFilesToSandpack(files), [files]);
+  // Stable content signature prevents duplicate Sandpack remounts/canceled preflights during unrelated streaming renders
+  const filesSignature = useMemo(() => {
+    return (files || [])
+      .map(f => `${f.path}:${f.content?.length || 0}:${(f.content || '').slice(0, 24)}:${(f.content || '').slice(-24)}`)
+      .sort()
+      .join('|');
+  }, [files]);
+
+  const sandpackFiles = useMemo(() => mapFilesToSandpack(files), [filesSignature]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setRuntimeError(null);
     setAutoRetriedTimeout(false);
-  }, [files]);
+  }, [filesSignature]);
 
   // Auto-retry once gracefully when Sandpack reports `TIME_OUT`
   useEffect(() => {
@@ -312,7 +320,7 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
   );
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#0b0d11] overflow-hidden">
+    <div className="w-full h-full min-h-0 flex-1 flex flex-col bg-[#0b0d11] overflow-hidden">
       {/* Only show internal toolbar when not controlled by the unified outer top bar */}
       {!controlledView && (
         <div className="shrink-0 h-10 px-3 border-b border-white/10 bg-[#111318] flex items-center justify-between gap-2">
@@ -366,7 +374,7 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
       )}
 
       {/* Main Sandpack Area wrapped in strict ErrorBoundary */}
-      <div className="flex-1 min-h-0 overflow-hidden">
+      <div className="flex-1 h-full min-h-0 flex flex-col overflow-hidden">
         {runtimeError && view === 'preview' ? (
           renderCrashFallback(runtimeError)
         ) : (
@@ -394,6 +402,9 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
               <SandpackLayout
                 style={{
                   height: '100%',
+                  minHeight: '100%',
+                  width: '100%',
+                  flex: 1,
                   border: 'none',
                   borderRadius: 0,
                   background: '#0b0d11',
@@ -413,7 +424,7 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
                   <SandpackPreview
                     showOpenInCodeSandbox={false}
                     showRefreshButton={false}
-                    style={{ height: '100%', width: '100%' }}
+                    style={{ height: '100%', minHeight: '100%', width: '100%', flex: 1 }}
                   />
                 )}
               </SandpackLayout>

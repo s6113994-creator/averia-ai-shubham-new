@@ -2823,6 +2823,7 @@ export default function AveriaAI() {
   const [canvasMode, setCanvasMode] = useState<'preview' | 'code' | 'files' | 'database'>('preview');
   const [canvasImageUrl, setCanvasImageUrl] = useState<string | null>(null);
   const [liveNewsPreview, setLiveNewsPreview] = useState<{ items: LiveNewsRagItem[]; initialFilter: NewsCardMediaFilter } | null>(null);
+  const [previewPanelOpen, setPreviewPanelOpen] = useState(true);
   const [isDeploying, setIsDeploying] = useState(false);
   const [deployUrl, setDeployUrl] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'chat' | 'preview'>('chat');
@@ -4373,8 +4374,8 @@ ${cleanUserRequest}`;
           setGenesisStage('generating');
           appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
 
-          // Step 2: Dynamic Batching Coder — ~4–5 files per API call (max_tokens: 8192, enable_thinking: true)
-          const BATCH_SIZE = 5;
+          // Step 2: Dynamic Batching Coder — 2 files per API call (~20-35s, prevents Vercel 504 timeouts)
+          const BATCH_SIZE = 2;
           const fileBatches: string[][] = [];
           for (let i = 0; i < plannedFiles.length; i += BATCH_SIZE) {
             fileBatches.push(plannedFiles.slice(i, i + BATCH_SIZE));
@@ -4443,6 +4444,8 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
             const rawBatchText = batchRes.rawContent || batchRes.answer || '';
             console.log(`[Aegis Raw Batch ${batchIdx + 1}/${fileBatches.length}]`, rawBatchText);
+            // Auto-clear any stale unreachable error banner once a batch succeeds
+            setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
 
             const parsedBatchFiles = parseMultiFileCodeBlocks(batchRes.answer || rawBatchText);
             for (const pf of parsedBatchFiles) {
@@ -4579,6 +4582,7 @@ ${brokenFile.content}
             );
             if (builtHtml) {
               setCanvasContent(builtHtml);
+              setPreviewPanelOpen(true);
               setCanvasMode('preview');
               if (isMobile) setMobileView('preview');
               setPreviewError(verifyPassed ? null : verifyErrorText);
@@ -4708,6 +4712,7 @@ ${brokenFile.content}
           setCanvasImageUrl(null);
           setPreviewError(null);
           setLiveNewsPreview({ items: liveItems, initialFilter });
+          setPreviewPanelOpen(true);
           setCanvasMode('preview');
           if (isMobile) setMobileView('preview');
           const summaryReply = liveItems.length > 0
@@ -4776,6 +4781,8 @@ ${brokenFile.content}
 
         const rawText = aegisRes.rawContent || aegisRes.answer || '';
         console.log('[Aegis Raw]', rawText);
+        // Auto-clear any stale unreachable error banner once a streaming response succeeds
+        setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
 
         // 1. Chat Mode Media Routing Interceptor — never render raw JSON route strings in chat
         const mediaDirective = parseAegisMediaRoute(aegisRes.answer || rawText);
@@ -4918,6 +4925,7 @@ ${brokenFile.content}
           setCanvasImageUrl(null);
           setPreviewError(null);
           setLiveNewsPreview({ items: liveItems, initialFilter });
+          setPreviewPanelOpen(true);
           setCanvasMode('preview');
           if (isMobile) setMobileView('preview');
           const summaryReply = liveItems.length > 0
@@ -4956,6 +4964,8 @@ ${brokenFile.content}
         });
 
         const finalAnswer = aurexRes.answer || aurexRes.rawContent;
+        // Auto-clear any stale unreachable error banner once Aurex responds successfully
+        setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
         const assistantMsg: Message = {
           role: 'assistant',
           content: finalAnswer,
@@ -5675,7 +5685,9 @@ ${brokenFile.content}
 
   if (!user) return null;
 
-  const hasCanvas = Boolean(canvasContent || canvasImageUrl || liveNewsPreview || isGeneratingApp || previewError);
+  const hasPreviewFiles = vfsRef.current.listFiles().length > 0;
+  const hasCanvasData = Boolean(canvasContent || canvasImageUrl || liveNewsPreview || hasPreviewFiles || isGeneratingApp || previewError);
+  const hasCanvas = previewPanelOpen && hasCanvasData;
   const userName = user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0] || '';
   const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
   const fileTree = generateFileTree(canvasContent, lastAssistant?.content, selectedFileName || undefined);
@@ -6898,17 +6910,18 @@ ${brokenFile.content}
                           >
                             Task
                           </button>
-                          {hasCanvas && (
+                          {hasCanvasData && (
                             <button
                               type="button"
                               data-compact-pill
-                              aria-pressed={isPreviewFocused}
+                              aria-pressed={isPreviewFocused && previewPanelOpen}
                               onClick={() => {
+                                setPreviewPanelOpen(true);
                                 setCanvasMode('preview');
                                 if (isMobile) setMobileView('preview');
                               }}
                               className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                                isPreviewFocused
+                                isPreviewFocused && previewPanelOpen
                                   ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
                                   : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
                               }`}
@@ -7222,7 +7235,7 @@ ${brokenFile.content}
                         <span className="hidden sm:inline">{isDeploying ? 'Publishing...' : 'Public'}</span>
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null); if (isMobile) setMobileView('chat'); }}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setPreviewPanelOpen(false); if (isMobile) setMobileView('chat'); }} title="Close Preview">
                       <X className="h-4 w-4" />
                     </Button>
                   </div>
@@ -7593,14 +7606,15 @@ ${brokenFile.content}
                       )}
                       {canvasContent && (canvasMode === 'preview' || (canvasMode === 'code' && !selectedFileCode)) && (
                         <div
-                          className="w-full h-full flex items-start justify-center bg-muted/30"
+                          className="w-full h-full min-h-0 flex-1 flex flex-col items-stretch justify-start bg-muted/30 overflow-hidden"
                           style={{ padding: canvasMode === 'preview' && previewDevice !== 'desktop' ? '1rem' : 0 }}
                         >
                           <div
-                            className="h-full overflow-hidden border border-white/10 transition-all duration-300"
+                            className="h-full min-h-0 flex-1 flex flex-col overflow-hidden border border-white/10 transition-all duration-300 mx-auto"
                             style={{
                               width: canvasMode === 'preview' ? deviceWidths[previewDevice] : '100%',
                               maxWidth: '100%',
+                              height: '100%',
                               borderRadius: canvasMode === 'preview' && previewDevice !== 'desktop' ? '12px' : 0,
                               boxShadow: canvasMode === 'preview' && previewDevice !== 'desktop' ? '0 4px 24px rgba(0,0,0,0.15)' : 'none',
                             }}
