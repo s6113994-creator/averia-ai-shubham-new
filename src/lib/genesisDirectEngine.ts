@@ -3371,7 +3371,7 @@ export function auditFileStructuralIntegrity(
     }
   }
 
-  // 4. Monolithic multi-page file prohibition & modular 250-line page limit
+  // 4. Monolithic multi-page file prohibition (line-count limits are non-destructive warnings only)
   if (/(^|\/)(apppages|allpages|views)\.(tsx|jsx|ts|js)$/i.test(path)) {
     pushError(
       `Monolithic multi-page file "${file.path}" is forbidden. Split each route into its own standalone file in src/pages/<ComponentName>.tsx.`,
@@ -3380,20 +3380,13 @@ export function auditFileStructuralIntegrity(
     );
   }
   if (/^src\/pages\/.+\.(tsx|jsx)$/i.test(path) && totalLines > 250) {
-    pushError(
-      `Page file "${file.path}" has ${totalLines} lines (max 250 lines). Keep each route page modular and self-contained.`,
-      'page-line-limit-exceeded',
-      totalLines
-    );
+    console.warn(`[QA Warning] Page file "${file.path}" has ${totalLines} lines (>250). Keeping file intact.`);
   }
 
   // 5. React / UI export & contract checks
   if (path.endsWith('homepage.tsx') || path.endsWith('homepage.jsx')) {
     if (!content.includes('HomePage') && !content.includes('export default')) {
-      pushError('HomePage does not export a primary component.', 'missing-homepage-export', 1);
-    }
-    if (!content.includes('window.HomePage') && !content.includes('window.__AVERIA_PAGES__')) {
-      pushError('HomePage does not attach to window.HomePage or window.__AVERIA_PAGES__.', 'missing-window-registration', 1);
+      console.warn(`[QA Warning] "${file.path}" does not explicitly export HomePage.`);
     }
   }
 

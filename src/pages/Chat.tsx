@@ -602,10 +602,13 @@ export default function Chat() {
   const sendBroadcast = async () => {
     if (!massText.trim() || !massSel.length) return;
     for (const id of massSel) await insertMsg({ content: massText.trim(), metadata: { broadcast: true } }, id);
-    if (user) {
-      await sb.from('notifications').insert(massSel.map((id) => ({
+    if (user && !(window as any).__AVERIA_NOTIFICATIONS_MISSING__) {
+      const { error: nErr } = await sb.from('notifications').insert(massSel.map((id) => ({
         user_id: id, type: 'broadcast', title: 'Broadcast alert', body: massText.trim().slice(0, 160),
       })));
+      if (nErr && (nErr.status === 404 || nErr.code === 'PGRST205' || nErr.code === '42P01')) {
+        (window as any).__AVERIA_NOTIFICATIONS_MISSING__ = true;
+      }
     }
     toast.success(`Broadcast sent to ${massSel.length} contacts`);
     setMassText(''); setMassSel([]); setMassOpen(false);
@@ -615,7 +618,15 @@ export default function Chat() {
     setPlusOpen(false);
     const { data } = isJoint
       ? await sb.from('shared_vault_items').select('id,title,content,kind').eq('workspace_id', scope.workspaceId).order('created_at', { ascending: false }).limit(20)
-      : await sb.from('vault_items').select('id,title,content,kind').eq('user_id', user?.id).eq('environment_context', envTag).order('created_at', { ascending: false }).limit(20);
+      : (window as any).__AVERIA_VAULT_ITEMS_MISSING__
+        ? { data: [] }
+        : await (async () => {
+            const res = await sb.from('vault_items').select('id,title,content,kind').eq('user_id', user?.id).eq('environment_context', envTag).order('created_at', { ascending: false }).limit(20);
+            if (res.error && (res.error.status === 404 || res.error.code === 'PGRST205' || res.error.code === '42P01')) {
+              (window as any).__AVERIA_VAULT_ITEMS_MISSING__ = true;
+            }
+            return res;
+          })();
     setPinItems(data ?? []);
     setPinPickerOpen(true);
   };

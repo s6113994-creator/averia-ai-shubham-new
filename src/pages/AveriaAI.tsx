@@ -4397,6 +4397,16 @@ ${cleanUserRequest}`;
               ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props and exported names of every component — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
               : '';
 
+            const coreContractFiles = builtFiles.filter(f =>
+              /(types?|interfaces?|store|reducer|context|provider|state)\.(ts|tsx|js|jsx)$/i.test(f.path) ||
+              /\/(types?|context|store|state)\//i.test(f.path)
+            );
+            const coreContractsSnippet = coreContractFiles.length > 0
+              ? `\nExact contents of previously generated types / store / context files (match ALL property names and exports EXACTLY — do NOT rename e.g. \`status\` vs \`gameState\`):\n${coreContractFiles
+                  .map(f => `=== ${f.path} ===\n\`\`\`ts\n${f.content.slice(0, 3500)}\n\`\`\``)
+                  .join('\n\n')}\n`
+              : '';
+
             const existingImportsBlock = builtFiles.length > 0
               ? `\nAlready-created files and their exported symbol names:\n${builtFiles
                   .map(f => {
@@ -4409,7 +4419,7 @@ ${cleanUserRequest}`;
                       .join(', ');
                     return `- ${f.path}${exportsDesc ? ` | exports: ${exportsDesc}` : ''}`;
                   })
-                  .join('\n')}\nONLY import paths and export names from the exact list above (or files generated in this batch). Do NOT invent non-existent files like Layout.tsx or missing hooks.`
+                  .join('\n')}\nONLY import paths and export names from the exact list above (or files generated in this batch). Do NOT invent non-existent files like Layout.tsx or missing hooks.${coreContractsSnippet}`
               : `\nONLY import from 'react', 'lucide-react', or files generated in this batch. Do NOT invent non-existent files like Layout.tsx.`;
 
             const batchPrompt = `Generate complete, rich, production-grade code for ALL ${batch.length} files in this batch:
@@ -6113,7 +6123,11 @@ ${brokenFile.content}
                                 <div className="not-prose flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 my-1">
                                   <div className="flex items-center gap-2 min-w-0">
                                     <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
-                                    <span>{AEGIS_UNREACHABLE_MESSAGE}</span>
+                                    <span>
+                                      {msg.modelTag === 'aurex'
+                                        ? (msg.content && /Aurex/i.test(msg.content) ? msg.content : AUREX_UNREACHABLE_MESSAGE)
+                                        : (msg.content && /Aegis/i.test(msg.content) ? msg.content : AEGIS_UNREACHABLE_MESSAGE)}
+                                    </span>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0">
                                     {!mirrorPeer && (

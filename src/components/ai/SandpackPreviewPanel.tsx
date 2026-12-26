@@ -27,9 +27,83 @@ function containsJsxSyntax(code: string): boolean {
   );
 }
 
+function normalizePosix(p: string): string {
+  const parts: string[] = [];
+  for (const seg of p.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (parts.length > 0) parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return `/${parts.join('/')}`;
+}
+
+function computeRelSpecifier(fromFile: string, toFile: string): string {
+  const fromParts = fromFile.replace(/^\/+/, '').split('/').slice(0, -1);
+  const toParts = toFile.replace(/^\/+/, '').replace(/\.(tsx|jsx|ts|js)$/i, '').split('/');
+  let i = 0;
+  while (i < fromParts.length && i < toParts.length && fromParts[i] === toParts[i]) i++;
+  const ups = '../'.repeat(fromParts.length - i);
+  const rel = ups + toParts.slice(i).join('/');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+}
+
+/**
+ * Deterministic relative import-path fixer:
+ * Resolves broken relative imports (e.g. `./gameTypes` inside `/utils/gameUtils.ts`,
+ * or `../../GameProvider` inside `/components/Board/Snake.tsx`) against the actual
+ * Sandpack file map by basename match and rewrites them to the exact valid relative path.
+ */
+function fixRelativeImportsInMap(mapped: Record<string, string>): void {
+  const allPaths = Object.keys(mapped).filter(p => /\.(tsx|jsx|ts|js)$/i.test(p));
+  const pathSetLower = new Set(allPaths.map(p => p.toLowerCase()));
+  const byBaseName = new Map<string, string[]>();
+
+  for (const p of allPaths) {
+    const fileName = p.split('/').pop() || '';
+    const base = fileName.replace(/\.(tsx|jsx|ts|js)$/i, '').toLowerCase();
+    if (!base) continue;
+    if (!byBaseName.has(base)) byBaseName.set(base, []);
+    byBaseName.get(base)!.push(p);
+  }
+
+  for (const fromPath of allPaths) {
+    const dir = fromPath.slice(0, fromPath.lastIndexOf('/')) || '/';
+    mapped[fromPath] = mapped[fromPath].replace(
+      /(from\s*['"]|import\s*['"])(\.\.?\/[^'"]+)(['"])/g,
+      (full, prefix: string, spec: string, quote: string) => {
+        const cleanSpec = spec.replace(/\.(tsx|jsx|ts|js)$/i, '');
+        const resolved = normalizePosix(`${dir}/${cleanSpec}`).toLowerCase();
+        const exactCandidates = [
+          resolved,
+          `${resolved}.tsx`,
+          `${resolved}.ts`,
+          `${resolved}.jsx`,
+          `${resolved}.js`,
+          `${resolved}/index.tsx`,
+          `${resolved}/index.ts`,
+        ];
+        if (exactCandidates.some(c => pathSetLower.has(c))) {
+          return full;
+        }
+        const targetBase = (cleanSpec.split('/').pop() || '').toLowerCase();
+        const matches = byBaseName.get(targetBase);
+        if (matches && matches.length > 0) {
+          const rewritten = computeRelSpecifier(fromPath, matches[0]);
+          return `${prefix}${rewritten}${quote}`;
+        }
+        return full;
+      }
+    );
+  }
+}
+
 /**
  * Converts a project's VFS files into Sandpack's virtual filesystem format (`/{path}`).
- * Auto-upgrades any `.ts` file containing JSX syntax to `.tsx` (and updates relative imports).
+ * Auto-upgrades any `.ts` file containing JSX syntax to `.tsx` and deterministically
+ * resolves broken relative imports against the actual generated file map.
  * Always provides a valid `/App.tsx` entry point and `/index.tsx` mount file.
  */
 export function mapFilesToSandpack(files: GenesisProjectFile[]): Record<string, string> {
@@ -62,6 +136,9 @@ export function mapFilesToSandpack(files: GenesisProjectFile[]): Record<string, 
       });
     }
   }
+
+  // Deterministically rewrite broken relative imports against the actual file map
+  fixRelativeImportsInMap(mapped);
 
   if (!mapped['/App.tsx']) {
     if (mapped['/App.jsx']) {
@@ -148,12 +225,26 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
   const setView = setInternalView;
   const [reloadKey, setReloadKey] = useState(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [autoRetriedTimeout, setAutoRetriedTimeout] = useState(false);
 
   const sandpackFiles = useMemo(() => mapFilesToSandpack(files), [files]);
 
   useEffect(() => {
     setRuntimeError(null);
-  }, [files, reloadKey]);
+    setAutoRetriedTimeout(false);
+  }, [files]);
+
+  // Auto-retry once gracefully when Sandpack reports `TIME_OUT`
+  useEffect(() => {
+    if (runtimeError && /TIME_OUT/i.test(runtimeError) && !autoRetriedTimeout) {
+      setAutoRetriedTimeout(true);
+      const t = setTimeout(() => {
+        setRuntimeError(null);
+        setReloadKey(k => k + 1);
+      }, 600);
+      return () => clearTimeout(t);
+    }
+  }, [runtimeError, autoRetriedTimeout]);
 
   // Listen for runtime error events from the iframe window
   useEffect(() => {
@@ -213,7 +304,7 @@ export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/10 text-zinc-200 text-xs font-medium transition-colors"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reload
+            Retry Preview
           </button>
         </div>
       </div>

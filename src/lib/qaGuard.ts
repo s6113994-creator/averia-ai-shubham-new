@@ -192,10 +192,11 @@ function checkJsxAndBracketBalance(filePath: string, content: string): GenesisVe
       .replace(/\/\/.*$/gm, '')
       .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""')
       .replace(/\b(?:interface|type)\s+[A-Za-z0-9_$]+[\s\S]*?(?:;|\n(?=[a-z#\n\r]|\*\/|$|\}))/g, '')
+      .replace(/\b(?:useState|useRef|useMemo|useCallback|useReducer|useContext|useImperativeHandle|createContext|forwardRef|Array|Record|Map|Set|Promise|Partial|Pick|Omit|Readonly|ReturnType)<[^;{}\n]*?>/g, '')
       .replace(/:\s*React\.[A-Za-z0-9_$]+<[^>]+>/g, '')
       .replace(/<[A-Za-z0-9_$]*(?:Props|State|Context|Type|Config|Params|Record|Event)>/g, '')
       .replace(/<[A-Z]>/g, '')
-      .replace(/<(?:string|number|boolean|any|unknown|never|void)>/g, '');
+      .replace(/<(?:string|number|boolean|any|unknown|never|void|null|undefined)(?:\s*\|\s*(?:string|number|boolean|any|unknown|never|void|null|undefined))*>/g, '');
 
     const tagRe = /<\/?([a-z][a-z0-9_-]*|[A-Z][A-Za-z0-9_]*)(?:\s[^<>]*?)?(\/?)>/g;
     let m: RegExpExecArray | null;
