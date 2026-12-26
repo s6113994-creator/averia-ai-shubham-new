@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
 import { useAuth } from '@/hooks/useAuth';
 import { useScope } from '@/lib/scope';
 import { toast } from 'sonner';
@@ -162,15 +163,21 @@ export function useUserNewsActivity() {
           .eq('user_id', user.id)
           .order('created_at', { ascending: false })
           .limit(100),
-        supabase
-          .from('vault_items')
-          .select('id, kind, title, content, media_url, metadata, created_at')
-          .eq('user_id', user.id)
-          .eq('vault_type', 'agentic')
-          .in('kind', ['liked_news', 'watch_history'])
-          .order('created_at', { ascending: false })
-          .limit(200),
+        isTableUnavailableForSession('vault_items')
+          ? Promise.resolve({ data: null, error: null })
+          : supabase
+              .from('vault_items')
+              .select('id, kind, title, content, media_url, metadata, created_at')
+              .eq('user_id', user.id)
+              .eq('vault_type', 'agentic')
+              .in('kind', ['liked_news', 'watch_history'])
+              .order('created_at', { ascending: false })
+              .limit(200),
       ]);
+
+      if (vaultRes.error) {
+        markTableUnavailableIf404('vault_items', vaultRes.error);
+      }
 
       if (savedRes.data) {
         const localSaved = new Map(readLocalList(keys.saved).map((i) => [i.key, i]));

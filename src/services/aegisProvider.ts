@@ -241,6 +241,91 @@ export function parseAegisThinkTags(raw: string): AegisParsedReply {
   };
 }
 
+const ERROR_HISTORY_PATTERNS = /temporarily unreachable|Retry in a moment|switch to Genesis/i;
+
+/**
+ * Strips poisoned assistant error messages from conversation history before sending
+ * to Aegis-14B or Aurex-14B so the model never mimics or gets confused by past outages.
+ */
+export function filterErrorMessagesFromHistory(messages: AegisChatMessage[]): AegisChatMessage[] {
+  return (messages || []).filter(m => {
+    if (m.role === 'assistant' && ERROR_HISTORY_PATTERNS.test(m.content || '')) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Reads an OpenAI-compatible response whether it arrives as SSE (`text/event-stream`)
+ * or standard JSON (`application/json`). Accumulates `reasoning_content` (inside `<think>`)
+ * and `content`, capturing `finish_reason` and `model`.
+ */
+export async function readOpenAiStreamOrJson(
+  response: Response,
+  fallbackModel: string
+): Promise<{ content: string; finishReason: string | null; model: string }> {
+  const contentType = response.headers.get('Content-Type') || '';
+  if (contentType.includes('text/event-stream') && response.body) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let finishReason: string | null = null;
+    let model = fallbackModel;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.startsWith('data:')) continue;
+        const dataStr = trimmed.slice(5).trim();
+        if (dataStr === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (typeof parsed?.model === 'string' && parsed.model.trim()) {
+            model = parsed.model.trim();
+          }
+          const choice = parsed?.choices?.[0];
+          const delta = choice?.delta;
+          if (typeof delta?.reasoning_content === 'string') {
+            reasoning += delta.reasoning_content;
+          }
+          if (typeof delta?.content === 'string') {
+            content += delta.content;
+          } else if (typeof choice?.message?.content === 'string') {
+            content += choice.message.content;
+          }
+          if (choice?.finish_reason) {
+            finishReason = String(choice.finish_reason);
+          }
+        } catch {
+          // Ignore malformed/keep-alive SSE comment frames
+        }
+      }
+    }
+
+    const combined = reasoning.trim()
+      ? `<think>\n${reasoning.trim()}\n</think>\n\n${content}`
+      : content;
+    return { content: combined, finishReason, model };
+  }
+
+  const data = await response.json().catch(() => null);
+  const choice = data?.choices?.[0];
+  const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+  const model = typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : fallbackModel;
+  const finishReason = choice?.finish_reason ? String(choice.finish_reason) : null;
+  return { content, finishReason, model };
+}
+
 export interface AegisChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -317,10 +402,11 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
   }, timeoutMs);
 
   try {
-    const rawMessages: AegisChatMessage[] =
+    const rawMessages: AegisChatMessage[] = filterErrorMessagesFromHistory(
       messages && messages.length > 0
         ? [...messages]
-        : [{ role: 'user', content: promptWithWorkspaceContext }];
+        : [{ role: 'user', content: promptWithWorkspaceContext }]
+    );
     const conversationMessages: AegisChatMessage[] = rawMessages.some(m => m.role === 'system')
       ? rawMessages
       : [{ role: 'system', content: AEGIS_IDENTITY_SYSTEM_PROMPT }, ...rawMessages];
@@ -334,35 +420,48 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
         model,
         messages: conversationMessages,
         enable_thinking: enableThinking,
+        stream: true,
         ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
       };
-      const response = await fetch(fetchTarget, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(useProxy ? { target: 'aegis', payload } : payload),
-        signal: controller.signal,
-      });
+
+      // Retry once with short backoff on HTTP 504 or transient network errors
+      let response: Response | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await fetch(fetchTarget, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(useProxy ? { target: 'aegis', payload } : payload),
+            signal: controller.signal,
+          });
+          if (response.status === 504 && attempt === 0) {
+            await new Promise(r => setTimeout(r, 1500));
+            continue;
+          }
+          break;
+        } catch (fetchErr: any) {
+          if (fetchErr?.name === 'AbortError' || attempt === 1) throw fetchErr;
+          await new Promise(r => setTimeout(r, 1500));
+        }
+      }
 
       if (wakeTimer) clearTimeout(wakeTimer);
 
-      if (!response.ok) {
-        if (response.status === 404 || response.status === 429 || response.status === 503) {
-          throw new AegisUnreachableError(`Aegis-14B HTTP ${response.status} — endpoint unavailable or rate limited.`);
+      if (!response || !response.ok) {
+        const status = response?.status;
+        if (status === 404 || status === 429 || status === 503 || status === 504) {
+          throw new AegisUnreachableError(`Aegis-14B HTTP ${status} — endpoint unavailable or timed out.`);
         }
         throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
       }
 
-      const data = await response.json().catch(() => null);
-      if (typeof data?.model === 'string' && data.model.trim()) {
-        activeModelName = data.model.trim();
-      }
+      const parsedChunk = await readOpenAiStreamOrJson(response, activeModelName);
+      activeModelName = parsedChunk.model;
       console.log(`[Aegis] Active model: ${activeModelName}`);
 
-      const choice = data?.choices?.[0];
-      const content = choice?.message?.content;
-
+      const content = parsedChunk.content;
       if (typeof content !== 'string' || !content.trim()) {
         if (combinedRawContent.trim()) break;
         throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
@@ -370,8 +469,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
 
       combinedRawContent += content;
 
-      const finishReason = choice?.finish_reason;
-      if (finishReason === 'length' && continuations < maxContinuations) {
+      if (parsedChunk.finishReason === 'length' && continuations < maxContinuations) {
         continuations++;
         conversationMessages.push({ role: 'assistant', content });
         conversationMessages.push({

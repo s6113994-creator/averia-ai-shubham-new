@@ -128,6 +128,7 @@ import {
 import { LiveNewsPreviewPanel } from '@/components/ai/LiveNewsPreviewPanel';
 import { SandpackPreviewPanel } from '@/components/ai/SandpackPreviewPanel';
 import { parseMultiFileCodeBlocks } from '@/lib/previewSandbox';
+import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
 import {
   AUREX_DEFAULT_MAX_TOKENS,
   AUREX_UNREACHABLE_MESSAGE,
@@ -3859,8 +3860,8 @@ export default function AveriaAI() {
           return updated;
         });
         // === Auto-pipeline: push generated image into Creation vault (agentic / photo) ===
-        if (user && !scope.isJoint) {
-          await supabase.from('vault_items').insert({
+        if (user && !scope.isJoint && !isTableUnavailableForSession('vault_items')) {
+          const { error: vaultInsertErr } = await supabase.from('vault_items').insert({
             user_id: user.id,
             vault_type: 'agentic',
             kind: 'image',
@@ -3870,7 +3871,11 @@ export default function AveriaAI() {
             environment_context: 'personal',
             metadata: { source: 'averia-ai', conversation_id: convId },
           });
-          window.dispatchEvent(new CustomEvent('averia:vault-changed'));
+          if (vaultInsertErr) {
+            markTableUnavailableIf404('vault_items', vaultInsertErr);
+          } else {
+            window.dispatchEvent(new CustomEvent('averia:vault-changed'));
+          }
         }
       } else {
         // No image URL in response — surface a friendly message

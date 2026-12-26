@@ -1,6 +1,8 @@
 import {
   AEGIS_TIMEOUT_MS,
+  filterErrorMessagesFromHistory,
   parseAegisThinkTags,
+  readOpenAiStreamOrJson,
   resolveChatCompletionsUrl,
   type AegisChatMessage,
   type AegisParsedReply,
@@ -96,7 +98,7 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
   }, timeoutMs);
 
   try {
-    const rawMessages: AegisChatMessage[] = [...messages];
+    const rawMessages: AegisChatMessage[] = filterErrorMessagesFromHistory([...messages]);
     const conversationMessages: AegisChatMessage[] = rawMessages.some(m => m.role === 'system')
       ? rawMessages
       : [{ role: 'system', content: AUREX_IDENTITY_SYSTEM_PROMPT }, ...rawMessages];
@@ -110,34 +112,47 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
         messages: conversationMessages,
         max_tokens: maxTokens,
         enable_thinking: enableThinking,
+        stream: true,
       };
-      const response = await fetch(fetchTarget, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(useProxy ? { target: 'aurex', payload } : payload),
-        signal: controller.signal,
-      });
+
+      // Retry once with short backoff on HTTP 504 or transient network errors
+      let response: Response | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await fetch(fetchTarget, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(useProxy ? { target: 'aurex', payload } : payload),
+            signal: controller.signal,
+          });
+          if (response.status === 504 && attempt === 0) {
+            await new Promise(r => setTimeout(r, 1500));
+            continue;
+          }
+          break;
+        } catch (fetchErr: any) {
+          if (fetchErr?.name === 'AbortError' || attempt === 1) throw fetchErr;
+          await new Promise(r => setTimeout(r, 1500));
+        }
+      }
 
       if (wakeTimer) clearTimeout(wakeTimer);
 
-      if (!response.ok) {
-        if (response.status === 404 || response.status === 429 || response.status === 503) {
-          throw new AurexUnreachableError(`Aurex-14B HTTP ${response.status} — endpoint unavailable or rate limited.`);
+      if (!response || !response.ok) {
+        const status = response?.status;
+        if (status === 404 || status === 429 || status === 503 || status === 504) {
+          throw new AurexUnreachableError(`Aurex-14B HTTP ${status} — endpoint unavailable or timed out.`);
         }
         throw new AurexUnreachableError(AUREX_UNREACHABLE_MESSAGE);
       }
 
-      const data = await response.json().catch(() => null);
-      if (typeof data?.model === 'string' && data.model.trim()) {
-        activeModelName = data.model.trim();
-      }
+      const parsedChunk = await readOpenAiStreamOrJson(response, activeModelName);
+      activeModelName = parsedChunk.model;
       console.log(`[Aurex] Active model: ${activeModelName}`);
 
-      const choice = data?.choices?.[0];
-      const content = choice?.message?.content;
-
+      const content = parsedChunk.content;
       if (typeof content !== 'string' || !content.trim()) {
         if (combinedRawContent.trim()) break;
         throw new AurexUnreachableError(AUREX_UNREACHABLE_MESSAGE);
@@ -145,8 +160,7 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
 
       combinedRawContent += content;
 
-      const finishReason = choice?.finish_reason;
-      if (finishReason === 'length' && continuations < maxContinuations) {
+      if (parsedChunk.finishReason === 'length' && continuations < maxContinuations) {
         continuations++;
         conversationMessages.push({ role: 'assistant', content });
         conversationMessages.push({

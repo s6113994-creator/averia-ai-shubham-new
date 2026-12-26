@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
@@ -426,7 +427,7 @@ export async function loadScopedProjects(params: {
 }): Promise<ScopedProjectRecord[]> {
   const { userId, environment } = params;
   const localRecords = readLocalProjects(userId, environment);
-  if (!userId) return localRecords;
+  if (!userId || isTableUnavailableForSession('vault_items')) return localRecords;
 
   try {
     let query = supabase
@@ -442,7 +443,11 @@ export async function loadScopedProjects(params: {
     }
 
     const { data, error } = await query;
-    if (error || !Array.isArray(data)) {
+    if (error) {
+      markTableUnavailableIf404('vault_items', error);
+      return localRecords;
+    }
+    if (!Array.isArray(data)) {
       return localRecords;
     }
 
@@ -509,10 +514,10 @@ export async function persistScopedProject(params: {
     window.dispatchEvent(new CustomEvent('averia:vault-changed'));
   }
 
-  if (!userId) return;
+  if (!userId || isTableUnavailableForSession('vault_items')) return;
 
   try {
-    const { data: existingRows } = await supabase
+    const { data: existingRows, error: existingErr } = await supabase
       .from('vault_items')
       .select('id, metadata')
       .eq('user_id', userId)
@@ -520,6 +525,11 @@ export async function persistScopedProject(params: {
       .eq('kind', 'project')
       .order('created_at', { ascending: false })
       .limit(50);
+
+    if (existingErr) {
+      markTableUnavailableIf404('vault_items', existingErr);
+      return;
+    }
 
     const folderName = typeof fullMetadata.folder_name === 'string' ? fullMetadata.folder_name.trim().toLowerCase() : '';
     const match = (existingRows || []).find((row: any) => {
@@ -580,12 +590,13 @@ export async function deleteScopedProject(params: {
         }
       } catch {}
     }
-    if (userId) {
-      await supabase
+    if (userId && !isTableUnavailableForSession('vault_items')) {
+      const { error: delErr } = await supabase
         .from('vault_items')
         .delete()
         .eq('user_id', userId)
         .eq('id', projectId);
+      if (delErr) markTableUnavailableIf404('vault_items', delErr);
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('averia:vault-changed'));
