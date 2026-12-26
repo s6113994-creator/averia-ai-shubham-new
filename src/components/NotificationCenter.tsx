@@ -17,6 +17,22 @@ interface Notification {
   created_at: string;
 }
 
+// Module-level circuit breaker: stop querying/subscribing to `notifications` after the first 404/PGRST205
+let notificationsTableMissing = false;
+
+function isMissingTableError(error: any): boolean {
+  if (!error) return false;
+  const status = error.status ?? error.statusCode;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return (
+    status === 404 ||
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    /not found|does not exist|schema cache/i.test(msg)
+  );
+}
+
 export function NotificationCenter() {
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -24,45 +40,50 @@ export function NotificationCenter() {
   const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || notificationsTableMissing) return;
 
-    fetchNotifications();
+    let cancelled = false;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
 
-    // Subscribe to new notifications in realtime
-    const channel = supabase
-      .channel('notifications')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'notifications',
-          filter: `user_id=eq.${user.id}`,
-        },
-        (payload) => {
-          const newNotification = payload.new as Notification;
-          setNotifications((prev) => [newNotification, ...prev]);
-          setUnreadCount((prev) => prev + 1);
-          
-          // Show toast for new notification
-          toast(newNotification.title, {
-            description: newNotification.body,
-            action: {
-              label: 'View',
-              onClick: () => setOpen(true),
-            },
-          });
-        }
-      )
-      .subscribe();
+    void (async () => {
+      const ok = await fetchNotifications();
+      if (!ok || cancelled || notificationsTableMissing) return;
+
+      // Subscribe to new notifications in realtime only if table exists
+      channel = supabase
+        .channel('notifications')
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notifications',
+            filter: `user_id=eq.${user.id}`,
+          },
+          (payload) => {
+            const newNotification = payload.new as Notification;
+            setNotifications((prev) => [newNotification, ...prev]);
+            setUnreadCount((prev) => prev + 1);
+            toast(newNotification.title, {
+              description: newNotification.body,
+              action: {
+                label: 'View',
+                onClick: () => setOpen(true),
+              },
+            });
+          }
+        )
+        .subscribe();
+    })();
 
     return () => {
-      supabase.removeChannel(channel);
+      cancelled = true;
+      if (channel) supabase.removeChannel(channel);
     };
   }, [user]);
 
-  const fetchNotifications = async () => {
-    if (!user) return;
+  const fetchNotifications = async (): Promise<boolean> => {
+    if (!user || notificationsTableMissing) return false;
 
     const { data, error } = await supabase
       .from('notifications')
@@ -71,10 +92,18 @@ export function NotificationCenter() {
       .order('created_at', { ascending: false })
       .limit(50);
 
-    if (!error && data) {
+    if (error) {
+      if (isMissingTableError(error)) {
+        notificationsTableMissing = true;
+      }
+      return false;
+    }
+
+    if (data) {
       setNotifications(data);
       setUnreadCount(data.filter((n) => !n.read).length);
     }
+    return true;
   };
 
   const markAsRead = async (id: string) => {

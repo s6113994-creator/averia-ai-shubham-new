@@ -110,6 +110,7 @@ import {
   AEGIS_UNREACHABLE_MESSAGE,
   AEGIS_WAKING_STATUS,
   callAegisEngine,
+  extractFileExportSymbols,
   extractSingleFencedCodeBlock,
   isAsciiTreeOrInvalidCode,
   parseAegisFilePlan,
@@ -125,6 +126,7 @@ import {
   type NewsCardMediaFilter,
 } from '@/lib/aegisDataFactory';
 import { LiveNewsPreviewPanel } from '@/components/ai/LiveNewsPreviewPanel';
+import { SandpackPreviewPanel } from '@/components/ai/SandpackPreviewPanel';
 import {
   AUREX_DEFAULT_MAX_TOKENS,
   AUREX_UNREACHABLE_MESSAGE,
@@ -4386,9 +4388,18 @@ ${cleanUserRequest}`;
             };
 
             const existingImportsBlock = builtFiles.length > 0
-              ? `\nAlready-created files (exact paths and relative import paths from ${filePath}):\n${builtFiles
-                  .map(f => `- ${f.path}  (import from '${computeRelativeImportPath(filePath, f.path)}')`)
-                  .join('\n')}\nONLY import files from the exact list above. Do NOT invent non-existent files like Layout.tsx.`
+              ? `\nAlready-created files (exact paths, relative import paths, and exported symbol names from ${filePath}):\n${builtFiles
+                  .map(f => {
+                    const symbols = extractFileExportSymbols(f.content);
+                    const exportsDesc = [
+                      symbols.defaultExport ? `default: ${symbols.defaultExport}` : null,
+                      symbols.namedExports.length > 0 ? `named: { ${symbols.namedExports.join(', ')} }` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(', ');
+                    return `- ${f.path}  (import from '${computeRelativeImportPath(filePath, f.path)}'${exportsDesc ? ` | exports: ${exportsDesc}` : ''})`;
+                  })
+                  .join('\n')}\nONLY import paths and export names from the exact list above. Do NOT invent non-existent files like Layout.tsx or missing hooks.`
               : `\nNo other project files have been created yet. ONLY import from 'react' or 'lucide-react'. Do NOT invent non-existent files like Layout.tsx.`;
 
             const coderPrompt = `Write complete, rich, production-grade code (180–250+ lines with real interactive state, filters, CRUD, and polished Tailwind UI — NO placeholders or stubs) for ${filePath} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.${entryAppInstruction}
@@ -4402,6 +4413,7 @@ Planned Files: ${plannedFiles.join(', ')}${existingImportsBlock}`;
               timeoutMs: 240_000,
               maxTokens: 2048,
               maxContinuations: 3,
+              onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
             });
             const rawFileText = fileRes.rawContent || fileRes.answer || '';
             console.log(`[Aegis Raw ${filePath}]`, rawFileText);
@@ -4724,6 +4736,7 @@ ${brokenFile.content}
           messages: aegisMessages,
           signal: abortController.signal,
           timeoutMs: 240_000,
+          onColdStart: status => toast.message(status, { duration: 4000 }),
         });
 
         const rawText = aegisRes.rawContent || aegisRes.answer || '';
@@ -4904,6 +4917,7 @@ ${brokenFile.content}
           signal: abortController.signal,
           timeoutMs: 240_000,
           maxTokens: AUREX_DEFAULT_MAX_TOKENS,
+          onColdStart: status => toast.message(status, { duration: 4000 }),
         });
 
         const finalAnswer = aurexRes.answer || aurexRes.rawContent;
@@ -5266,15 +5280,15 @@ ${brokenFile.content}
         });
         if (!preSyncCheck.ok) {
           const firstErr = preSyncCheck.errors[0];
-          const errMsg = `Pre-Sync Validation Gate blocked sync: ${firstErr.file}:${firstErr.line} — ${firstErr.message}`;
+          const errMsg = `QA notice (${preSyncCheck.errors.length} issue(s)): ${firstErr.file}:${firstErr.line} — ${firstErr.message}`;
           setPreviewError(errMsg);
-          toast.error('Pre-Sync QA Gate blocked broken file(s).');
-          throw new Error(errMsg);
+          toast.warning(`Showing partial valid preview (${allFiles.length} files). ${firstErr.file}:${firstErr.line}`);
+        } else {
+          setPreviewError(null);
         }
 
         setGenesisRepairAttempts(qaResult.repairAttempts);
         setGenesisStage('verified');
-        setPreviewError(null);
 
         // 4. Build Real ES-Module TSX Preview Sandbox
         const sandboxHtml = buildPreviewSandboxHtml({
@@ -7540,31 +7554,32 @@ ${brokenFile.content}
                       )}
                       {canvasContent && canvasMode === 'preview' && (
                         <div className="w-full h-full flex items-start justify-center bg-muted/30" style={{ padding: previewDevice === 'desktop' ? 0 : '1rem' }}>
-                          <iframe
-                            ref={previewIframeRef}
-                            key={previewKey}
-                            srcDoc={buildPreviewHTML(
-                              canvasContent,
-                              vfsRef.current.listFiles().length > 0
-                                ? vfsRef.current.listFiles()
-                                : extractProjectFiles(lastAssistant?.content || ''),
-                              {
-                                plan: activePlan,
-                                supabaseConfig: connectedSupabase,
-                                brandTitle: activePlan?.appTitle,
-                              }
-                            )}
-                            sandbox="allow-scripts"
-                            className="border-none bg-white transition-all duration-300"
+                          <div
+                            className="h-full overflow-hidden border border-white/10 transition-all duration-300"
                             style={{
                               width: deviceWidths[previewDevice],
                               maxWidth: '100%',
-                              height: '100%',
                               borderRadius: previewDevice !== 'desktop' ? '12px' : 0,
                               boxShadow: previewDevice !== 'desktop' ? '0 4px 24px rgba(0,0,0,0.15)' : 'none',
                             }}
-                            title="Live Preview"
-                          />
+                          >
+                            <SandpackPreviewPanel
+                              key={previewKey}
+                              files={
+                                vfsRef.current.listFiles().length > 0
+                                  ? vfsRef.current.listFiles()
+                                  : extractProjectFiles(lastAssistant?.content || '')
+                              }
+                              onFixWithAegis={errTrace => {
+                                const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis');
+                                if (aegisDef) handleSelectAveriaModel(aegisDef);
+                                setGenesisMode('task');
+                                void sendMessage(
+                                  `Fix this Sandpack preview runtime error cleanly in the existing project files:\n\n${errTrace}`
+                                );
+                              }}
+                            />
+                          </div>
                         </div>
                       )}
                       {(canvasContent || selectedFileCode) && canvasMode === 'code' && (

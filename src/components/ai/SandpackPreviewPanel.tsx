@@ -1,0 +1,303 @@
+import React, { Component, useEffect, useMemo, useState } from 'react';
+import {
+  SandpackCodeEditor,
+  SandpackFileExplorer,
+  SandpackLayout,
+  SandpackPreview,
+  SandpackProvider,
+  useSandpack,
+} from '@codesandbox/sandpack-react';
+import { AlertTriangle, Code, Eye, RotateCcw, Sparkles } from 'lucide-react';
+import type { GenesisProjectFile } from '@/lib/genesisOrchestrator';
+
+export interface SandpackPreviewPanelProps {
+  files: GenesisProjectFile[];
+  initialView?: 'preview' | 'code';
+  onFixWithAegis?: (errorTrace: string) => void;
+}
+
+const NEXTJS_EXCLUDED_RE =
+  /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
+
+/**
+ * Converts a project's VFS files into Sandpack's virtual filesystem format (`/{path}`).
+ * Always provides a valid `/App.tsx` entry point and `/index.tsx` mount file.
+ */
+export function mapFilesToSandpack(files: GenesisProjectFile[]): Record<string, string> {
+  const mapped: Record<string, string> = {};
+
+  for (const f of files || []) {
+    if (!f?.path || typeof f.content !== 'string') continue;
+    const clean = f.path.trim().replace(/^\/+/, '').replace(/^\.\//, '');
+    if (!clean || NEXTJS_EXCLUDED_RE.test(clean)) continue;
+    // Strip leading src/ so imports like `./components/...` match Sandpack's react-ts root
+    const spPath = clean.startsWith('src/') ? `/${clean.slice(4)}` : `/${clean}`;
+    if (spPath === '/index.html') continue;
+    mapped[spPath] = f.content;
+  }
+
+  if (!mapped['/App.tsx']) {
+    if (mapped['/App.jsx']) {
+      mapped['/App.tsx'] = mapped['/App.jsx'];
+    } else if (mapped['/pages/HomePage.tsx']) {
+      mapped['/App.tsx'] = `import HomePage from './pages/HomePage';\nexport default function App() { return <HomePage />; }\n`;
+    } else {
+      mapped['/App.tsx'] = `export default function App() { return <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-8 text-sm">Ready to build. Ask Aegis-14B or Genesis to generate your app.</div>; }\n`;
+    }
+  }
+
+  if (!mapped['/index.tsx']) {
+    mapped['/index.tsx'] = [
+      `import React, { StrictMode } from 'react';`,
+      `import { createRoot } from 'react-dom/client';`,
+      `import App from './App';`,
+      `const rootEl = document.getElementById('root') || document.body.firstElementChild;`,
+      `if (rootEl) createRoot(rootEl).render(<StrictMode><App /></StrictMode>);`,
+    ].join('\n');
+  }
+
+  if (!mapped['/public/index.html']) {
+    mapped['/public/index.html'] = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Averia Studio Preview</title><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-zinc-950 text-zinc-100"><div id="root"></div></body></html>`;
+  }
+
+  return mapped;
+}
+
+class SandpackErrorBoundary extends Component<
+  {
+    children: React.ReactNode;
+    onError: (errMsg: string) => void;
+    fallback: (errMsg: string, reset: () => void) => React.ReactNode;
+  },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: any) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || String(error) };
+  }
+
+  componentDidCatch(error: Error) {
+    this.props.onError(error?.message || String(error));
+  }
+
+  reset = () => {
+    this.setState({ hasError: false, message: '' });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback(this.state.message, this.reset);
+    }
+    return this.props.children;
+  }
+}
+
+const SandpackErrorWatcher: React.FC<{ onRuntimeError: (msg: string) => void }> = ({
+  onRuntimeError,
+}) => {
+  const { sandpack } = useSandpack();
+
+  useEffect(() => {
+    if (sandpack.error?.message) {
+      onRuntimeError(sandpack.error.message);
+    }
+  }, [sandpack.error, onRuntimeError]);
+
+  return null;
+};
+
+export const SandpackPreviewPanel: React.FC<SandpackPreviewPanelProps> = ({
+  files,
+  initialView = 'preview',
+  onFixWithAegis,
+}) => {
+  const [view, setView] = useState<'preview' | 'code'>(initialView);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+
+  const sandpackFiles = useMemo(() => mapFilesToSandpack(files), [files]);
+
+  useEffect(() => {
+    setRuntimeError(null);
+  }, [files, reloadKey]);
+
+  // Listen for runtime error events from the iframe window
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === 'AVERIA_RUNTIME_ERROR' && e.data?.error?.message) {
+        setRuntimeError(String(e.data.error.message));
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const renderCrashFallback = (errMsg: string, reset?: () => void) => (
+    <div className="w-full h-full bg-[#090a0d] text-zinc-100 flex items-center justify-center p-6">
+      <div className="max-w-lg w-full rounded-2xl border border-rose-500/35 bg-rose-950/20 p-5 space-y-4">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-white">
+              Preview crashed — view error or switch to Code
+            </h3>
+            <pre className="mt-2 text-[11px] font-mono text-rose-200/90 bg-black/40 border border-white/10 rounded-lg p-3 overflow-x-auto max-h-40 whitespace-pre-wrap">
+              {errMsg}
+            </pre>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {onFixWithAegis && (
+            <button
+              type="button"
+              onClick={() => onFixWithAegis(errMsg)}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-medium transition-colors"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Fix with Aegis-14B
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              reset?.();
+              setRuntimeError(null);
+              setView('code');
+            }}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium transition-colors"
+          >
+            <Code className="h-3.5 w-3.5" />
+            Switch to Code
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              reset?.();
+              setRuntimeError(null);
+              setReloadKey(k => k + 1);
+            }}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/10 text-zinc-200 text-xs font-medium transition-colors"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reload
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="w-full h-full flex flex-col bg-[#0b0d11] overflow-hidden">
+      {/* Toolbar: Preview | Code toggle + Reset/Reload */}
+      <div className="shrink-0 h-10 px-3 border-b border-white/10 bg-[#111318] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-compact-pill
+            onClick={() => setView('preview')}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+              view === 'preview'
+                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            Preview
+          </button>
+          <button
+            type="button"
+            data-compact-pill
+            onClick={() => setView('code')}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+              view === 'code'
+                ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
+            }`}
+          >
+            <Code className="h-3.5 w-3.5" />
+            Code
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-mono text-zinc-500 hidden sm:inline">
+            Sandpack Bundler • {Object.keys(sandpackFiles).length} files
+          </span>
+          <button
+            type="button"
+            data-compact-pill
+            onClick={() => {
+              setRuntimeError(null);
+              setReloadKey(k => k + 1);
+            }}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-xs font-medium transition-colors"
+            title="Reset / Reload Preview"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reload
+          </button>
+        </div>
+      </div>
+
+      {/* Main Sandpack Area wrapped in strict ErrorBoundary */}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        {runtimeError && view === 'preview' ? (
+          renderCrashFallback(runtimeError)
+        ) : (
+          <SandpackErrorBoundary
+            key={reloadKey}
+            onError={msg => setRuntimeError(msg)}
+            fallback={(msg, reset) => renderCrashFallback(msg, reset)}
+          >
+            <SandpackProvider
+              template="react-ts"
+              theme="dark"
+              files={sandpackFiles}
+              customSetup={{
+                dependencies: {
+                  'lucide-react': 'latest',
+                },
+              }}
+              options={{
+                externalResources: ['https://cdn.tailwindcss.com'],
+                recompileMode: 'delayed',
+                recompileDelay: 400,
+              }}
+            >
+              <SandpackErrorWatcher onRuntimeError={msg => setRuntimeError(msg)} />
+              <SandpackLayout
+                style={{
+                  height: '100%',
+                  border: 'none',
+                  borderRadius: 0,
+                  background: '#0b0d11',
+                }}
+              >
+                {view === 'code' ? (
+                  <>
+                    <SandpackFileExplorer style={{ height: '100%', minWidth: 160, maxWidth: 220 }} />
+                    <SandpackCodeEditor
+                      showTabs
+                      showLineNumbers
+                      showInlineErrors
+                      style={{ height: '100%', flex: 1 }}
+                    />
+                  </>
+                ) : (
+                  <SandpackPreview
+                    showOpenInCodeSandbox={false}
+                    showRefreshButton={false}
+                    style={{ height: '100%', width: '100%' }}
+                  />
+                )}
+              </SandpackLayout>
+            </SandpackProvider>
+          </SandpackErrorBoundary>
+        )}
+      </div>
+    </div>
+  );
+};

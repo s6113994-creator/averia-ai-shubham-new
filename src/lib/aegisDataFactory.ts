@@ -334,9 +334,19 @@ export async function fetchLiveNewsItems(
         .filter((n: LiveNewsRagItem) => n.title.length > 0);
 
       if (mapped.length > 0) {
+        // Strict deduplication by normalized URL or title
+        const seen = new Set<string>();
+        const deduped: LiveNewsRagItem[] = [];
+        for (const item of mapped) {
+          const key = (item.url || item.title).toLowerCase().trim();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          deduped.push(item);
+        }
+
         // Refresh local cache silently for offline/fallback continuity
         storeTrustedNewsContext(
-          mapped.map(n => ({
+          deduped.map(n => ({
             title: n.title,
             summary: n.summary,
             evidence: `Live Supabase news_items: ${n.source}`,
@@ -345,8 +355,8 @@ export async function fetchLiveNewsItems(
           }))
         );
         const filtered =
-          mediaFilter === 'all' ? mapped : mapped.filter(item => item.mediaType === mediaFilter);
-        return (filtered.length > 0 ? filtered : mapped).slice(0, limit);
+          mediaFilter === 'all' ? deduped : deduped.filter(item => item.mediaType === mediaFilter);
+        return (filtered.length > 0 ? filtered : deduped).slice(0, limit);
       }
     }
   } catch {
@@ -387,170 +397,4 @@ export async function fetchLiveNewsRagPrompt(
       `${idx + 1}. ${n.title} — ${n.summary} [Source: ${n.source}${n.category ? ` • ${n.category}` : ''}]`
   );
   return `[Live Verified News Context (Read-Only from Supabase news_items)]\nUse these real, current headlines directly when answering. NEVER say you cannot fetch real-time data.\n${lines.join('\n')}`;
-}
-
-/**
- * Builds a dark News-page-style interactive HTML cards view populated with real
- * Supabase `news_items` rows, including filter tabs (`All | Long Video | Reels | Images | Text`),
- * embedded video/reel/image previews, source + date badges, 2-line summaries, and clickable links.
- */
-export function buildInteractiveNewsCardsHtml(
-  items: LiveNewsRagItem[],
-  initialFilter: NewsCardMediaFilter = 'all'
-): string {
-  const esc = (s: string) =>
-    String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-
-  const getMediaBadge = (t: LiveNewsRagItem['mediaType']) =>
-    t === 'video' ? 'Long Video' : t === 'reel' ? 'Reel' : t === 'image' ? 'Image' : 'Text';
-
-  const getEmbedSrc = (videoUrl?: string): string | null => {
-    if (!videoUrl) return null;
-    const ytMatch = videoUrl.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
-    if (ytMatch?.[1]) return `https://www.youtube.com/embed/${ytMatch[1]}`;
-    return null;
-  };
-
-  const cards = items
-    .map((n, idx) => {
-      const embedSrc = getEmbedSrc(n.videoUrl);
-      const isDirectVideo = Boolean(n.videoUrl && /\.(mp4|webm|ogg)(\?|$)/i.test(n.videoUrl));
-      const mediaBlock =
-        n.mediaType === 'video' || n.mediaType === 'reel'
-          ? embedSrc
-            ? `<div class="relative ${n.mediaType === 'reel' ? 'aspect-[9/12] max-h-64 mx-auto w-full' : 'aspect-video'} overflow-hidden rounded-xl bg-black border border-white/10">
-                 <iframe src="${esc(embedSrc)}" class="w-full h-full" allowfullscreen loading="lazy" title="${esc(n.title)}"></iframe>
-               </div>`
-            : isDirectVideo
-              ? `<div class="relative ${n.mediaType === 'reel' ? 'aspect-[9/12] max-h-64 mx-auto w-full' : 'aspect-video'} overflow-hidden rounded-xl bg-black border border-white/10">
-                   <video src="${esc(n.videoUrl!)}" controls preload="metadata" poster="${esc(n.imageUrl || '')}" class="w-full h-full object-cover"></video>
-                 </div>`
-              : n.imageUrl
-                ? `<div class="relative aspect-video overflow-hidden rounded-xl bg-zinc-800 border border-white/10">
-                     <img src="${esc(n.imageUrl)}" alt="${esc(n.title)}" class="w-full h-full object-cover" loading="lazy" />
-                     <span class="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-xs font-semibold">▶ ${getMediaBadge(n.mediaType)}</span>
-                   </div>`
-                : ''
-          : n.imageUrl
-            ? `<div class="relative aspect-video overflow-hidden rounded-xl bg-zinc-800 border border-white/10">
-                 <img src="${esc(n.imageUrl)}" alt="${esc(n.title)}" class="w-full h-full object-cover" loading="lazy" />
-               </div>`
-            : '';
-
-      const dateLabel = n.publishedAt
-        ? esc(new Date(n.publishedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
-        : 'Live';
-
-      return `
-      <article data-media="${esc(n.mediaType)}" class="news-card group rounded-2xl border border-white/10 bg-[#121316] p-4 hover:border-emerald-400/40 hover:bg-[#17191e] transition-all flex flex-col gap-3 shadow-lg">
-        ${mediaBlock}
-        <div class="flex items-center justify-between gap-2 text-[11px]">
-          <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 font-medium">${getMediaBadge(n.mediaType)}</span>
-          <span class="text-zinc-400 truncate">${esc(n.source)} • ${dateLabel}</span>
-        </div>
-        <h2 class="text-sm font-semibold text-white leading-snug group-hover:text-emerald-200 transition-colors">${idx + 1}. ${esc(n.title)}</h2>
-        <p class="text-xs text-zinc-400 leading-relaxed flex-1" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(n.summary)}</p>
-        <div class="flex items-center justify-between pt-2 border-t border-white/[0.06]">
-          <span class="text-[10px] uppercase tracking-wider text-zinc-500">${esc(n.category || 'general')}</span>
-          ${n.url || n.videoUrl ? `<a href="${esc(n.url || n.videoUrl || '#')}" target="_blank" rel="noopener noreferrer" class="text-xs font-medium text-emerald-300 hover:text-emerald-200">Open Source →</a>` : ''}
-        </div>
-      </article>`;
-    })
-    .join('\n');
-
-  const tabs: Array<{ id: NewsCardMediaFilter; label: string }> = [
-    { id: 'all', label: 'All' },
-    { id: 'video', label: 'Long Video' },
-    { id: 'reel', label: 'Reels' },
-    { id: 'image', label: 'Images' },
-    { id: 'text', label: 'Text' },
-  ];
-
-  const tabsHtml = tabs
-    .map(
-      t => `<button type="button" data-filter="${t.id}" class="filter-tab px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-        t.id === initialFilter
-          ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
-          : 'bg-white/[0.04] text-zinc-400 border-white/10 hover:text-white hover:bg-white/[0.08]'
-      }">${t.label}</button>`
-    )
-    .join('');
-
-  return `<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Live Verified News Feed</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-[#090a0d] text-zinc-100 min-h-screen p-4 sm:p-7 font-sans">
-  <div class="max-w-6xl mx-auto space-y-5">
-    <header class="flex flex-col gap-4 border-b border-white/10 pb-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-            <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            Live Verified News Cards
-          </h1>
-          <p class="text-xs text-zinc-400 mt-0.5">Read-only from Supabase <code>news_items</code> (${items.length} real records)</p>
-        </div>
-        <input id="newsSearch" type="search" placeholder="Search headlines..." class="w-full sm:w-64 rounded-xl bg-zinc-900 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-400/60" />
-      </div>
-      <div class="flex flex-wrap items-center gap-2" id="filterTabs">
-        ${tabsHtml}
-      </div>
-    </header>
-    <main id="newsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      ${cards || '<p class="text-sm text-zinc-400">No live news items available right now.</p>'}
-    </main>
-    <p id="emptyFilter" class="hidden text-center text-xs text-zinc-500 py-8">No items match this filter.</p>
-  </div>
-  <script>
-    (function () {
-      var activeFilter = ${JSON.stringify(initialFilter)};
-      var input = document.getElementById('newsSearch');
-      var cards = Array.from(document.querySelectorAll('.news-card'));
-      var tabs = Array.from(document.querySelectorAll('.filter-tab'));
-      var empty = document.getElementById('emptyFilter');
-
-      function applyFilters() {
-        var q = input ? input.value.toLowerCase().trim() : '';
-        var visible = 0;
-        cards.forEach(function (card) {
-          var media = card.getAttribute('data-media') || 'text';
-          var matchTab = activeFilter === 'all' || media === activeFilter;
-          var matchSearch = !q || card.textContent.toLowerCase().indexOf(q) !== -1;
-          var show = matchTab && matchSearch;
-          card.style.display = show ? '' : 'none';
-          if (show) visible++;
-        });
-        if (empty) empty.classList.toggle('hidden', visible > 0);
-      }
-
-      tabs.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          activeFilter = btn.getAttribute('data-filter') || 'all';
-          tabs.forEach(function (t) {
-            var isAct = t === btn;
-            t.className = 'filter-tab px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ' + (
-              isAct
-                ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
-                : 'bg-white/[0.04] text-zinc-400 border-white/10 hover:text-white hover:bg-white/[0.08]'
-            );
-          });
-          applyFilters();
-        });
-      });
-
-      if (input) input.addEventListener('input', applyFilters);
-      applyFilters();
-    })();
-  </script>
-</body>
-</html>`;
 }

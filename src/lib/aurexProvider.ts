@@ -1,16 +1,19 @@
 import {
   AEGIS_TIMEOUT_MS,
   parseAegisThinkTags,
+  resolveChatCompletionsUrl,
   type AegisChatMessage,
   type AegisParsedReply,
 } from '@/services/aegisProvider';
 
 export const AUREX_TIMEOUT_MS = AEGIS_TIMEOUT_MS; // 240_000 ms (4 minutes)
+export const AUREX_MODEL_NAME = 'aurex-14b';
 export const AUREX_DEFAULT_MAX_TOKENS = 1024;
+export const AUREX_WAKING_STATUS = 'Aurex-14B engine waking up (Modal GPU cold start)…';
 export const AUREX_MISSING_ENDPOINT_MESSAGE =
   'Aurex endpoint is not configured. Set VITE_AUREX_ENDPOINT in your environment to enable deep reasoning.';
 export const AUREX_UNREACHABLE_MESSAGE =
-  'Aurex is temporarily unreachable. Retry in a moment or switch to Aegis.';
+  'Aurex-14B is temporarily unreachable. Retry in a moment or switch to Aegis.';
 
 export class AurexUnreachableError extends Error {
   constructor(message = AUREX_UNREACHABLE_MESSAGE) {
@@ -24,8 +27,10 @@ export interface CallAurexOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   endpointUrl?: string;
+  model?: string;
   maxTokens?: number;
   maxContinuations?: number;
+  onColdStart?: (status: string) => void;
 }
 
 export type AurexParsedReply = AegisParsedReply;
@@ -33,25 +38,29 @@ export type AurexParsedReply = AegisParsedReply;
 export const parseAurexThinkTags = parseAegisThinkTags;
 
 /**
- * Isolated Aurex Deep Reasoning Engine client.
- * Reads `import.meta.env.VITE_AUREX_ENDPOINT`, reuses Aegis's CORS, error handling,
- * `max_tokens: 1024`, 240000ms timeout, and auto-continue on `finish_reason === 'length'`.
+ * Isolated Aurex-14B Deep Reasoning Engine client.
+ * Reads `import.meta.env.VITE_AUREX_ENDPOINT` strictly (zero hardcoded Modal URLs),
+ * calls OpenAI-compatible `/v1/chat/completions` with `model: 'aurex-14b'`,
+ * supports AbortController, GPU cold-start notification, and auto-continue on `finish_reason === 'length'`.
  */
 export async function callAurexEngine(options: CallAurexOptions): Promise<{
   rawContent: string;
   thinking: string | null;
   answer: string;
+  model: string;
 }> {
   const {
     messages,
     signal,
     timeoutMs = AUREX_TIMEOUT_MS,
     endpointUrl = (import.meta.env.VITE_AUREX_ENDPOINT as string | undefined) || '',
+    model = AUREX_MODEL_NAME,
     maxTokens = AUREX_DEFAULT_MAX_TOKENS,
     maxContinuations = 2,
+    onColdStart,
   } = options;
 
-  const targetUrl = endpointUrl.trim();
+  const targetUrl = resolveChatCompletionsUrl(endpointUrl);
   if (!targetUrl) {
     throw new AurexUnreachableError(AUREX_MISSING_ENDPOINT_MESSAGE);
   }
@@ -70,6 +79,12 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
+  const wakeTimer = onColdStart
+    ? setTimeout(() => {
+        onColdStart(AUREX_WAKING_STATUS);
+      }, 4000)
+    : null;
+
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -79,6 +94,7 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
     const conversationMessages: AegisChatMessage[] = [...messages];
     let combinedRawContent = '';
     let continuations = 0;
+    let activeModelName = model;
 
     while (true) {
       const response = await fetch(targetUrl, {
@@ -87,17 +103,28 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
+          model,
           messages: conversationMessages,
           max_tokens: maxTokens,
         }),
         signal: controller.signal,
       });
 
+      if (wakeTimer) clearTimeout(wakeTimer);
+
       if (!response.ok) {
+        if (response.status === 404 || response.status === 429 || response.status === 503) {
+          throw new AurexUnreachableError(`Aurex-14B HTTP ${response.status} — endpoint unavailable or rate limited.`);
+        }
         throw new AurexUnreachableError(AUREX_UNREACHABLE_MESSAGE);
       }
 
       const data = await response.json().catch(() => null);
+      if (typeof data?.model === 'string' && data.model.trim()) {
+        activeModelName = data.model.trim();
+      }
+      console.log(`[Aurex] Active model: ${activeModelName}`);
+
       const choice = data?.choices?.[0];
       const content = choice?.message?.content;
 
@@ -127,6 +154,7 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
       rawContent: combinedRawContent,
       thinking: parsed.thinking,
       answer: parsed.answer,
+      model: activeModelName,
     };
   } catch (err: any) {
     if (err?.name === 'AbortError' && !timedOut && signal?.aborted) {
@@ -137,6 +165,7 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
     }
     throw new AurexUnreachableError(AUREX_UNREACHABLE_MESSAGE);
   } finally {
+    if (wakeTimer) clearTimeout(wakeTimer);
     clearTimeout(timer);
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);

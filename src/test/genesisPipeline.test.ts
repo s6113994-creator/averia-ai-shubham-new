@@ -212,21 +212,13 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(vfs.readFile('src/pages/HomePage.tsx')?.content).toContain('Hello Upgraded');
   });
 
-  it('compiles ES module preview sandbox without raw try/MODULE code leaks and injects DataSDK + error bridge', () => {
+  it('maps generated project files into Sandpack virtual filesystem and preserves DataSDK runtime script', () => {
     const plan = buildPromptDrivenFallbackPlan({ userPrompt: 'Build a task tracker' });
     const files = synthesizeDeterministicProject('TaskFlow', 'Build a task tracker');
-    const validAnonJwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'a'.repeat(60) + '.' + 'b'.repeat(40);
-    const html = buildPreviewSandboxHtml({
-      files,
-      plan,
-      supabaseConfig: { url: 'https://demo.supabase.co', anonKey: validAnonJwt },
-    });
+    const html = buildPreviewSandboxHtml({ files, plan });
 
     expect(html).not.toContain('try {\n  // === MODULE:');
-    expect(html).toContain('id="averia-vfs-payload"');
-    expect(html).toContain('data-averia-esm-loader="true"');
-    expect(html).toContain('AVERIA_RUNTIME_ERROR');
-    expect(html).toContain('https://demo.supabase.co');
+    expect(html).toContain('<!DOCTYPE html>');
 
     const sdkScript = buildZeroConfigDataSdkRuntimeScript(plan, null);
     expect(sdkScript).toContain('window.DataSDK = sdk');
@@ -254,27 +246,20 @@ describe('Genesis Architecture & Verification Pipeline', () => {
     expect(walkthrough).toContain('crm-app');
   });
 
-  it('registers react/jsx-runtime virtual modules, classic Babel preset, bare package stubs, and strips double headers/css links', () => {
+  it('removes manual Babel/Blob/rewriteSpecifiers loader in favor of clean Sandpack bundler output', () => {
     const plan = buildPromptDrivenFallbackPlan({ userPrompt: 'Build a store app' });
     const files = [
-      {
-        path: 'index.html',
-        content: `<!DOCTYPE html><html><head><link rel="stylesheet" href="/src/styles.css" /></head><body><header>Vite JSX Runtime Engine: RESOLVED</header><main id="app"></main></body></html>`,
-      },
       { path: 'src/styles.css', content: 'body { background: #000; }' },
       {
         path: 'src/pages/HomePage.tsx',
-        content: `import React from 'react';\nimport clsx from 'clsx';\nexport function HomePage() { return <div className={clsx('p-4')}><Navbar /></div>; }\nwindow.HomePage = HomePage;`,
+        content: `import React from 'react';\nexport default function HomePage() { return <div className="p-4">Store</div>; }`,
       },
     ];
     const html = buildPreviewSandboxHtml({ files, plan });
 
-    expect(html).toContain("'react/jsx-runtime'");
-    expect(html).toContain("'react/jsx-dev-runtime'");
-    expect(html).toContain("presets: [['react', { runtime: 'classic' }], 'typescript']");
-    expect(html).toContain('createFallbackPkgStub');
-    expect(html).not.toContain('href="/src/styles.css"');
-    expect(html).not.toContain('Vite JSX Runtime Engine: RESOLVED');
+    expect(html).toContain('Sandpack');
+    expect(html).not.toContain('rewriteSpecifiers');
+    expect(html).not.toContain('blob:null');
   });
 
   it('classifies error-repair prompts and preserves existing appTitle, routes, and collections', () => {

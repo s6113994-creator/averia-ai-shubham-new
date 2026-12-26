@@ -169,12 +169,18 @@ export default function Chat() {
     setLoading(true);
     let q = sb.from(table).select('*').order('created_at', { ascending: true });
     if (isJoint) q = q.eq('workspace_id', scope.workspaceId);
-    const [{ data: mrows }, { data: cts }, { data: bms }, { data: notes }] = await Promise.all([
+    const [{ data: mrows }, { data: cts }, { data: bms }, notesRes] = await Promise.all([
       q,
       sb.from('chat_contacts').select('*').eq('owner_id', user.id).eq('environment_context', envTag),
       sb.from('chat_bookmarks').select('*').eq('user_id', user.id).eq('environment_context', envTag),
-      sb.from('notifications').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(5),
+      (window as any).__AVERIA_NOTIFICATIONS_MISSING__
+        ? Promise.resolve({ data: [], error: null })
+        : sb.from('notifications').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(5),
     ]);
+    if (notesRes?.error && (notesRes.error.status === 404 || notesRes.error.code === 'PGRST205' || notesRes.error.code === '42P01')) {
+      (window as any).__AVERIA_NOTIFICATIONS_MISSING__ = true;
+    }
+    const notes = notesRes?.data ?? [];
     const list: ChatMsg[] = (mrows ?? []) as ChatMsg[];
     const contactRows: ContactRow[] = (cts ?? []) as ContactRow[];
     setMsgs(list);

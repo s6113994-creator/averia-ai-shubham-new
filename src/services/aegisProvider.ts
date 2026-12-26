@@ -1,9 +1,67 @@
 export const AEGIS_TIMEOUT_MS = 240_000;
-export const AEGIS_WAKING_STATUS = 'Aegis engine waking up...';
+export const AEGIS_MODEL_NAME = 'aegis-14b';
+export const AEGIS_WAKING_STATUS = 'Aegis-14B engine waking up (Modal GPU cold start)…';
 export const AEGIS_UNREACHABLE_MESSAGE =
-  'Aegis is temporarily unreachable. Retry in a moment or switch to Genesis.';
+  'Aegis-14B is temporarily unreachable. Retry in a moment or switch to Genesis.';
+export const AEGIS_MISSING_ENDPOINT_MESSAGE =
+  'Aegis endpoint is not configured. Set VITE_AVERIA_AEGIS_URL in your environment.';
 export const AEGIS_TASK_NO_ROUTE_RULE =
   'NEVER output JSON routes like app_builder or game_builder. NEVER output {"status":"queued"}.';
+
+/**
+ * Normalizes an OpenAI-compatible base URL into its `/v1/chat/completions` endpoint.
+ * Zero hardcoded URLs — returns empty string if env var is unset.
+ */
+export function resolveChatCompletionsUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/\/v1\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (/\/v1$/i.test(trimmed)) return `${trimmed}/chat/completions`;
+  return `${trimmed}/v1/chat/completions`;
+}
+
+/**
+ * Extracts exported default & named symbol names from a generated TS/TSX/JS/JSX file
+ * so subsequent files only import real, existing symbols (prevents missing export crashes).
+ */
+export function extractFileExportSymbols(code: string): {
+  defaultExport: string | null;
+  namedExports: string[];
+} {
+  if (!code) return { defaultExport: null, namedExports: [] };
+
+  let defaultExport: string | null = null;
+  const named = new Set<string>();
+
+  const defaultFn = code.match(/export\s+default\s+(?:async\s+)?(?:function|class)\s+([A-Za-z0-9_$]+)/);
+  const defaultId = code.match(/export\s+default\s+([A-Za-z0-9_$]+)\s*;?/);
+  if (defaultFn?.[1]) defaultExport = defaultFn[1];
+  else if (defaultId?.[1] && !/^(function|class|async|const|let|var|\{|\(|\[)$/.test(defaultId[1])) {
+    defaultExport = defaultId[1];
+  } else if (/export\s+default\b/.test(code)) {
+    defaultExport = 'default';
+  }
+
+  for (const m of code.matchAll(/export\s+(?:async\s+)?(?:function|class|const|let|var|type|interface|enum)\s+([A-Za-z0-9_$]+)/g)) {
+    if (m[1]) named.add(m[1]);
+  }
+  for (const m of code.matchAll(/export\s*\{([^}]+)\}/g)) {
+    const inner = m[1] || '';
+    for (const part of inner.split(',')) {
+      const cleaned = part.trim().replace(/^type\s+/, '');
+      if (!cleaned) continue;
+      const asMatch = cleaned.match(/^([A-Za-z0-9_$]+)\s+as\s+([A-Za-z0-9_$]+)$/);
+      const expName = asMatch ? asMatch[2] : cleaned;
+      if (expName && expName !== 'default') named.add(expName);
+    }
+  }
+
+  return {
+    defaultExport,
+    namedExports: Array.from(named),
+  };
+}
 
 export type AegisMediaRoute =
   | 'video_generation'
@@ -192,20 +250,23 @@ export interface CallAegisOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   endpointUrl?: string;
+  model?: string;
   maxContinuations?: number;
   maxTokens?: number;
+  onColdStart?: (status: string) => void;
 }
 
 /**
- * Isolated Aegis engine client.
- * Reads `import.meta.env.VITE_AVERIA_AEGIS_URL`, bypasses all Gemini key logic,
- * sends an OpenAI-compatible chat payload, enforces a 180s timeout, and
- * auto-continues up to 3 times when `finish_reason === 'length'`.
+ * Isolated Aegis-14B engine client.
+ * Reads `import.meta.env.VITE_AVERIA_AEGIS_URL` strictly (zero hardcoded Modal URLs),
+ * calls OpenAI-compatible `/v1/chat/completions` with `model: 'aegis-14b'`,
+ * supports AbortController, GPU cold-start notification, and auto-continue on `finish_reason === 'length'`.
  */
 export async function callAegisEngine(options: CallAegisOptions): Promise<{
   rawContent: string;
   thinking: string | null;
   answer: string;
+  model: string;
 }> {
   const {
     promptWithWorkspaceContext = '',
@@ -213,13 +274,15 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     signal,
     timeoutMs = AEGIS_TIMEOUT_MS,
     endpointUrl = (import.meta.env.VITE_AVERIA_AEGIS_URL as string | undefined) || '',
+    model = AEGIS_MODEL_NAME,
     maxContinuations = 3,
     maxTokens,
+    onColdStart,
   } = options;
 
-  const targetUrl = endpointUrl.trim();
+  const targetUrl = resolveChatCompletionsUrl(endpointUrl);
   if (!targetUrl) {
-    throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
+    throw new AegisUnreachableError(AEGIS_MISSING_ENDPOINT_MESSAGE);
   }
 
   const controller = new AbortController();
@@ -236,6 +299,12 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
+  const wakeTimer = onColdStart
+    ? setTimeout(() => {
+        onColdStart(AEGIS_WAKING_STATUS);
+      }, 4000)
+    : null;
+
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -249,6 +318,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
 
     let combinedRawContent = '';
     let continuations = 0;
+    let activeModelName = model;
 
     while (true) {
       const response = await fetch(targetUrl, {
@@ -257,17 +327,28 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
+          model,
           messages: conversationMessages,
           ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
         }),
         signal: controller.signal,
       });
 
+      if (wakeTimer) clearTimeout(wakeTimer);
+
       if (!response.ok) {
+        if (response.status === 404 || response.status === 429 || response.status === 503) {
+          throw new AegisUnreachableError(`Aegis-14B HTTP ${response.status} — endpoint unavailable or rate limited.`);
+        }
         throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
       }
 
       const data = await response.json().catch(() => null);
+      if (typeof data?.model === 'string' && data.model.trim()) {
+        activeModelName = data.model.trim();
+      }
+      console.log(`[Aegis] Active model: ${activeModelName}`);
+
       const choice = data?.choices?.[0];
       const content = choice?.message?.content;
 
@@ -297,6 +378,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
       rawContent: combinedRawContent,
       thinking: parsed.thinking,
       answer: parsed.answer,
+      model: activeModelName,
     };
   } catch (err: any) {
     if (err?.name === 'AbortError' && !timedOut && signal?.aborted) {
@@ -307,6 +389,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     }
     throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
   } finally {
+    if (wakeTimer) clearTimeout(wakeTimer);
     clearTimeout(timer);
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);

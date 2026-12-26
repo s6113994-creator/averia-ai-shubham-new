@@ -450,10 +450,32 @@ export function buildStructuredWalkthrough(params: {
   ].join('\n');
 }
 
+const QA_STAGE_TIMEOUT_MS = 45_000;
+const QA_HARD_MAX_RETRIES = 2;
+
+function isFatalHttpStatusError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '');
+  return /\b(404|429|503)\b|not found|rate limit|quota|service unavailable/i.test(msg);
+}
+
+async function withHardTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Self-Healing QA Guard (`qaGuard`).
- * Runs syntax, import, and route-wiring checks with up to 2 automated repair passes,
- * updates VFS in place, and returns a structured completion walkthrough.
+ * Enforces a HARD 45s per-stage timeout and HARD max 2 retry cap.
+ * Immediately stops on HTTP 404 / 429 / 503 or repeated failure and returns partial valid files.
  */
 export async function runQaVerificationAndSelfHeal(params: {
   vfs: WorkspaceVfs;
@@ -478,29 +500,68 @@ export async function runQaVerificationAndSelfHeal(params: {
     mode,
     localFolderName,
     supabaseConfig,
-    maxPasses = 2,
+    maxPasses = QA_HARD_MAX_RETRIES,
     onProgress,
   } = params;
 
+  const effectiveMaxPasses = Math.min(Math.max(1, maxPasses), QA_HARD_MAX_RETRIES);
   const legacyManifest = toLegacyGenesisManifest(plan);
-  const loopResult = await runGenesisVerifyAndAutoRepairLoop({
-    files: vfs.listFiles(),
-    manifest: legacyManifest,
-    userGoal: plan.manifest.userGoal,
-    brandTitle: plan.appTitle,
-    survivor,
-    availableKeys,
-    maxPasses,
-    onProgress,
-  });
+
+  let loopResult: Awaited<ReturnType<typeof runGenesisVerifyAndAutoRepairLoop>>;
+  try {
+    loopResult = await withHardTimeout(
+      runGenesisVerifyAndAutoRepairLoop({
+        files: vfs.listFiles(),
+        manifest: legacyManifest,
+        userGoal: plan.manifest.userGoal,
+        brandTitle: plan.appTitle,
+        survivor,
+        availableKeys,
+        maxPasses: effectiveMaxPasses,
+        onProgress,
+      }),
+      QA_STAGE_TIMEOUT_MS,
+      'QA Verify & Repair'
+    );
+  } catch (stageErr: any) {
+    const partialFiles = vfs.listFiles();
+    onProgress?.('verified', `Stopped QA loop early (${stageErr?.message || 'timeout'}); keeping ${partialFiles.length} partial file(s).`);
+    const errObj: GenesisVerifyError = {
+      file: 'qaGuard',
+      line: 1,
+      message: stageErr?.message || 'QA stage timed out',
+      rule: 'qa-hard-timeout',
+    };
+    return {
+      files: partialFiles,
+      verification: {
+        ok: false,
+        errors: [errObj],
+      },
+      repairAttempts: 0,
+      importErrors: [],
+      walkthroughMarkdown: buildStructuredWalkthrough({
+        plan,
+        files: partialFiles,
+        createdOrUpdatedPaths,
+        patchedPaths,
+        mode,
+        repairAttempts: 0,
+        verifyOk: false,
+        localFolderName,
+        supabaseConfig,
+      }),
+    };
+  }
 
   vfs.loadFiles(loopResult.files);
 
-  // Additional import resolution + runtime safety pass
+  // Additional import resolution + runtime safety pass (capped by effectiveMaxPasses & hard timeout)
   let importErrors = auditUnresolvedImports(vfs.listFiles());
   let totalRepairs = loopResult.repairAttempts;
+  let abortedOnFatalStatus = false;
 
-  if (importErrors.length > 0 && availableKeys.length > 0 && totalRepairs < maxPasses) {
+  if (importErrors.length > 0 && availableKeys.length > 0 && totalRepairs < effectiveMaxPasses) {
     const grouped = new Map<string, GenesisVerifyError[]>();
     for (const err of importErrors) {
       if (!grouped.has(err.file)) grouped.set(err.file, []);
@@ -514,27 +575,39 @@ export async function runQaVerificationAndSelfHeal(params: {
       const target = vfs.readFile(filePath);
       if (!target) continue;
       const errMsg = errs.map(e => `Line ${e.line}: ${e.message}`).join('\n');
-      const healed = await selfHealFileWithGemini({
-        file: target,
-        error: `${errMsg}\nAvailable VFS files: ${vfs.listPaths().join(', ')}`,
-        userGoal: plan.manifest.userGoal,
-        brandTitle: plan.appTitle,
-        survivor,
-        availableKeys,
-        manifest: legacyManifest,
-      });
-      const postAudit = auditFileStructuralIntegrity({ ...target, content: healed }, plan.manifest.userGoal, plan.appTitle, legacyManifest);
-      if (!postAudit.hasErrors && healed.trim().length > 40) {
-        vfs.writeFile(target.path, healed, target.language);
+      try {
+        const healed = await withHardTimeout(
+          selfHealFileWithGemini({
+            file: target,
+            error: `${errMsg}\nAvailable VFS files: ${vfs.listPaths().join(', ')}`,
+            userGoal: plan.manifest.userGoal,
+            brandTitle: plan.appTitle,
+            survivor,
+            availableKeys,
+            manifest: legacyManifest,
+          }),
+          QA_STAGE_TIMEOUT_MS,
+          `Import repair (${target.path})`
+        );
+        const postAudit = auditFileStructuralIntegrity({ ...target, content: healed }, plan.manifest.userGoal, plan.appTitle, legacyManifest);
+        if (!postAudit.hasErrors && healed.trim().length > 40) {
+          vfs.writeFile(target.path, healed, target.language);
+        }
+      } catch (err: any) {
+        if (isFatalHttpStatusError(err)) {
+          abortedOnFatalStatus = true;
+          onProgress?.('verified', `Stopped auto-fix immediately (${err?.message || 'HTTP error'}). Keeping valid partial files.`);
+          break;
+        }
       }
     }
     importErrors = auditUnresolvedImports(vfs.listFiles());
   }
 
-  // Build-time Babel AST + JSX/bracket balance + JSON/SQL completeness gate before finalizing VFS / disk / checkpoints
+  // Build-time Babel AST + JSX/bracket balance + JSON/SQL completeness gate (HARD max 2 passes, stops on 404/429/503)
   let astGateErrors = validateBuildTimeAstAndSyntaxGate(vfs.listFiles());
   let astHealPass = 0;
-  while (astGateErrors.length > 0 && astHealPass < maxPasses) {
+  while (!abortedOnFatalStatus && astGateErrors.length > 0 && astHealPass < effectiveMaxPasses) {
     astHealPass++;
     const groupedAst = new Map<string, GenesisVerifyError[]>();
     for (const err of astGateErrors) {
@@ -542,7 +615,7 @@ export async function runQaVerificationAndSelfHeal(params: {
       groupedAst.get(err.file)!.push(err);
     }
 
-    onProgress?.('repair', `Targeted self-heal pass ${astHealPass}/${maxPasses} on ${groupedAst.size} broken file(s)...`);
+    onProgress?.('repair', `Targeted self-heal pass ${astHealPass}/${effectiveMaxPasses} on ${groupedAst.size} broken file(s)...`);
     totalRepairs++;
 
     const deterministicFallback = synthesizeDeterministicProject(
@@ -558,27 +631,41 @@ export async function runQaVerificationAndSelfHeal(params: {
 
       let regenerated = target.content;
       if (availableKeys.length > 0) {
-        regenerated = await selfHealFileWithGemini({
-          file: target,
-          error: `PRE-SYNC VALIDATION GATE FAILURE:\n${errMsg}\nFix ONLY this file with complete, syntactically valid code.`,
-          userGoal: plan.manifest.userGoal,
-          brandTitle: plan.appTitle,
-          survivor,
-          availableKeys,
-          manifest: legacyManifest,
-        });
+        try {
+          regenerated = await withHardTimeout(
+            selfHealFileWithGemini({
+              file: target,
+              error: `PRE-SYNC VALIDATION GATE FAILURE:\n${errMsg}\nFix ONLY this file with complete, syntactically valid code.`,
+              userGoal: plan.manifest.userGoal,
+              brandTitle: plan.appTitle,
+              survivor,
+              availableKeys,
+              manifest: legacyManifest,
+            }),
+            QA_STAGE_TIMEOUT_MS,
+            `AST self-heal (${target.path})`
+          );
+        } catch (err: any) {
+          if (isFatalHttpStatusError(err)) {
+            abortedOnFatalStatus = true;
+            onProgress?.('verified', `Stopped auto-fix immediately (${err?.message || 'HTTP error'}). Keeping valid partial files.`);
+            break;
+          }
+          break;
+        }
       }
 
       const recheck = validateBuildTimeAstAndSyntaxGate([{ ...target, content: regenerated }]);
       if (recheck.length === 0 && regenerated.trim().length > 40) {
         vfs.writeFile(target.path, regenerated, target.language);
-      } else if (astHealPass === maxPasses) {
+      } else if (astHealPass === effectiveMaxPasses) {
         const fb = deterministicFallback.find(d => d.path.toLowerCase() === target.path.toLowerCase());
         if (fb) {
           vfs.writeFile(target.path, fb.content, fb.language);
         }
       }
     }
+    if (abortedOnFatalStatus) break;
     astGateErrors = validateBuildTimeAstAndSyntaxGate(vfs.listFiles());
   }
 
