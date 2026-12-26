@@ -116,8 +116,14 @@ import {
   parseAegisFilePlan,
   parseAegisMediaRoute,
   parseAegisThinkTags,
+  prewarmModelEndpoint,
   type AegisMediaRoute,
 } from '@/services/aegisProvider';
+import {
+  clearBuildCheckpoint,
+  loadBuildCheckpoint,
+  saveBuildCheckpoint,
+} from '@/lib/buildCheckpoint';
 import {
   fetchLiveNewsItems,
   fetchLiveNewsRagPrompt,
@@ -3005,6 +3011,8 @@ export default function AveriaAI() {
       subtitle: m.subtitle,
     });
     if (m.id === 'genesis') setGenesisMode('task');
+    if (m.id === 'aegis') prewarmModelEndpoint('aegis');
+    if (m.id === 'aurex') prewarmModelEndpoint('aurex');
   }, []);
 
   const handleSelectCustomGeminiModel = useCallback((gm: AveriaCustomKeyModel) => {
@@ -4350,8 +4358,46 @@ export default function AveriaAI() {
             .replace(/\n*IMPORTANT:\s*Output complete production code blocks[^\n]*/gi, '')
             .trim();
 
-          // Step 1: Planner — request ALL file paths genuinely required (no artificial cap), ending with src/App.tsx
-          const plannerPrompt = `[Task Mode Planner]
+          // Checkpoint & Resume: restore saved plan + completed files + batch index for this chat
+          const existingCheckpoint = loadBuildCheckpoint(convId);
+          const isResumingCheckpoint =
+            Boolean(existingCheckpoint) &&
+            existingCheckpoint!.plannedFiles.length > 0 &&
+            (
+              /fix|retry|continue|resume/i.test(cleanUserRequest) ||
+              existingCheckpoint!.userPrompt.trim().toLowerCase() === cleanUserRequest.toLowerCase()
+            );
+
+          let plannedFiles: string[];
+          let planResThinking: string | null = null;
+          let startBatchIndex = 0;
+          const builtFiles: Array<{ path: string; content: string; language: string }> = [];
+          const completedMap: Record<string, string> = {};
+          let resumeWithDebugThinking = false;
+
+          if (isResumingCheckpoint && existingCheckpoint) {
+            plannedFiles = existingCheckpoint.plannedFiles;
+            startBatchIndex = existingCheckpoint.currentBatchIndex;
+            resumeWithDebugThinking = Boolean(existingCheckpoint.failedDueToError);
+            for (const [fPath, fContent] of Object.entries(existingCheckpoint.completedFiles)) {
+              if (fPath && typeof fContent === 'string' && fContent.trim()) {
+                const lang = detectFileLanguage(fPath);
+                vfsRef.current.writeFile(fPath, fContent, lang);
+                builtFiles.push({ path: fPath, content: fContent, language: lang });
+                completedMap[fPath] = fContent;
+              }
+            }
+            setGenesisStage('generating');
+            appendAegisLog(
+              'Checkpoint',
+              'Aegis Coder',
+              `Resuming from batch ${startBatchIndex + 1} with ${builtFiles.length}/${plannedFiles.length} saved file(s)`,
+              '♻️'
+            );
+          } else {
+            // New build: clear any stale checkpoint and run Planner with thinking ON
+            clearBuildCheckpoint(convId);
+            const plannerPrompt = `[Task Mode Planner]
 ${AEGIS_TASK_NO_ROUTE_RULE}
 Return ONLY a valid JSON array of ALL modular React/TypeScript file paths genuinely required to build a complete, production-grade app (include types, data/store, layout/navigation, feature pages/views, modals/forms, charts/analytics, utilities as needed, and ALWAYS end with "src/App.tsx" as the LAST element).
 Do NOT include explanations, markdown prose, or code blocks.
@@ -4359,20 +4405,31 @@ Do NOT include explanations, markdown prose, or code blocks.
 User Request:
 ${cleanUserRequest}`;
 
-          const planRes = await callAegisEngine({
-            messages: [{ role: 'user', content: plannerPrompt }],
-            signal: abortController.signal,
-            timeoutMs: 240_000,
-            maxTokens: 1024,
-            maxContinuations: 0,
-            enableThinking: true,
-            onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
-          });
-          console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
+            const planRes = await callAegisEngine({
+              messages: [{ role: 'user', content: plannerPrompt }],
+              signal: abortController.signal,
+              timeoutMs: 240_000,
+              maxTokens: 1024,
+              maxContinuations: 0,
+              enableThinking: true,
+              onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+            });
+            console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
+            planResThinking = planRes.thinking;
 
-          const plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
-          setGenesisStage('generating');
-          appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
+            plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
+            saveBuildCheckpoint({
+              chatId: convId,
+              userPrompt: cleanUserRequest,
+              plannedFiles,
+              completedFiles: {},
+              currentBatchIndex: 0,
+              failedDueToError: false,
+              updatedAt: new Date().toISOString(),
+            });
+            setGenesisStage('generating');
+            appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
+          }
 
           // Step 2: Dynamic Batching Coder — 2 files per API call (~20-35s, prevents Vercel 504 timeouts)
           const BATCH_SIZE = 2;
@@ -4381,16 +4438,21 @@ ${cleanUserRequest}`;
             fileBatches.push(plannedFiles.slice(i, i + BATCH_SIZE));
           }
 
-          const builtFiles: Array<{ path: string; content: string; language: string }> = [];
           const nextJsExcludeRe = /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
 
-          for (let batchIdx = 0; batchIdx < fileBatches.length; batchIdx++) {
+          for (let batchIdx = Math.min(startBatchIndex, Math.max(0, fileBatches.length - 1)); batchIdx < fileBatches.length; batchIdx++) {
             const batch = fileBatches[batchIdx];
+            const remainingInBatch = batch.filter(fp => !completedMap[fp]);
+            if (remainingInBatch.length === 0) {
+              continue;
+            }
             const includesEntryApp = batch.some(fp => /(^|\/)App\.(tsx|jsx)$/i.test(fp));
+            const useDebugThinkingForBatch = resumeWithDebugThinking;
+            resumeWithDebugThinking = false;
             appendAegisLog(
               'Aegis Coder',
               'Averia Studio',
-              `Building batch ${batchIdx + 1}/${fileBatches.length}: ${batch.join(', ')}`,
+              `Building batch ${batchIdx + 1}/${fileBatches.length}${useDebugThinkingForBatch ? ' (thinking ON for debug fix)' : ''}: ${batch.join(', ')}`,
               '⚙️'
             );
 
@@ -4432,15 +4494,30 @@ ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
 Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
-            const batchRes = await callAegisEngine({
-              messages: [{ role: 'user', content: batchPrompt }],
-              signal: abortController.signal,
-              timeoutMs: 240_000,
-              maxTokens: 8192,
-              maxContinuations: 3,
-              enableThinking: true,
-              onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
-            });
+            let batchRes;
+            try {
+              batchRes = await callAegisEngine({
+                messages: [{ role: 'user', content: batchPrompt }],
+                signal: abortController.signal,
+                timeoutMs: 240_000,
+                maxTokens: 8192,
+                maxContinuations: 3,
+                // Selective thinking: OFF for normal code batches, ON only when retrying a failed/debug batch
+                enableThinking: useDebugThinkingForBatch,
+                onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+              });
+            } catch (batchErr) {
+              saveBuildCheckpoint({
+                chatId: convId,
+                userPrompt: cleanUserRequest,
+                plannedFiles,
+                completedFiles: completedMap,
+                currentBatchIndex: batchIdx,
+                failedDueToError: true,
+                updatedAt: new Date().toISOString(),
+              });
+              throw batchErr;
+            }
 
             const rawBatchText = batchRes.rawContent || batchRes.answer || '';
             console.log(`[Aegis Raw Batch ${batchIdx + 1}/${fileBatches.length}]`, rawBatchText);
@@ -4455,18 +4532,19 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
               }
               const lang = detectFileLanguage(pf.path);
               vfsRef.current.writeFile(pf.path, pf.content, lang);
+              completedMap[pf.path] = pf.content;
               const existingIdx = builtFiles.findIndex(f => f.path.toLowerCase() === pf.path.toLowerCase());
               if (existingIdx !== -1) builtFiles[existingIdx] = { path: pf.path, content: pf.content, language: lang };
               else builtFiles.push({ path: pf.path, content: pf.content, language: lang });
               appendAegisLog('Aegis Coder', 'Workspace', `Saved ${pf.path} (${pf.content.split('\n').length} lines)`, '✓');
             }
 
-            // Targeted retry only for files missed or rejected in this batch
+            // Targeted retry only for files missed or rejected in this batch (Debug Mode -> thinking ON)
             const missingInBatch = batch.filter(
               fp => !nextJsExcludeRe.test(fp) && !builtFiles.some(bf => bf.path.toLowerCase() === fp.toLowerCase())
             );
             for (const missingPath of missingInBatch) {
-              appendAegisLog('Guardrail', 'Aegis Coder', `Retrying missing file: ${missingPath}`, '🛡️');
+              appendAegisLog('Guardrail', 'Aegis Coder', `Retrying missing file (thinking ON): ${missingPath}`, '🛡️');
               const retryRes = await callAegisEngine({
                 messages: [
                   {
@@ -4490,10 +4568,27 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
               ) {
                 const lang = detectFileLanguage(missingPath);
                 vfsRef.current.writeFile(missingPath, retriedCode, lang);
+                completedMap[missingPath] = retriedCode;
                 builtFiles.push({ path: missingPath, content: retriedCode, language: lang });
                 appendAegisLog('Aegis Coder', 'Workspace', `Saved ${missingPath} (${retriedCode.split('\n').length} lines)`, '✓');
               }
             }
+
+            // Save checkpoint after each completed batch
+            saveBuildCheckpoint({
+              chatId: convId,
+              userPrompt: cleanUserRequest,
+              plannedFiles,
+              completedFiles: completedMap,
+              currentBatchIndex: batchIdx + 1,
+              failedDueToError: false,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+
+          // Clear checkpoint once all batches succeed
+          if (builtFiles.length > 0) {
+            clearBuildCheckpoint(convId);
           }
 
           // Step 3: Auto-Verifier & Single Self-Fix
@@ -4614,7 +4709,7 @@ ${brokenFile.content}
             content: finalSummary,
             intent,
             modelTag: 'aegis',
-            aegisThinking: planRes.thinking,
+            aegisThinking: planResThinking,
             aegisPlaceholderNotice: isAegisIncomplete,
             ...(hasValidComponents
               ? {

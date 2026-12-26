@@ -2,7 +2,7 @@ export const AEGIS_TIMEOUT_MS = 240_000;
 export const AEGIS_MODEL_NAME = 'aegis-14b';
 export const AEGIS_IDENTITY_SYSTEM_PROMPT =
   'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant. ALWAYS use `lucide-react` for UI icons and avoid `react-icons` unless explicitly requested.';
-export const AEGIS_WAKING_STATUS = 'Aegis-14B engine waking up (Modal GPU cold start)…';
+export const AEGIS_WAKING_STATUS = 'Waking up Aegis-14B GPU (first start takes ~30–60s)…';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis-14B is temporarily unreachable. Retry in a moment or switch to Genesis.';
 export const AEGIS_MISSING_ENDPOINT_MESSAGE =
@@ -244,16 +244,45 @@ export function parseAegisThinkTags(raw: string): AegisParsedReply {
 const ERROR_HISTORY_PATTERNS = /temporarily unreachable|Retry in a moment|switch to Genesis/i;
 
 /**
- * Strips poisoned assistant error messages from conversation history before sending
- * to Aegis-14B or Aurex-14B so the model never mimics or gets confused by past outages.
+ * Strips `<think>...</think>` reasoning blocks from past assistant messages
+ * so the conversation history buffer stays compact and maximizes vLLM prefix cache hit rate.
+ */
+export function stripThinkBlocksFromText(text: string): string {
+  if (!text) return '';
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<\|(?:User|Assistant)\|>/gi, '').trim();
+}
+
+/**
+ * Strips poisoned assistant error messages and `<think>...</think>` blocks from
+ * past assistant turns before sending `[system_prompt, ...history, latest_user_message]`.
  */
 export function filterErrorMessagesFromHistory(messages: AegisChatMessage[]): AegisChatMessage[] {
-  return (messages || []).filter(m => {
-    if (m.role === 'assistant' && ERROR_HISTORY_PATTERNS.test(m.content || '')) {
-      return false;
-    }
-    return true;
-  });
+  return (messages || [])
+    .filter(m => {
+      if (m.role === 'assistant' && ERROR_HISTORY_PATTERNS.test(m.content || '')) {
+        return false;
+      }
+      return true;
+    })
+    .map(m => {
+      if (m.role === 'assistant') {
+        return { ...m, content: stripThinkBlocksFromText(m.content || '') };
+      }
+      return m;
+    })
+    .filter(m => m.content.trim().length > 0);
+}
+
+/**
+ * Fire-and-forget pre-warm ping so Modal L4 GPU begins booting while the user is typing.
+ */
+export function prewarmModelEndpoint(target: 'aegis' | 'aurex'): void {
+  if (typeof fetch === 'undefined') return;
+  void fetch('/api/chat-proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target, ping: true }),
+  }).catch(() => {});
 }
 
 /**
@@ -393,7 +422,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
   const wakeTimer = onColdStart
     ? setTimeout(() => {
         onColdStart(AEGIS_WAKING_STATUS);
-      }, 4000)
+      }, 3000)
     : null;
 
   const timer = setTimeout(() => {
@@ -416,12 +445,16 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     let activeModelName = model;
 
     while (true) {
-      const payload = {
+      const payload: Record<string, unknown> = {
         model,
         messages: conversationMessages,
-        enable_thinking: enableThinking,
         stream: true,
         ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
+        ...(enableThinking === false
+          ? { chat_template_kwargs: { enable_thinking: false } }
+          : enableThinking === true
+            ? { chat_template_kwargs: { enable_thinking: true } }
+            : {}),
       };
 
       // Retry once automatically (2s delay) on HTTP 504 / 502 or transient network errors

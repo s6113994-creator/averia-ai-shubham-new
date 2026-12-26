@@ -13,7 +13,7 @@ export const AUREX_MODEL_NAME = 'aurex-14b';
 export const AUREX_IDENTITY_SYSTEM_PROMPT =
   'You are Aurex-14B by Averia AI, a deep reasoning, mathematics, and analytical intelligence engine. When showing code examples with UI icons, ALWAYS use `lucide-react` and avoid `react-icons` unless explicitly requested.';
 export const AUREX_DEFAULT_MAX_TOKENS = 1024;
-export const AUREX_WAKING_STATUS = 'Aurex-14B engine waking up (Modal GPU cold start)…';
+export const AUREX_WAKING_STATUS = 'Waking up Aurex-14B GPU (first start takes ~30–60s)…';
 export const AUREX_MISSING_ENDPOINT_MESSAGE =
   'Aurex endpoint is not configured. Set VITE_AUREX_ENDPOINT in your environment to enable deep reasoning.';
 export const AUREX_UNREACHABLE_MESSAGE =
@@ -89,7 +89,7 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
   const wakeTimer = onColdStart
     ? setTimeout(() => {
         onColdStart(AUREX_WAKING_STATUS);
-      }, 4000)
+      }, 3000)
     : null;
 
   const timer = setTimeout(() => {
@@ -107,12 +107,16 @@ export async function callAurexEngine(options: CallAurexOptions): Promise<{
     let activeModelName = model;
 
     while (true) {
-      const payload = {
+      const payload: Record<string, unknown> = {
         model,
         messages: conversationMessages,
         max_tokens: maxTokens,
-        enable_thinking: enableThinking,
         stream: true,
+        ...(enableThinking === false
+          ? { chat_template_kwargs: { enable_thinking: false } }
+          : enableThinking === true
+            ? { chat_template_kwargs: { enable_thinking: true } }
+            : {}),
       };
 
       // Retry once automatically (2s delay) on HTTP 504 / 502 or transient network errors
