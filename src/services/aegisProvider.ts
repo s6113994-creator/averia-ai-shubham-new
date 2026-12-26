@@ -1,8 +1,8 @@
 export const AEGIS_TIMEOUT_MS = 240_000;
 export const AEGIS_MODEL_NAME = 'aegis-14b';
 export const AEGIS_IDENTITY_SYSTEM_PROMPT =
-  'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant. ALWAYS use `lucide-react` for UI icons and avoid `react-icons` unless explicitly requested.';
-export const AEGIS_WAKING_STATUS = 'Waking up Aegis-14B GPU (first start takes ~30–60s)…';
+  'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant. STRICTLY React + TypeScript + Vite + Tailwind CSS. NEVER import from \'svelte\', \'svelte/store\', or \'vue\'. Use React Context / useState only. ALWAYS use `lucide-react` for UI icons and avoid `react-icons` unless explicitly requested.';
+export const AEGIS_WAKING_STATUS = 'Waking up Aegis-14B GPU…';
 export const AEGIS_UNREACHABLE_MESSAGE =
   'Aegis-14B is temporarily unreachable. Retry in a moment or switch to Genesis.';
 export const AEGIS_MISSING_ENDPOINT_MESSAGE =
@@ -283,6 +283,55 @@ export function prewarmModelEndpoint(target: 'aegis' | 'aurex'): void {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target, ping: true }),
   }).catch(() => {});
+}
+
+/**
+ * Polls `GET /api/chat-proxy?target=aegis|aurex` every 4s (up to 180s) until Modal `/health`
+ * returns 200 OK (`{ ok: true }`), reporting wake-up status instead of an error banner.
+ */
+export async function waitForModelReady(
+  target: 'aegis' | 'aurex',
+  options?: {
+    signal?: AbortSignal;
+    maxWaitMs?: number;
+    intervalMs?: number;
+    onStatus?: (msg: string) => void;
+  }
+): Promise<boolean> {
+  if (typeof fetch === 'undefined') return true;
+  const maxWaitMs = options?.maxWaitMs ?? 180_000;
+  const intervalMs = options?.intervalMs ?? 4_000;
+  const label = target === 'aurex' ? 'Aurex-14B' : 'Aegis-14B';
+  const deadline = Date.now() + maxWaitMs;
+
+  while (Date.now() < deadline) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    try {
+      const resp = await fetch(`/api/chat-proxy?target=${target}`, {
+        method: 'GET',
+        signal: options?.signal,
+      });
+      if (resp.ok) {
+        const json = await resp.json().catch(() => null) as { ok?: boolean; status?: number | string } | null;
+        if (json?.ok === true || json?.status === 200) {
+          return true;
+        }
+        // If endpoint env var is missing on server, fail fast instead of spinning 180s
+        if (json?.status === 'missing_endpoint') {
+          return false;
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') throw err;
+    }
+
+    options?.onStatus?.(`Waking up ${label} GPU…`);
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+  }
+
+  return false;
 }
 
 /**

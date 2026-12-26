@@ -117,6 +117,7 @@ import {
   parseAegisMediaRoute,
   parseAegisThinkTags,
   prewarmModelEndpoint,
+  waitForModelReady,
   type AegisMediaRoute,
 } from '@/services/aegisProvider';
 import {
@@ -4375,6 +4376,14 @@ export default function AveriaAI() {
           const completedMap: Record<string, string> = {};
           let resumeWithDebugThinking = false;
 
+          // Wait for Modal /health (200 OK) before sending first POST /v1/chat/completions
+          await waitForModelReady('aegis', {
+            signal: abortController.signal,
+            maxWaitMs: 180_000,
+            intervalMs: 4_000,
+            onStatus: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+          });
+
           if (isResumingCheckpoint && existingCheckpoint) {
             plannedFiles = existingCheckpoint.plannedFiles;
             startBatchIndex = existingCheckpoint.currentBatchIndex;
@@ -4431,8 +4440,8 @@ ${cleanUserRequest}`;
             appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
           }
 
-          // Step 2: Dynamic Batching Coder — 2 files per API call (~20-35s, prevents Vercel 504 timeouts)
-          const BATCH_SIZE = 2;
+          // Step 2: Dynamic Batching Coder — 1 file per request (~30-70s, prevents Vercel 300s hard cap)
+          const BATCH_SIZE = 1;
           const fileBatches: string[][] = [];
           for (let i = 0; i < plannedFiles.length; i += BATCH_SIZE) {
             fileBatches.push(plannedFiles.slice(i, i + BATCH_SIZE));
@@ -4489,34 +4498,55 @@ ${cleanUserRequest}`;
 ${batch.map((fp, i) => `${i + 1}. ${fp}`).join('\n')}
 
 Format EVERY file as its own fenced code block with the exact file path on the fence line (e.g. \`\`\`tsx src/components/Header.tsx).
+STRICTLY React + TypeScript + Vite + Tailwind CSS. NEVER import from 'svelte', 'svelte/store', or 'vue'. Use React Context / useState only.
 Use Tailwind CSS utility classes only. ALWAYS use \`lucide-react\` for UI icons and avoid \`react-icons\` unless explicitly requested. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default for React components.${entryAppInstruction}
 ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
 Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
             let batchRes;
-            try {
-              batchRes = await callAegisEngine({
-                messages: [{ role: 'user', content: batchPrompt }],
-                signal: abortController.signal,
-                timeoutMs: 240_000,
-                maxTokens: 8192,
-                maxContinuations: 3,
-                // Selective thinking: OFF for normal code batches, ON only when retrying a failed/debug batch
-                enableThinking: useDebugThinkingForBatch,
-                onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
-              });
-            } catch (batchErr) {
-              saveBuildCheckpoint({
-                chatId: convId,
-                userPrompt: cleanUserRequest,
-                plannedFiles,
-                completedFiles: completedMap,
-                currentBatchIndex: batchIdx,
-                failedDueToError: true,
-                updatedAt: new Date().toISOString(),
-              });
-              throw batchErr;
+            let lastBatchErr: unknown = null;
+            for (let retryAttempt = 0; retryAttempt < 3; retryAttempt++) {
+              try {
+                batchRes = await callAegisEngine({
+                  messages: [{ role: 'user', content: batchPrompt }],
+                  signal: abortController.signal,
+                  timeoutMs: 240_000,
+                  maxTokens: 3000,
+                  maxContinuations: 3,
+                  // Selective thinking: OFF for normal code batches, ON only when retrying a failed/debug batch
+                  enableThinking: useDebugThinkingForBatch || retryAttempt > 0,
+                  onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+                });
+                lastBatchErr = null;
+                break;
+              } catch (batchErr: any) {
+                if (batchErr?.name === 'AbortError' || abortController.signal.aborted) {
+                  throw batchErr;
+                }
+                lastBatchErr = batchErr;
+                saveBuildCheckpoint({
+                  chatId: convId,
+                  userPrompt: cleanUserRequest,
+                  plannedFiles,
+                  completedFiles: completedMap,
+                  currentBatchIndex: batchIdx,
+                  failedDueToError: true,
+                  updatedAt: new Date().toISOString(),
+                });
+                if (retryAttempt < 2) {
+                  appendAegisLog(
+                    'Checkpoint',
+                    'Aegis Coder',
+                    `Retrying ${batch.join(', ')} (attempt ${retryAttempt + 2}/3)…`,
+                    '♻️'
+                  );
+                  await new Promise(r => setTimeout(r, 2000));
+                }
+              }
+            }
+            if (!batchRes) {
+              throw lastBatchErr || new Error('Batch generation failed after 3 attempts');
             }
 
             const rawBatchText = batchRes.rawContent || batchRes.answer || '';
@@ -4866,6 +4896,13 @@ ${brokenFile.content}
               ? promptWithWorkspaceContext
               : (typeof m.content === 'string' ? m.content : ''),
         })).filter(m => m.content.trim().length > 0);
+
+        await waitForModelReady('aegis', {
+          signal: abortController.signal,
+          maxWaitMs: 180_000,
+          intervalMs: 4_000,
+          onStatus: status => toast.message(status, { duration: 4000 }),
+        });
 
         const aegisRes = await callAegisEngine({
           messages: aegisMessages,
