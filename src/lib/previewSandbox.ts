@@ -67,10 +67,33 @@ export function parseMultiFileCodeBlocks(rawText: string): GenesisProjectFile[] 
       content
     );
     if (!cleanPath || cleanPath.includes('..') || !isRunnableClientModule(cleanPath)) return;
-    if (!content.trim()) return;
+
+    // Strip stray leading/trailing markdown fences and accidental bare filename header on line 1
+    let cleanedContent = (content || '')
+      .replace(/^\s*```(?:tsx|jsx|ts|js|css|html|json)?[^\n]*\r?\n?/i, '')
+      .replace(/\r?\n?```\s*$/i, '')
+      .trim();
+
+    const lines = cleanedContent.split(/\r?\n/);
+    const firstLine = (lines[0] || '').trim();
+    const baseName = cleanPath.split('/').pop() || cleanPath;
+    if (
+      firstLine &&
+      (
+        firstLine.toLowerCase() === cleanPath.toLowerCase() ||
+        firstLine.toLowerCase() === baseName.toLowerCase() ||
+        firstLine.replace(/^#+\s*/, '').replace(/^file:\s*/i, '').trim().toLowerCase() === cleanPath.toLowerCase() ||
+        /^`?[\w./-]+\.(tsx|jsx|ts|js|css|html|json)`?:?$/i.test(firstLine)
+      )
+    ) {
+      lines.shift();
+      cleanedContent = lines.join('\n').trim();
+    }
+
+    if (!cleanedContent) return;
     fileMap.set(cleanPath.toLowerCase(), {
       path: cleanPath,
-      content: content.trim(),
+      content: cleanedContent,
       language: inferLanguage(cleanPath, fenceLang),
     });
   };

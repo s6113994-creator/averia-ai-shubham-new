@@ -8,13 +8,18 @@ import {
 import {
   AEGIS_CONTINUATION_SYSTEM_PROMPT,
   AEGIS_THINKING_POLICY,
+  applySearchReplacePatch,
   buildQaFixBatchPrompt,
   buildTailContext,
   buildTargetedEditFixPrompt,
   detectCodeTruncation,
+  parseSearchReplaceBlocks,
   routeAegisTaskMode,
   stitchCodeContinuation,
+  stripAccidentalFileHeaderAndFences,
+  validatePatchSafety,
 } from '@/lib/aegisPipeline';
+import { parseMultiFileCodeBlocks } from '@/lib/previewSandbox';
 import {
   buildSessionContextForPrompt,
   extractLocalImportedDependencies,
@@ -170,7 +175,8 @@ describe('Aegis-14B Pipeline 6 Critical Architectural Fixes', () => {
       targetFiles: [{ path: 'src/pages/OrderPage.tsx', content: 'export default function OrderPage() {}' }],
       dependencyFiles: [{ path: 'src/types/order.ts', content: 'export type Order = { id: string };' }],
     });
-    expect(editPrompt).toContain('DO NOT redesign the whole app');
+    expect(editPrompt).toContain('<<<<<<< SEARCH');
+    expect(editPrompt).toContain('DO NOT rewrite or overwrite whole files');
     expect(editPrompt).toContain('src/types/order.ts');
   });
 
@@ -222,5 +228,75 @@ describe('Aegis-14B Pipeline 6 Critical Architectural Fixes', () => {
     resetSessionBuffer('chat-2');
     expect(getActiveSessionBuffer().chatId).toBe('chat-2');
     expect(Object.keys(getActiveSessionBuffer().files)).toHaveLength(0);
+  });
+
+  // ── 7. Production Bug Fixes: SEARCH/REPLACE Patcher, Hard-Blocking Guard & Header/Fence Stripping ──
+  it('parses and applies exact SEARCH/REPLACE patches leaving unrelated lines untouched', () => {
+    const original = [
+      "import React from 'react';",
+      "import { Home } from 'lucide-react';",
+      '',
+      'export default function App() {',
+      '  return <div><Home /><Github /></div>;',
+      '}',
+    ].join('\n');
+
+    const modelOutput = `src/App.tsx
+<<<<<<< SEARCH
+import React from 'react';
+import { Home } from 'lucide-react';
+=======
+import React from 'react';
+import { Home, Github } from 'lucide-react';
+>>>>>>> REPLACE`;
+
+    const hunks = parseSearchReplaceBlocks(modelOutput);
+    expect(hunks).toHaveLength(1);
+    expect(hunks[0].filePath).toBe('src/App.tsx');
+
+    const res = applySearchReplacePatch(original, hunks);
+    expect(res.ok).toBe(true);
+    expect(res.appliedCount).toBe(1);
+    expect(res.content).toContain("import { Home, Github } from 'lucide-react';");
+    expect(res.content).toContain('return <div><Home /><Github /></div>;');
+  });
+
+  it('hard-blocks bare filename stubs, catastrophic shrinkage, and syntax errors', () => {
+    const largeOriginal = Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i};`).join('\n');
+
+    expect(
+      validatePatchSafety({ filePath: 'src/App.tsx', originalContent: largeOriginal, nextContent: 'src/App.tsx' }).allowed
+    ).toBe(false);
+
+    expect(
+      validatePatchSafety({ filePath: 'src/App.tsx', originalContent: largeOriginal, nextContent: 'export const x = 1;' }).allowed
+    ).toBe(false);
+
+    expect(
+      validatePatchSafety({
+        filePath: 'src/App.tsx',
+        originalContent: largeOriginal,
+        nextContent: largeOriginal,
+        syntaxError: 'Unexpected token',
+      }).allowed
+    ).toBe(false);
+
+    expect(
+      validatePatchSafety({
+        filePath: 'src/App.tsx',
+        originalContent: largeOriginal,
+        nextContent: `${largeOriginal}\nexport const line40 = 40;`,
+      }).allowed
+    ).toBe(true);
+  });
+
+  it('strips accidental bare filename headers and stray markdown fences in parser and auto-continue', () => {
+    expect(
+      stripAccidentalFileHeaderAndFences('```tsx\nsrc/App.tsx\nexport default function App() { return null; }\n```', 'src/App.tsx')
+    ).toBe('export default function App() { return null; }');
+
+    const parsed = parseMultiFileCodeBlocks('```tsx src/App.tsx\nsrc/App.tsx\nexport default function App() { return <div>OK</div>; }\n```');
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].content).toBe('export default function App() { return <div>OK</div>; }');
   });
 });

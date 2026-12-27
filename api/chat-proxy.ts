@@ -58,17 +58,28 @@ export default async function handler(req: Request): Promise<Response> {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      const resp = await fetch(`${baseUrl}/health`, { method: 'GET', redirect: 'follow' });
-      return new Response(JSON.stringify({ ok: resp.ok, target: pingTarget, status: resp.status }), {
-        status: 200,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      const resp = await fetch(`${baseUrl}/health`, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: ctrl.signal,
       });
+      return new Response(
+        JSON.stringify({ ok: resp.ok, target: pingTarget, status: resp.ok ? resp.status : 'warming' }),
+        {
+          status: 200,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
     } catch {
-      return new Response(JSON.stringify({ ok: false, target: pingTarget, status: 'waking' }), {
+      return new Response(JSON.stringify({ ok: false, target: pingTarget, status: 'warming' }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -102,17 +113,28 @@ export default async function handler(req: Request): Promise<Response> {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
       try {
-        const resp = await fetch(`${baseUrl}/health`, { method: 'GET', redirect: 'follow' });
-        return new Response(JSON.stringify({ ok: resp.ok, target, status: resp.status }), {
-          status: 200,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        const resp = await fetch(`${baseUrl}/health`, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: ctrl.signal,
         });
+        return new Response(
+          JSON.stringify({ ok: resp.ok, target, status: resp.ok ? resp.status : 'warming' }),
+          {
+            status: 200,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          }
+        );
       } catch {
-        return new Response(JSON.stringify({ ok: false, target, status: 'waking' }), {
+        return new Response(JSON.stringify({ ok: false, target, status: 'warming' }), {
           status: 200,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
+      } finally {
+        clearTimeout(timer);
       }
     }
 

@@ -228,17 +228,57 @@ export function buildTailContext(partialCode: string, lineCount = 40): string {
 }
 
 /**
- * Seamlessly stitches a continuation chunk onto a partial file string.
- * Strips accidental outer code fences and removes accidental overlap at the join seam.
+ * Strips stray markdown code fences (e.g. ```tsx) and accidental bare filename headers
+ * (e.g. `src/App.tsx` on line 1 without comments) before syntax validation or saving to VFS.
  */
-export function stitchCodeContinuation(partialCode: string, rawContinuation: string): string {
-  const base = partialCode || '';
+export function stripAccidentalFileHeaderAndFences(rawCode: string, filePath = ''): string {
+  if (!rawCode) return '';
+  let text = rawCode
+    .replace(/\r\n/g, '\n')
+    .replace(/^\s*```(?:tsx|jsx|ts|js|css|html|json)?[^\n]*\n?/i, '')
+    .replace(/\n?```\s*$/i, '');
+
+  const lines = text.split('\n');
+  const firstLine = (lines[0] || '').trim();
+  const cleanTarget = filePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+  const baseName = cleanTarget.split('/').pop() || '';
+  const strippedHeader = firstLine
+    .replace(/^#+\s*/, '')
+    .replace(/^file:\s*/i, '')
+    .replace(/^[`"']+|[`"']+$/g, '')
+    .replace(/:$/, '')
+    .trim()
+    .toLowerCase();
+
+  if (
+    firstLine &&
+    !firstLine.startsWith('//') &&
+    !firstLine.startsWith('/*') &&
+    !firstLine.startsWith('<!--') &&
+    (
+      (cleanTarget && strippedHeader === cleanTarget) ||
+      (baseName && strippedHeader === baseName) ||
+      /^(?:src\/)?[\w./-]+\.(tsx|jsx|ts|js|css|html|json)$/i.test(strippedHeader)
+    )
+  ) {
+    lines.shift();
+    text = lines.join('\n');
+  }
+
+  return text;
+}
+
+/**
+ * Seamlessly stitches a continuation chunk onto a partial file string.
+ * Strips accidental outer code fences, accidental leading filename headers, and
+ * removes accidental overlap at the join seam.
+ */
+export function stitchCodeContinuation(partialCode: string, rawContinuation: string, filePath = ''): string {
+  const base = stripAccidentalFileHeaderAndFences(partialCode || '', filePath);
   if (!rawContinuation) return base;
 
-  // Strip optional leading opening fence like ```tsx or ```
-  let cont = rawContinuation
-    .replace(/^\s*```(?:tsx|jsx|ts|js|css|html|json)?[^\n]*\r?\n?/i, '')
-    .replace(/\r?\n?```\s*$/i, '');
+  // Strip optional leading opening fence like ```tsx or ``` and bare filename header
+  let cont = stripAccidentalFileHeaderAndFences(rawContinuation, filePath);
 
   if (!cont) return base;
 
@@ -258,9 +298,174 @@ export function stitchCodeContinuation(partialCode: string, rawContinuation: str
   return base + cont;
 }
 
+export interface SearchReplaceHunk {
+  filePath?: string;
+  search: string;
+  replace: string;
+}
+
+/**
+ * Parses minimal Search/Replace diff blocks:
+ *   src/App.tsx
+ *   <<<<<<< SEARCH
+ *   old lines
+ *   =======
+ *   new lines
+ *   >>>>>>> REPLACE
+ */
+export function parseSearchReplaceBlocks(rawText: string, defaultFilePath?: string): SearchReplaceHunk[] {
+  if (!rawText) return [];
+  const hunks: SearchReplaceHunk[] = [];
+  const normalized = rawText.replace(/\r\n/g, '\n');
+
+  const blockRe = /<<<<<<<\s*SEARCH\n([\s\S]*?)\n=======\n([\s\S]*?)\n>>>>>>>\s*REPLACE/g;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(normalized)) !== null) {
+    const before = normalized.slice(0, match.index);
+    const beforeLines = before.split('\n').map(l => l.trim()).filter(Boolean);
+    let detectedPath: string | undefined;
+
+    for (let i = beforeLines.length - 1; i >= Math.max(0, beforeLines.length - 4); i--) {
+      const line = beforeLines[i];
+      const pathMatch = line.match(
+        /(?:^```[a-zA-Z0-9_-]*\s+|^#{1,4}\s+|^\/\/\s*|^file:\s*|^)([\w./-]+\.(?:tsx|jsx|ts|js|css|html|json))\b/i
+      );
+      if (pathMatch?.[1]) {
+        detectedPath = pathMatch[1].replace(/^\.\//, '').replace(/^\/+/, '');
+        break;
+      }
+    }
+
+    hunks.push({
+      filePath: detectedPath || defaultFilePath,
+      search: match[1],
+      replace: match[2],
+    });
+  }
+
+  return hunks;
+}
+
+/**
+ * Applies exact Search/Replace diff hunks to an existing file, leaving all other lines 100% untouched.
+ * Falls back to trailing-whitespace-tolerant line-window matching if exact substring differs only by spaces.
+ */
+export function applySearchReplacePatch(
+  originalContent: string,
+  hunks: SearchReplaceHunk[]
+): { ok: boolean; content: string; appliedCount: number; failedCount: number } {
+  let content = (originalContent || '').replace(/\r\n/g, '\n');
+  let appliedCount = 0;
+  let failedCount = 0;
+
+  for (const hunk of hunks) {
+    const searchNorm = (hunk.search || '').replace(/\r\n/g, '\n');
+    const replaceNorm = (hunk.replace || '').replace(/\r\n/g, '\n');
+
+    if (!searchNorm) {
+      failedCount++;
+      continue;
+    }
+
+    if (content.includes(searchNorm)) {
+      content = content.replace(searchNorm, () => replaceNorm);
+      appliedCount++;
+      continue;
+    }
+
+    // Whitespace-tolerant line-window fallback
+    const contentLines = content.split('\n');
+    const searchLines = searchNorm.split('\n');
+    const norm = (s: string) => s.replace(/[ \t]+/g, ' ').trim();
+    const targetNorm = searchLines.map(norm);
+    let foundIdx = -1;
+
+    if (searchLines.length > 0 && contentLines.length >= searchLines.length) {
+      for (let i = 0; i <= contentLines.length - searchLines.length; i++) {
+        let allMatch = true;
+        for (let j = 0; j < searchLines.length; j++) {
+          if (norm(contentLines[i + j]) !== targetNorm[j]) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) {
+          foundIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (foundIdx !== -1) {
+      const nextLines = [
+        ...contentLines.slice(0, foundIdx),
+        replaceNorm,
+        ...contentLines.slice(foundIdx + searchLines.length),
+      ];
+      content = nextLines.join('\n');
+      appliedCount++;
+    } else {
+      failedCount++;
+    }
+  }
+
+  return {
+    ok: appliedCount > 0 && failedCount === 0,
+    content,
+    appliedCount,
+    failedCount,
+  };
+}
+
+/**
+ * HARD-BLOCKING Anti-Overwrite & QA Safety Guard.
+ * Rejects bare filename stubs, catastrophic file shrinkage (>75% drop or >20 lines -> <10 lines),
+ * and any file that fails Babel/TypeScript syntax parsing BEFORE saving to VFS or Sandpack.
+ */
+export function validatePatchSafety(params: {
+  filePath: string;
+  originalContent?: string | null;
+  nextContent: string;
+  syntaxError?: string | null;
+}): { allowed: boolean; reason?: string } {
+  const { filePath, originalContent, nextContent, syntaxError } = params;
+  const cleaned = stripAccidentalFileHeaderAndFences(nextContent || '', filePath).trim();
+
+  if (!cleaned) {
+    return { allowed: false, reason: `${filePath}: patch output is empty` };
+  }
+
+  const cleanTarget = filePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+  const baseName = cleanTarget.split('/').pop() || '';
+  if (
+    cleaned.toLowerCase() === cleanTarget ||
+    cleaned.toLowerCase() === baseName ||
+    /^(?:src\/)?[\w./-]+\.(tsx|jsx|ts|js|css|html|json)$/i.test(cleaned)
+  ) {
+    return { allowed: false, reason: `${filePath}: output is only a bare filename stub` };
+  }
+
+  if (originalContent && originalContent.trim().length > 0) {
+    const origLines = originalContent.replace(/\r\n/g, '\n').split('\n').length;
+    const nextLines = cleaned.replace(/\r\n/g, '\n').split('\n').length;
+    if (origLines > 20 && (nextLines < 10 || cleaned.length < originalContent.length * 0.25)) {
+      return {
+        allowed: false,
+        reason: `${filePath}: anti-overwrite guard blocked shrinkage (${origLines} -> ${nextLines} lines, ${cleaned.length}/${originalContent.length} chars)`,
+      };
+    }
+  }
+
+  if (syntaxError) {
+    return { allowed: false, reason: `${filePath}: syntax error — ${syntaxError}` };
+  }
+
+  return { allowed: true };
+}
+
 /**
  * Builds the Targeted Patch Mode prompt for Edit / Fix Mode.
- * Passes full file tree, target file(s), directly imported dependencies, and relevant chat history.
+ * Uses Minimal Search/Replace Diff Blocks as the primary format so unrelated lines stay 100% untouched.
  */
 export function buildTargetedEditFixPrompt(params: {
   userPrompt: string;
@@ -291,14 +496,22 @@ export function buildTargetedEditFixPrompt(params: {
         .join('\n\n')}\n`
     : '';
 
-  return `[Targeted ${isErrorFix ? 'Fix' : 'Edit'} Mode — Patch ONLY Affected File(s)]
+  return `[Targeted ${isErrorFix ? 'Fix' : 'Edit'} Mode — Minimal SEARCH/REPLACE Diff Patch]
 ${AEGIS_TASK_NO_ROUTE_RULE}
+PRIMARY OUTPUT FORMAT (use this exact format for every edit — DO NOT rewrite the entire file):
+src/path/to/File.tsx
+<<<<<<< SEARCH
+exact existing lines (with 2-3 lines of context from the Target File below)
+=======
+exact updated fixed lines
+>>>>>>> REPLACE
+
 STRICT RULES:
-- DO NOT redesign the whole app or rewrite unrelated files.
-- Output ONLY the specific file(s) you are updating or adding.
-- Format EVERY updated/new file as its own fenced code block with its exact path on the fence line (e.g. \`\`\`tsx src/pages/OrderPage.tsx).
-- Output the COMPLETE updated content for each modified file (no "// ... rest of file" placeholders).
-- STRICTLY React + TypeScript + Vite + Tailwind CSS + lucide-react. Always preserve existing exports and imports.
+- DO NOT rewrite or overwrite whole files for small fixes (like adding a missing import or fixing a typo).
+- Match the SEARCH block character-for-character from the Target File(s) below.
+- Leave every unrelated line and file 100% untouched.
+- Only output a full fenced file block if you are creating a brand new file that does not exist yet.
+- STRICTLY React + TypeScript + Vite + Tailwind CSS + lucide-react.
 ${recentHistoryBlock}
 Existing Project File Tree:
 ${fileTreeText}
@@ -312,6 +525,7 @@ ${userPrompt}`;
 
 /**
  * Builds the Final +1 QA / Fix Batch prompt containing ONLY broken files and exact compiler errors.
+ * Requests minimal SEARCH/REPLACE diff blocks first.
  */
 export function buildQaFixBatchPrompt(params: {
   brokenFiles: SessionBufferFile[];
@@ -327,11 +541,16 @@ export function buildQaFixBatchPrompt(params: {
     .map(f => `=== ${f.path} ===\n\`\`\`tsx\n${f.content}\n\`\`\``)
     .join('\n\n');
 
-  return `[Final +1 QA / Fix Batch — Targeted Patch Mode]
+  return `[Final +1 QA / Fix Batch — Minimal SEARCH/REPLACE Diff Patch]
 ${AEGIS_TASK_NO_ROUTE_RULE}
-Fix ALL compiler / syntax errors listed below (unclosed strings/JSX tags, typos like \`conststartIndex\`, missing braces, etc.).
-Output ONLY the fixed file(s), each as a complete fenced code block with its exact file path on the fence line (e.g. \`\`\`tsx src/pages/OrderPage.tsx).
-Do NOT alter unrelated files or remove working features.
+Fix ALL compiler / syntax errors listed below (unclosed strings/JSX tags, missing imports, typos like \`conststartIndex\`, missing braces, etc.).
+Use this exact format (DO NOT rewrite unrelated lines):
+src/path/to/File.tsx
+<<<<<<< SEARCH
+exact broken lines (with 2-3 lines of context)
+=======
+exact fixed lines
+>>>>>>> REPLACE
 
 Compiler Errors:
 ${errList}

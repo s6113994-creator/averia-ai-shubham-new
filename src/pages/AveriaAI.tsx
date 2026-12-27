@@ -133,12 +133,16 @@ import {
 import {
   AEGIS_CONTINUATION_SYSTEM_PROMPT,
   AEGIS_THINKING_POLICY,
+  applySearchReplacePatch,
   buildQaFixBatchPrompt,
   buildTailContext,
   buildTargetedEditFixPrompt,
   detectCodeTruncation,
+  parseSearchReplaceBlocks,
   routeAegisTaskMode,
   stitchCodeContinuation,
+  stripAccidentalFileHeaderAndFences,
+  validatePatchSafety,
 } from '@/lib/aegisPipeline';
 import {
   clearBuildCheckpoint,
@@ -4487,13 +4491,114 @@ export default function AveriaAI() {
 
               const contText = contRes.answer || contRes.rawContent || '';
               if (!contText.trim()) break;
-              const stitched = stitchCodeContinuation(currentCode, contText);
+              const stitched = stitchCodeContinuation(currentCode, contText, filePath);
               if (stitched.length <= currentCode.length) break;
               currentCode = stitched;
               currentFinish = contRes.finishReason;
               currentRaw = contText;
             }
-            return currentCode;
+            return stripAccidentalFileHeaderAndFences(currentCode, filePath);
+          };
+
+          // Helper: Applies SEARCH/REPLACE hunks (preferred) or safe full-file blocks with
+          // HARD-BLOCKING anti-overwrite & Babel syntax validation BEFORE writing to VFS.
+          const applyValidatedPatches = async (
+            rawOutput: string,
+            cleanOutput: string,
+            defaultTargetPaths: string[],
+            stepId: string,
+            mode: 'edited' | 'fix',
+            finishReason: string | null
+          ): Promise<{ applied: Array<{ path: string; content: string; language: string }>; rejectedReasons: string[] }> => {
+            const applied: Array<{ path: string; content: string; language: string }> = [];
+            const rejectedReasons: string[] = [];
+            const sessionFiles = getActiveSessionBuffer().files;
+
+            // 1. Primary format: minimal SEARCH/REPLACE diff blocks
+            const hunks = parseSearchReplaceBlocks(cleanOutput || rawOutput, defaultTargetPaths[0]);
+            if (hunks.length > 0) {
+              const grouped = new Map<string, typeof hunks>();
+              for (const h of hunks) {
+                const targetPath = (h.filePath || defaultTargetPaths[0] || '').trim();
+                if (!targetPath) continue;
+                if (!grouped.has(targetPath)) grouped.set(targetPath, []);
+                grouped.get(targetPath)!.push(h);
+              }
+              for (const [fp, fileHunks] of grouped.entries()) {
+                const original = sessionFiles[fp] ?? vfsRef.current.readFile(fp)?.content ?? '';
+                if (!original) {
+                  rejectedReasons.push(`${fp}: original file not found for SEARCH/REPLACE patch`);
+                  continue;
+                }
+                const res = applySearchReplacePatch(original, fileHunks);
+                if (!res.ok) {
+                  rejectedReasons.push(`${fp}: SEARCH block did not match existing file (${res.failedCount} unmatched hunk(s))`);
+                  continue;
+                }
+                const cleaned = stripAccidentalFileHeaderAndFences(res.content, fp);
+                const babelErr = checkBrowserBabelSyntax(fp, cleaned);
+                const safety = validatePatchSafety({
+                  filePath: fp,
+                  originalContent: original,
+                  nextContent: cleaned,
+                  syntaxError: babelErr,
+                });
+                if (!safety.allowed) {
+                  rejectedReasons.push(safety.reason || `${fp}: patch blocked by safety guard`);
+                  continue;
+                }
+                const lang = detectFileLanguage(fp);
+                vfsRef.current.writeFile(fp, cleaned, lang);
+                syncSessionFile(fp, cleaned);
+                agentActivityEvents.emitFileChange(fp, original, cleaned, mode, stepId);
+                applied.push({ path: fp, content: cleaned, language: lang });
+              }
+              if (applied.length > 0 || rejectedReasons.length > 0) {
+                return { applied, rejectedReasons };
+              }
+            }
+
+            // 2. Secondary fallback: full fenced blocks (STRICTLY guarded against stubs/shrinkage/syntax errors)
+            let parsedFiles = parseMultiFileCodeBlocks(cleanOutput || rawOutput);
+            if (parsedFiles.length === 0 && defaultTargetPaths.length === 1) {
+              const single = extractSingleFencedCodeBlock(cleanOutput || rawOutput);
+              if (single && !isAsciiTreeOrInvalidCode(single)) {
+                parsedFiles = [{ path: defaultTargetPaths[0], content: single, language: detectFileLanguage(defaultTargetPaths[0]) }];
+              }
+            }
+
+            for (const pf of parsedFiles) {
+              if (nextJsExcludeRe.test(pf.path)) continue;
+              if (isAsciiTreeOrInvalidCode(pf.content) || parseAegisMediaRoute(pf.content) || /"status"\s*:\s*"queued"/.test(pf.content)) {
+                continue;
+              }
+              const completeCode = await autoContinueTruncatedFile(
+                pf.path,
+                stripAccidentalFileHeaderAndFences(pf.content, pf.path),
+                finishReason,
+                rawOutput
+              );
+              const cleaned = stripAccidentalFileHeaderAndFences(completeCode, pf.path);
+              const original = sessionFiles[pf.path] ?? vfsRef.current.readFile(pf.path)?.content ?? null;
+              const babelErr = checkBrowserBabelSyntax(pf.path, cleaned);
+              const safety = validatePatchSafety({
+                filePath: pf.path,
+                originalContent: original,
+                nextContent: cleaned,
+                syntaxError: babelErr,
+              });
+              if (!safety.allowed) {
+                rejectedReasons.push(safety.reason || `${pf.path}: patch blocked by anti-overwrite guard`);
+                continue;
+              }
+              const lang = detectFileLanguage(pf.path);
+              vfsRef.current.writeFile(pf.path, cleaned, lang);
+              syncSessionFile(pf.path, cleaned);
+              agentActivityEvents.emitFileChange(pf.path, original, cleaned, original ? mode : 'created', stepId);
+              applied.push({ path: pf.path, content: cleaned, language: lang });
+            }
+
+            return { applied, rejectedReasons };
           };
 
           const isRetryableTransientError = (err: any): boolean => {
@@ -4581,46 +4686,51 @@ export default function AveriaAI() {
             console.log('[Aegis Targeted Edit/Fix]', rawPatchText);
             setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
 
-            let parsedPatchFiles = parseMultiFileCodeBlocks(patchRes.answer || rawPatchText);
-            if (parsedPatchFiles.length === 0 && sessionCtx.targetFilePaths.length === 1) {
-              const singleCode = extractSingleFencedCodeBlock(patchRes.answer || rawPatchText);
-              if (singleCode && !isAsciiTreeOrInvalidCode(singleCode)) {
-                parsedPatchFiles = [
-                  {
-                    path: sessionCtx.targetFilePaths[0],
-                    content: singleCode,
-                    language: detectFileLanguage(sessionCtx.targetFilePaths[0]),
-                  },
-                ];
-              }
+            let patchOutcome = await applyValidatedPatches(
+              rawPatchText,
+              patchRes.answer || rawPatchText,
+              sessionCtx.targetFilePaths,
+              'patch',
+              'edited',
+              patchRes.finishReason
+            );
+
+            // If patch was HARD-BLOCKED (e.g., stub/shrinkage/syntax error/unmatched SEARCH), retry ONCE for valid SEARCH/REPLACE
+            if (patchOutcome.applied.length === 0 && patchOutcome.rejectedReasons.length > 0) {
+              const reasonsText = patchOutcome.rejectedReasons.join('\n- ');
+              appendAegisLog('Safety Guard', 'Aegis Patcher', `Blocked unsafe patch — retrying valid SEARCH/REPLACE: ${reasonsText}`, '🛡️');
+              agentActivityEvents.emitEvent({
+                type: 'error',
+                message: `Blocked unsafe patch; retrying minimal SEARCH/REPLACE`,
+                stepId: 'patch',
+              });
+              const retryPrompt = `${editPrompt}\n\nPREVIOUS PATCH WAS REJECTED BY THE HARD-BLOCKING SAFETY GUARD:\n- ${reasonsText}\nDO NOT output a bare filename or truncated stub. Output ONLY exact \`<<<<<<< SEARCH / ======= / >>>>>>> REPLACE\` blocks matching the Target File(s) verbatim.`;
+              const retryRes = await callAegisEngine({
+                messages: [{ role: 'user', content: retryPrompt }],
+                signal: abortController.signal,
+                timeoutMs: 240_000,
+                maxTokens: AEGIS_CODE_MAX_TOKENS,
+                maxContinuations: 0,
+                enableThinking: AEGIS_THINKING_POLICY.editFixMode,
+              });
+              patchOutcome = await applyValidatedPatches(
+                retryRes.rawContent || retryRes.answer || '',
+                retryRes.answer || retryRes.rawContent || '',
+                sessionCtx.targetFilePaths,
+                'patch',
+                'edited',
+                retryRes.finishReason
+              );
             }
 
-            for (const pf of parsedPatchFiles) {
-              if (nextJsExcludeRe.test(pf.path)) continue;
-              if (isAsciiTreeOrInvalidCode(pf.content) || parseAegisMediaRoute(pf.content) || /"status"\s*:\s*"queued"/.test(pf.content)) {
-                continue;
-              }
-              const completeCode = await autoContinueTruncatedFile(
-                pf.path,
-                pf.content,
-                patchRes.finishReason,
-                rawPatchText
-              );
-              const lang = detectFileLanguage(pf.path);
-              const prevFileContent = vfsRef.current.readFile(pf.path)?.content ?? null;
-              vfsRef.current.writeFile(pf.path, completeCode, lang);
-              syncSessionFile(pf.path, completeCode);
-              agentActivityEvents.emitFileChange(
-                pf.path,
-                prevFileContent,
-                completeCode,
-                prevFileContent ? 'edited' : 'created',
-                'patch'
-              );
-              builtFiles.push({ path: pf.path, content: completeCode, language: lang });
-              appendAegisLog('Aegis Patcher', 'Workspace', `Patched ${pf.path} (${completeCode.split('\n').length} lines)`, '✓');
+            for (const item of patchOutcome.applied) {
+              builtFiles.push(item);
+              appendAegisLog('Aegis Patcher', 'Workspace', `Patched ${item.path} (${item.content.split('\n').length} lines)`, '✓');
             }
-            agentActivityEvents.updateStepStatus('patch', 'completed');
+            if (patchOutcome.applied.length === 0 && patchOutcome.rejectedReasons.length > 0) {
+              appendAegisLog('Safety Guard', 'Workspace', `Kept original files intact (${patchOutcome.rejectedReasons[0]})`, '🛡️');
+            }
+            agentActivityEvents.updateStepStatus('patch', patchOutcome.applied.length > 0 ? 'completed' : 'failed');
           } else {
             // ── CREATE MODE (Planner -> Batches with Thinking OFF -> Auto-Continue -> Compiler Gate) ──
             const existingCheckpoint = loadBuildCheckpoint(convId);
@@ -4990,35 +5100,21 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     enableThinking: AEGIS_THINKING_POLICY.qaFixBatch,
                   });
                   const rawFixText = fixRes.rawContent || fixRes.answer || '';
-                  let fixedFiles = parseMultiFileCodeBlocks(fixRes.answer || rawFixText);
-                  if (fixedFiles.length === 0 && brokenFiles.length === 1) {
-                    const singleFixed = extractSingleFencedCodeBlock(fixRes.answer || rawFixText);
-                    if (singleFixed && !parseAegisMediaRoute(singleFixed)) {
-                      fixedFiles = [
-                        {
-                          path: brokenFiles[0].path,
-                          content: singleFixed,
-                          language: detectFileLanguage(brokenFiles[0].path),
-                        },
-                      ];
-                    }
+                  const qaOutcome = await applyValidatedPatches(
+                    rawFixText,
+                    fixRes.answer || rawFixText,
+                    brokenPaths,
+                    'verify',
+                    'fix',
+                    fixRes.finishReason
+                  );
+                  for (const item of qaOutcome.applied) {
+                    const idxToUpdate = builtFiles.findIndex(f => f.path.toLowerCase() === item.path.toLowerCase());
+                    if (idxToUpdate !== -1) builtFiles[idxToUpdate].content = item.content;
+                    else builtFiles.push(item);
                   }
-                  for (const ff of fixedFiles) {
-                    if (isAsciiTreeOrInvalidCode(ff.content) || parseAegisMediaRoute(ff.content)) continue;
-                    const completeFixed = await autoContinueTruncatedFile(
-                      ff.path,
-                      ff.content,
-                      fixRes.finishReason,
-                      rawFixText
-                    );
-                    const lang = detectFileLanguage(ff.path);
-                    const prevFileContent = vfsRef.current.readFile(ff.path)?.content ?? null;
-                    vfsRef.current.writeFile(ff.path, completeFixed, lang);
-                    syncSessionFile(ff.path, completeFixed);
-                    agentActivityEvents.emitFileChange(ff.path, prevFileContent, completeFixed, 'fix', 'verify');
-                    const idxToUpdate = builtFiles.findIndex(f => f.path.toLowerCase() === ff.path.toLowerCase());
-                    if (idxToUpdate !== -1) builtFiles[idxToUpdate].content = completeFixed;
-                    else builtFiles.push({ path: ff.path, content: completeFixed, language: lang });
+                  if (qaOutcome.rejectedReasons.length > 0) {
+                    appendAegisLog('Safety Guard', 'Workspace', `Blocked unsafe QA patch: ${qaOutcome.rejectedReasons[0]}`, '🛡️');
                   }
                 } catch {}
               }
@@ -5038,7 +5134,8 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           const hasValidComponents = builtFiles.length > 0;
           const isAegisIncomplete = !hasValidComponents;
 
-          if (hasValidComponents) {
+          // HARD-BLOCKING sync gate: NEVER push a broken file with compiler errors to Sandpack
+          if (hasValidComponents && verifyPassed) {
             setGenesisStage('verified');
             const builtHtml = buildPreviewHTML(
               '',
@@ -5072,7 +5169,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           }
 
           const finalSummary = hasValidComponents
-            ? `${taskMode === 'edit_fix' ? 'Patched' : 'Built'} **${builtFiles.length} file(s)** via Aegis (${verifyPassed ? `Done • verified with 0 errors${qaFixRan ? ' after +1 QA fix batch' : ''}` : `preview ready with warning: ${verifyErrorText || 'check syntax'}`}):\n\n${builtFiles.map(f => `- \`${f.path}\` (${f.content.split('\n').length} lines)`).join('\n')}`
+            ? `${taskMode === 'edit_fix' ? 'Patched' : 'Built'} **${builtFiles.length} file(s)** via Aegis (${verifyPassed ? `Done • verified with 0 errors${qaFixRan ? ' after +1 QA fix batch' : ''}` : `sync blocked due to remaining syntax error(s): ${verifyErrorText || 'check syntax'}`}):\n\n${builtFiles.map(f => `- \`${f.path}\` (${f.content.split('\n').length} lines)`).join('\n')}`
             : '';
 
           const finishedAegisActivity = agentActivityEvents.finishRun({
