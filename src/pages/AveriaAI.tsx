@@ -154,6 +154,12 @@ import {
 } from '@/lib/aegisDataFactory';
 import { LiveNewsPreviewPanel } from '@/components/ai/LiveNewsPreviewPanel';
 import { SandpackPreviewPanel } from '@/components/ai/SandpackPreviewPanel';
+import { AgentActivityFeed } from '@/components/ai/AgentActivityFeed';
+import {
+  agentActivityEvents,
+  createLegacyActivitySnapshot,
+  type AgentActivitySnapshot,
+} from '@/lib/agentActivityEvents';
 import { parseMultiFileCodeBlocks } from '@/lib/previewSandbox';
 import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
 import {
@@ -212,6 +218,7 @@ export interface GenesisTelemetry {
   builtFiles?: string[];
   dynamicPlan?: GenesisDynamicPlan | null;
   hasProseWalkthrough?: boolean;
+  agentActivity?: AgentActivitySnapshot;
 }
 
 interface Message {
@@ -222,6 +229,7 @@ interface Message {
   attachments?: Attachment[];
   intent?: UserIntent;
   genesisTelemetry?: GenesisTelemetry;
+  agentActivity?: AgentActivitySnapshot;
   aegisThinking?: string | null;
   aegisError?: boolean;
   aegisPlaceholderNotice?: boolean;
@@ -3143,6 +3151,10 @@ export default function AveriaAI() {
   const [genesisRepairAttempts, setGenesisRepairAttempts] = useState(0);
   const [workersStatus, setWorkersStatus] = useState<GenesisWorkerStatus[]>([]);
   const [collaborationLogs, setCollaborationLogs] = useState<CollaborationLogEntry[]>([]);
+  const [liveActivity, setLiveActivity] = useState<AgentActivitySnapshot>(() => agentActivityEvents.getSnapshot());
+  useEffect(() => {
+    return agentActivityEvents.subscribe(snap => setLiveActivity(snap));
+  }, []);
   const [swarmContract, setSwarmContract] = useState<string | null>(null);
   const vfsRef = useRef<WorkspaceVfs>(new WorkspaceVfs());
   const activePlanRef = useRef<GenesisDynamicPlan | null>(null);
@@ -4369,6 +4381,11 @@ export default function AveriaAI() {
       if (isAegisTaskBuild) {
         setIsGeneratingApp(true);
         setGenesisStage('planning');
+        agentActivityEvents.startRun({
+          modelLabel: 'Aegis-14B',
+          activeLabel: 'Planning task...',
+          steps: [{ id: 'plan', label: 'Analyze request & workspace', status: 'running' }],
+        });
         setCollaborationLogs([
           {
             from: 'Averia Studio',
@@ -4444,6 +4461,12 @@ export default function AveriaAI() {
                 `Resuming ${filePath} from cut line (${contAttempt}/3: ${check.reasons.join(', ')}) — thinking OFF`,
                 '⏩'
               );
+              agentActivityEvents.emitEvent({
+                type: 'continued',
+                message: `Auto-continued \`${filePath}\` from truncated line`,
+                filePath,
+              });
+              agentActivityEvents.setActiveLabel(`Auto-continuing ${filePath}...`);
               const tailContext = buildTailContext(currentCode, 40);
               const contRes = await callAegisEngine({
                 messages: [
@@ -4512,6 +4535,28 @@ export default function AveriaAI() {
               `EDIT/FIX Mode (${isErrorFix ? 'error fix' : 'targeted update'}) — thinking ON • targeting ${sessionCtx.targetFilePaths.join(', ') || 'auto-selected file(s)'}`,
               '🎯'
             );
+            agentActivityEvents.setPlanSteps([
+              { id: 'analyze', label: `Analyze target file(s)`, status: 'completed' },
+              {
+                id: 'patch',
+                label: sessionCtx.targetFilePaths.length > 0
+                  ? `Patch ${sessionCtx.targetFilePaths.slice(0, 3).join(', ')}${sessionCtx.targetFilePaths.length > 3 ? ` (+${sessionCtx.targetFilePaths.length - 3})` : ''}`
+                  : 'Apply targeted patch',
+                status: 'running',
+              },
+              { id: 'verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' },
+            ]);
+            for (const tp of sessionCtx.targetFilePaths) {
+              agentActivityEvents.emitEvent({
+                type: 'analyzed',
+                message: `Analyzed \`${tp}\``,
+                filePath: tp,
+                stepId: 'analyze',
+              });
+            }
+            agentActivityEvents.setActiveLabel(
+              isErrorFix ? 'Analyzing & fixing target file(s)...' : 'Applying targeted edits...'
+            );
 
             const editPrompt = buildTargetedEditFixPrompt({
               userPrompt: cleanUserRequest,
@@ -4562,11 +4607,20 @@ export default function AveriaAI() {
                 rawPatchText
               );
               const lang = detectFileLanguage(pf.path);
+              const prevFileContent = vfsRef.current.readFile(pf.path)?.content ?? null;
               vfsRef.current.writeFile(pf.path, completeCode, lang);
               syncSessionFile(pf.path, completeCode);
+              agentActivityEvents.emitFileChange(
+                pf.path,
+                prevFileContent,
+                completeCode,
+                prevFileContent ? 'edited' : 'created',
+                'patch'
+              );
               builtFiles.push({ path: pf.path, content: completeCode, language: lang });
               appendAegisLog('Aegis Patcher', 'Workspace', `Patched ${pf.path} (${completeCode.split('\n').length} lines)`, '✓');
             }
+            agentActivityEvents.updateStepStatus('patch', 'completed');
           } else {
             // ── CREATE MODE (Planner -> Batches with Thinking OFF -> Auto-Continue -> Compiler Gate) ──
             const existingCheckpoint = loadBuildCheckpoint(convId);
@@ -4599,6 +4653,14 @@ export default function AveriaAI() {
                 `Resuming from batch ${startBatchIndex + 1} with ${builtFiles.length}/${plannedFiles.length} saved file(s)`,
                 '♻️'
               );
+              agentActivityEvents.setPlanSteps([
+                ...plannedFiles.map((fp, idx) => ({
+                  id: `batch_${idx}`,
+                  label: fp,
+                  status: (completedMap[fp] ? 'completed' : 'pending') as 'completed' | 'pending',
+                })),
+                { id: 'verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' },
+              ]);
             } else {
               // New build: clear stale checkpoint and run Planner with Thinking ON
               clearBuildCheckpoint(convId);
@@ -4634,6 +4696,14 @@ ${cleanUserRequest}`;
               });
               setGenesisStage('generating');
               appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
+              agentActivityEvents.setPlanSteps([
+                ...plannedFiles.map((fp, idx) => ({
+                  id: `batch_${idx}`,
+                  label: fp,
+                  status: 'pending' as const,
+                })),
+                { id: 'verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' as const },
+              ]);
             }
 
             // Step 2: Code Generation Batches — 1 file per request, Thinking OFF, max_tokens: 8192
@@ -4658,6 +4728,8 @@ ${cleanUserRequest}`;
                 `Building batch ${batchIdx + 1}/${fileBatches.length}${useDebugThinkingForBatch ? ' (thinking ON for debug fix)' : ' (thinking OFF)'}: ${batch.join(', ')}`,
                 '⚙️'
               );
+              agentActivityEvents.updateStepStatus(`batch_${batchIdx}`, 'running');
+              agentActivityEvents.setActiveLabel(`Building batch ${batchIdx + 1}/${fileBatches.length}...`);
 
               const entryAppInstruction = includesEntryApp
                 ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props and exported names of every component — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
@@ -4761,8 +4833,16 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                   rawBatchText
                 );
                 const lang = detectFileLanguage(pf.path);
+                const prevFileContent = vfsRef.current.readFile(pf.path)?.content ?? null;
                 vfsRef.current.writeFile(pf.path, completeCode, lang);
                 syncSessionFile(pf.path, completeCode);
+                agentActivityEvents.emitFileChange(
+                  pf.path,
+                  prevFileContent,
+                  completeCode,
+                  prevFileContent ? 'edited' : 'created',
+                  `batch_${batchIdx}`
+                );
                 completedMap[pf.path] = completeCode;
                 const existingIdx = builtFiles.findIndex(f => f.path.toLowerCase() === pf.path.toLowerCase());
                 if (existingIdx !== -1) builtFiles[existingIdx] = { path: pf.path, content: completeCode, language: lang };
@@ -4804,14 +4884,23 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     retriedRaw
                   );
                   const lang = detectFileLanguage(missingPath);
+                  const prevFileContent = vfsRef.current.readFile(missingPath)?.content ?? null;
                   vfsRef.current.writeFile(missingPath, completeCode, lang);
                   syncSessionFile(missingPath, completeCode);
+                  agentActivityEvents.emitFileChange(
+                    missingPath,
+                    prevFileContent,
+                    completeCode,
+                    prevFileContent ? 'edited' : 'created',
+                    `batch_${batchIdx}`
+                  );
                   completedMap[missingPath] = completeCode;
                   builtFiles.push({ path: missingPath, content: completeCode, language: lang });
                   appendAegisLog('Aegis Coder', 'Workspace', `Saved ${missingPath} (${completeCode.split('\n').length} lines)`, '✓');
                 }
               }
 
+              agentActivityEvents.updateStepStatus(`batch_${batchIdx}`, 'completed');
               saveBuildCheckpoint({
                 chatId: convId,
                 userPrompt: cleanUserRequest,
@@ -4856,9 +4945,17 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           };
 
           if (allVfsFiles.length > 0) {
+            agentActivityEvents.updateStepStatus('verify', 'running');
+            agentActivityEvents.setActiveLabel('Running TypeScript/Babel syntax check...');
+            agentActivityEvents.emitEvent({
+              type: 'check',
+              message: 'Running TypeScript/Babel syntax check across all files...',
+              stepId: 'verify',
+            });
             const firstCheck = runProjectWideCompilerCheck();
             if (firstCheck.ok) {
               verifyPassed = true;
+              agentActivityEvents.updateStepStatus('verify', 'completed');
               appendAegisLog('Compiler Check', 'Done', `0 syntax errors across ${allVfsFiles.length} file(s) — skipped +1 QA batch`, '✅');
             } else {
               qaFixRan = true;
@@ -4875,6 +4972,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                 `Found ${firstCheck.errors.length} error(s) in ${brokenPaths.join(', ')} — fixing with thinking ON`,
                 '🔧'
               );
+              agentActivityEvents.setActiveLabel(`Fixing ${brokenPaths.length} file(s)...`);
 
               if (brokenFiles.length > 0) {
                 const qaPrompt = buildQaFixBatchPrompt({
@@ -4914,8 +5012,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       rawFixText
                     );
                     const lang = detectFileLanguage(ff.path);
+                    const prevFileContent = vfsRef.current.readFile(ff.path)?.content ?? null;
                     vfsRef.current.writeFile(ff.path, completeFixed, lang);
                     syncSessionFile(ff.path, completeFixed);
+                    agentActivityEvents.emitFileChange(ff.path, prevFileContent, completeFixed, 'fix', 'verify');
                     const idxToUpdate = builtFiles.findIndex(f => f.path.toLowerCase() === ff.path.toLowerCase());
                     if (idxToUpdate !== -1) builtFiles[idxToUpdate].content = completeFixed;
                     else builtFiles.push({ path: ff.path, content: completeFixed, language: lang });
@@ -4926,6 +5026,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
               const secondCheck = runProjectWideCompilerCheck();
               verifyPassed = secondCheck.ok;
               verifyErrorText = secondCheck.summary;
+              agentActivityEvents.updateStepStatus('verify', verifyPassed ? 'completed' : 'failed');
             }
           }
 
@@ -4974,6 +5075,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
             ? `${taskMode === 'edit_fix' ? 'Patched' : 'Built'} **${builtFiles.length} file(s)** via Aegis (${verifyPassed ? `Done • verified with 0 errors${qaFixRan ? ' after +1 QA fix batch' : ''}` : `preview ready with warning: ${verifyErrorText || 'check syntax'}`}):\n\n${builtFiles.map(f => `- \`${f.path}\` (${f.content.split('\n').length} lines)`).join('\n')}`
             : '';
 
+          const finishedAegisActivity = agentActivityEvents.finishRun({
+            failed: isAegisIncomplete,
+          });
+
           const assistantMsg: Message = {
             role: 'assistant',
             content: finalSummary,
@@ -4981,6 +5086,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
             modelTag: 'aegis',
             aegisThinking: planResThinking,
             aegisPlaceholderNotice: isAegisIncomplete,
+            agentActivity: finishedAegisActivity,
             ...(hasValidComponents
               ? {
                   genesisTelemetry: {
@@ -5012,6 +5118,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     brandTitle: activePlanRef.current?.appTitle || localFolderName || 'Averia Studio',
                     builtFiles: builtFiles.map(f => f.path),
                     hasProseWalkthrough: Boolean(finalSummary),
+                    agentActivity: finishedAegisActivity,
                   },
                 }
               : {}),
@@ -5248,7 +5355,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
         activeAbortCtrlRef.current = null;
         activeGeneratingConvIdRef.current = null;
         setIsLoading(false);
-        setIsGeneratingApp(false);
+        if (isAegisTaskBuild && agentActivityEvents.getSnapshot().isRunning) {
+        agentActivityEvents.finishRun({ failed: true });
+      }
+      setIsGeneratingApp(false);
         setGenesisStage(null);
       }
       return;
@@ -5382,7 +5492,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
         activeAbortCtrlRef.current = null;
         activeGeneratingConvIdRef.current = null;
         setIsLoading(false);
-        setIsGeneratingApp(false);
+        if (isAegisTaskBuild && agentActivityEvents.getSnapshot().isRunning) {
+        agentActivityEvents.finishRun({ failed: true });
+      }
+      setIsGeneratingApp(false);
         setGenesisStage(null);
       }
       return;
@@ -5636,7 +5749,34 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           },
         ]);
 
-        // 2. Parallel Multi-Agent Synthesizer or Surgical Patcher
+        // 2. Parallel Multi-Agent Synthesizer or Surgical Patcher — routed through shared agentActivityEvents
+        const genesisSteps = [
+          ...plan.manifest.routes.map((r, idx) => ({
+            id: `gen_route_${idx}`,
+            label: r.filePath || r.label || r.route,
+            status: 'pending' as const,
+          })),
+          ...(plan.manifest.routes.length === 0
+            ? [{ id: 'gen_core', label: `Generate ${brandTitle} files`, status: 'pending' as const }]
+            : []),
+          { id: 'gen_verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' as const },
+        ];
+        agentActivityEvents.startRun({
+          modelLabel: 'Genesis',
+          activeLabel: `Building ${brandTitle}...`,
+          steps: genesisSteps,
+        });
+        const prevGenesisFileContents = new Map<string, string>(
+          vfsRef.current.listFiles().map(f => [f.path, f.content])
+        );
+        const workerToStepLabel: Record<string, string> = {
+          architecture_router: 'Setting up project config & routing...',
+          data_state: 'Generating data & state layer...',
+          ui_design: 'Generating UI styles & components...',
+          primary_views: 'Building primary view...',
+          secondary_views: 'Building secondary views...',
+        };
+
         setGenesisStage('generating');
         const orchResult = await orchestrateGenesisBuild({
           plan,
@@ -5655,14 +5795,53 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
               bytesReceived: (w.bytesReceived || 0) + (ev.bytes || 0),
               currentAction: ev.detail || (ev.modelUsed ? `Model: ${ev.modelUsed}` : w.currentAction),
             } : w));
+            if (ev.status === 'active') {
+              agentActivityEvents.setActiveLabel(
+                ev.detail || workerToStepLabel[ev.workerId] || `Working on ${ev.workerName}...`
+              );
+              const matchedStep = agentActivityEvents.getSnapshot().steps.find(
+                s => s.id.startsWith('gen_route_') && s.status === 'pending'
+              );
+              if (matchedStep) {
+                agentActivityEvents.updateStepStatus(matchedStep.id, 'running');
+              }
+            } else if (ev.status === 'done') {
+              const runningStep = agentActivityEvents.getSnapshot().steps.find(
+                s => s.id.startsWith('gen_route_') && s.status === 'running'
+              );
+              if (runningStep) {
+                agentActivityEvents.updateStepStatus(runningStep.id, 'completed');
+              }
+            }
           },
           onLog: (entry) => {
             setCollaborationLogs(prev => [...prev, { time: now(), ...entry }]);
           },
         });
 
+        // Emit concise 1-line file creation/edit events (no raw code, no generic architect roles)
+        for (const fp of orchResult.createdOrUpdatedPaths) {
+          const updated = vfsRef.current.readFile(fp);
+          if (!updated) continue;
+          const prevContent = prevGenesisFileContents.get(fp) ?? null;
+          const isPatch = orchResult.patchedPaths.includes(fp) || Boolean(prevContent);
+          agentActivityEvents.emitFileChange(fp, prevContent, updated.content, isPatch ? 'edited' : 'created');
+        }
+        for (const step of agentActivityEvents.getSnapshot().steps) {
+          if (step.id.startsWith('gen_') && step.id !== 'gen_verify' && step.status !== 'completed') {
+            agentActivityEvents.updateStepStatus(step.id, 'completed');
+          }
+        }
+
         // 3. Self-Healing QA Guard (syntax + import resolution + route wiring) & Structured Walkthrough
         setGenesisStage('auditing');
+        agentActivityEvents.updateStepStatus('gen_verify', 'running');
+        agentActivityEvents.setActiveLabel('Running TypeScript/Babel syntax check...');
+        agentActivityEvents.emitEvent({
+          type: 'check',
+          message: 'Running TypeScript/Babel syntax check across all files...',
+          stepId: 'gen_verify',
+        });
         const qaResult = await runQaVerificationAndSelfHeal({
           vfs: vfsRef.current,
           plan,
@@ -5677,12 +5856,20 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           supabaseConfig: connectedSupabase,
           maxPasses: 2,
           onProgress: (stage, detail) => {
-            if (stage === 'reread' || stage === 'verify') setGenesisStage('auditing');
-            else if (stage === 'repair') {
+            if (stage === 'reread' || stage === 'verify') {
+              setGenesisStage('auditing');
+            } else if (stage === 'repair') {
               setGenesisStage('repairing');
               setGenesisRepairAttempts(prev => prev + 1);
+              agentActivityEvents.setActiveLabel('Applying QA fixes...');
+              agentActivityEvents.emitEvent({
+                type: 'fix',
+                message: detail,
+                stepId: 'gen_verify',
+              });
             } else if (stage === 'verified') {
               setGenesisStage('verified');
+              agentActivityEvents.updateStepStatus('gen_verify', 'completed');
             }
             setCollaborationLogs(prev => [
               ...prev,
@@ -5795,6 +5982,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           currentAction: `Verified (${orchResult.modelsUsed[0] || 'Genesis'})`,
         }));
 
+        const finishedGenesisActivity = agentActivityEvents.finishRun({
+          failed: !qaResult.verification.ok && allFiles.length === 0,
+        });
+
         const snapshotTelemetry: GenesisTelemetry = {
           workers: finalWorkers,
           collaborationLogs: [...collaborationLogs],
@@ -5813,6 +6004,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           builtFiles: allFiles.map(f => f.path),
           dynamicPlan: plan,
           hasProseWalkthrough: true,
+          agentActivity: finishedGenesisActivity,
         };
 
         setMessages(prev => {
@@ -5823,6 +6015,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
               content: assistantContent,
               intent: 'build_app',
               genesisTelemetry: snapshotTelemetry,
+              agentActivity: finishedGenesisActivity,
             } : m);
           }
           return [...prev, {
@@ -5830,6 +6023,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
             content: assistantContent,
             intent: 'build_app',
             genesisTelemetry: snapshotTelemetry,
+            agentActivity: finishedGenesisActivity,
           }];
         });
       } else {
@@ -6048,6 +6242,9 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
       activeAbortCtrlRef.current = null;
       activeGeneratingConvIdRef.current = null;
       setIsLoading(false);
+      if (isAegisTaskBuild && agentActivityEvents.getSnapshot().isRunning) {
+        agentActivityEvents.finishRun({ failed: true });
+      }
       setIsGeneratingApp(false);
       setGenesisStage(null);
       stopTelemetry();
@@ -6683,23 +6880,20 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                                   {cleanedProse ? <MessageResponse>{cleanedProse}</MessageResponse> : null}
                                 </>
                               )}
-                              {(msg.genesisTelemetry || hasFiles) && (
-                                <GenesisSwarmConsole
-                                  workers={msg.genesisTelemetry?.workers}
-                                  collaborationLogs={msg.genesisTelemetry?.collaborationLogs}
-                                  isActive={false}
-                                  totalBytes={msg.genesisTelemetry?.totalBytes}
-                                  diskStatus={msg.genesisTelemetry?.diskStatus}
-                                  localFolderName={msg.genesisTelemetry?.localFolderName || localFolderName}
-                                  workspaceContext={msg.genesisTelemetry?.workspaceContext}
-                                  hasCanvas={msg.genesisTelemetry?.hasCanvas ?? hasCanvas}
-                                  stage={msg.genesisTelemetry?.stage || 'verified'}
-                                  repairAttempts={msg.genesisTelemetry?.repairAttempts || 0}
-                                  userPrompt={promptForMsg}
-                                  brandTitle={msg.genesisTelemetry?.brandTitle}
-                                  builtFiles={msg.genesisTelemetry?.builtFiles || projectFiles.map(f => f.path)}
-                                  dynamicPlan={msg.genesisTelemetry?.dynamicPlan}
-                                  hasProseWalkthrough={msg.genesisTelemetry?.hasProseWalkthrough || Boolean(cleanedProse)}
+                              {(msg.agentActivity || msg.genesisTelemetry || hasFiles) && (
+                                <AgentActivityFeed
+                                  snapshot={
+                                    msg.agentActivity ||
+                                    msg.genesisTelemetry?.agentActivity ||
+                                    createLegacyActivitySnapshot({
+                                      modelLabel: msg.modelTag === 'aegis' ? 'Aegis-14B' : 'Genesis',
+                                      builtFiles: msg.genesisTelemetry?.builtFiles || projectFiles.map(f => f.path),
+                                      label: msg.genesisTelemetry?.brandTitle
+                                        ? `Updated ${msg.genesisTelemetry.brandTitle}`
+                                        : undefined,
+                                      repairAttempts: msg.genesisTelemetry?.repairAttempts || 0,
+                                    })
+                                  }
                                   onRetry={() => {
                                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                                     if (lastUser?.content) sendMessage(lastUser.content);
@@ -6950,19 +7144,22 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                           />
                         )}
                         {isGeneratingApp && (
-                          <GenesisSwarmConsole
-                            workers={workersStatus}
-                            collaborationLogs={collaborationLogs}
-                            isActive={isGeneratingApp}
-                            totalBytes={streamBytes}
-                            diskStatus={diskStatus}
-                            localFolderName={localFolderName}
-                            workspaceContext={workspaceContext}
-                            hasCanvas={hasCanvas}
-                            stage={genesisStage}
-                            repairAttempts={genesisRepairAttempts}
-                            userPrompt={[...messages].reverse().find(m => m.role === 'user')?.content}
-                            dynamicPlan={activePlan}
+                          <AgentActivityFeed
+                            snapshot={
+                              liveActivity.runId
+                                ? liveActivity
+                                : {
+                                    runId: 'pending',
+                                    modelLabel: selectedModel === 'aegis' ? 'Aegis-14B' : 'Genesis',
+                                    steps: [{ id: 'init', label: 'Planning task...', status: 'running' }],
+                                    events: [],
+                                    activeLabel: 'Starting...',
+                                    startedAt: Date.now(),
+                                    completedAt: null,
+                                    isRunning: true,
+                                    totalDurationMs: null,
+                                  }
+                            }
                             onRetry={() => {
                               const lastUser = [...messages].reverse().find(m => m.role === 'user');
                               if (lastUser?.content) sendMessage(lastUser.content);
