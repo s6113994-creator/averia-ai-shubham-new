@@ -1,4 +1,5 @@
 export const AEGIS_TIMEOUT_MS = 240_000;
+export const AEGIS_CODE_MAX_TOKENS = 8192;
 export const AEGIS_MODEL_NAME = 'aegis-14b';
 export const AEGIS_IDENTITY_SYSTEM_PROMPT =
   'You are Aegis-14B by Averia AI, an expert full-stack software engineer and coding assistant. STRICTLY React + TypeScript + Vite + Tailwind CSS. NEVER import from \'svelte\', \'svelte/store\', or \'vue\'. Use React Context / useState only. ALWAYS use `lucide-react` for UI icons and avoid `react-icons` unless explicitly requested.';
@@ -199,9 +200,11 @@ export function extractSingleFencedCodeBlock(raw: string): string {
 }
 
 export class AegisUnreachableError extends Error {
-  constructor(message = AEGIS_UNREACHABLE_MESSAGE) {
+  status?: number;
+  constructor(message = AEGIS_UNREACHABLE_MESSAGE, status?: number) {
     super(message);
     this.name = 'AegisUnreachableError';
+    this.status = status;
   }
 }
 
@@ -341,7 +344,8 @@ export async function waitForModelReady(
  */
 export async function readOpenAiStreamOrJson(
   response: Response,
-  fallbackModel: string
+  fallbackModel: string,
+  onDelta?: (delta: { content?: string; reasoning?: string }) => void
 ): Promise<{ content: string; finishReason: string | null; model: string }> {
   const contentType = response.headers.get('Content-Type') || '';
   if (contentType.includes('text/event-stream') && response.body) {
@@ -353,6 +357,48 @@ export async function readOpenAiStreamOrJson(
     let finishReason: string | null = null;
     let model = fallbackModel;
 
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return;
+      const dataStr = trimmed.slice(5).trim();
+      if (dataStr === '[DONE]') return;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(dataStr);
+      } catch {
+        return;
+      }
+      if (parsed?.averia_proxy_error) {
+        const status = typeof parsed.status === 'number' ? parsed.status : 502;
+        const msg =
+          status === 504
+            ? `Aegis-14B HTTP 504 — gateway timed out.`
+            : typeof parsed.error === 'string' && parsed.error.trim()
+              ? `Aegis-14B HTTP ${status} — ${parsed.error.slice(0, 200)}`
+              : AEGIS_UNREACHABLE_MESSAGE;
+        throw new AegisUnreachableError(msg, status);
+      }
+      if (typeof parsed?.model === 'string' && parsed.model.trim()) {
+        model = parsed.model.trim();
+      }
+      const choice = parsed?.choices?.[0];
+      const delta = choice?.delta;
+      if (typeof delta?.reasoning_content === 'string') {
+        reasoning += delta.reasoning_content;
+        onDelta?.({ reasoning: delta.reasoning_content });
+      }
+      if (typeof delta?.content === 'string') {
+        content += delta.content;
+        onDelta?.({ content: delta.content });
+      } else if (typeof choice?.message?.content === 'string') {
+        content += choice.message.content;
+        onDelta?.({ content: choice.message.content });
+      }
+      if (choice?.finish_reason) {
+        finishReason = String(choice.finish_reason);
+      }
+    };
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -360,34 +406,12 @@ export async function readOpenAiStreamOrJson(
 
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
-
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data:')) continue;
-        const dataStr = trimmed.slice(5).trim();
-        if (dataStr === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(dataStr);
-          if (typeof parsed?.model === 'string' && parsed.model.trim()) {
-            model = parsed.model.trim();
-          }
-          const choice = parsed?.choices?.[0];
-          const delta = choice?.delta;
-          if (typeof delta?.reasoning_content === 'string') {
-            reasoning += delta.reasoning_content;
-          }
-          if (typeof delta?.content === 'string') {
-            content += delta.content;
-          } else if (typeof choice?.message?.content === 'string') {
-            content += choice.message.content;
-          }
-          if (choice?.finish_reason) {
-            finishReason = String(choice.finish_reason);
-          }
-        } catch {
-          // Ignore malformed/keep-alive SSE comment frames
-        }
+        processLine(line);
       }
+    }
+    if (buffer.trim()) {
+      processLine(buffer);
     }
 
     const combined = reasoning.trim()
@@ -420,19 +444,21 @@ export interface CallAegisOptions {
   maxTokens?: number;
   enableThinking?: boolean;
   onColdStart?: (status: string) => void;
+  onDelta?: (delta: { content?: string; reasoning?: string }) => void;
 }
 
 /**
  * Isolated Aegis-14B engine client.
- * Routes through `/api/chat-proxy` (server-to-server proxy avoiding Modal CORS/303 issues),
- * keeps `enable_thinking: true`, injects model identity system prompt when missing,
- * supports AbortController, GPU cold-start notification, and auto-continue on `finish_reason === 'length'`.
+ * Routes through `/api/chat-proxy` (SSE streaming server-to-server proxy avoiding Modal CORS/303 & 504 issues),
+ * honors explicit `enableThinking` flags (strictly false on continuations), supports AbortController,
+ * disables blind retries on 504/timeout so Modal queues never pile up, and returns `finishReason`.
  */
 export async function callAegisEngine(options: CallAegisOptions): Promise<{
   rawContent: string;
   thinking: string | null;
   answer: string;
   model: string;
+  finishReason: string | null;
 }> {
   const {
     promptWithWorkspaceContext = '',
@@ -445,6 +471,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     maxTokens,
     enableThinking = true,
     onColdStart,
+    onDelta,
   } = options;
 
   // If caller explicitly passed an empty string in a test, treat as missing configuration
@@ -492,6 +519,8 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
     let combinedRawContent = '';
     let continuations = 0;
     let activeModelName = model;
+    let lastFinishReason: string | null = null;
+    let currentEnableThinking = enableThinking;
 
     while (true) {
       const payload: Record<string, unknown> = {
@@ -499,33 +528,41 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
         messages: conversationMessages,
         stream: true,
         ...(typeof maxTokens === 'number' && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
-        ...(enableThinking === false
+        ...(currentEnableThinking === false
           ? { chat_template_kwargs: { enable_thinking: false } }
-          : enableThinking === true
+          : currentEnableThinking === true
             ? { chat_template_kwargs: { enable_thinking: true } }
             : {}),
       };
 
-      // Retry once automatically (2s delay) on HTTP 504 / 502 or transient network errors
+      // NO blind automatic retries on 504 or timeout/AbortError so Modal queues never pile up.
+      // Allow max 1 retry only for transient 502 / pre-timeout connection failures.
       let response: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (controller.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         try {
           response = await fetch(fetchTarget, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
+              Accept: 'text/event-stream, application/json',
             },
             body: JSON.stringify(useProxy ? { target: 'aegis', payload } : payload),
             signal: controller.signal,
           });
-          if ((response.status === 504 || response.status === 502) && attempt === 0) {
-            await new Promise(r => setTimeout(r, 2000));
-            continue;
+          // Never blindly retry 504 Gateway Timeout
+          if (response.status === 504 || response.status !== 502 || attempt === 1) {
+            break;
           }
-          break;
+          await new Promise(r => setTimeout(r, 1500));
         } catch (fetchErr: any) {
-          if (fetchErr?.name === 'AbortError' || attempt === 1) throw fetchErr;
-          await new Promise(r => setTimeout(r, 2000));
+          if (fetchErr?.name === 'AbortError' || timedOut || controller.signal.aborted) {
+            throw fetchErr;
+          }
+          if (attempt === 1) throw fetchErr;
+          await new Promise(r => setTimeout(r, 1500));
         }
       }
 
@@ -534,13 +571,14 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
       if (!response || !response.ok) {
         const status = response?.status;
         if (status === 404 || status === 429 || status === 503 || status === 504) {
-          throw new AegisUnreachableError(`Aegis-14B HTTP ${status} — endpoint unavailable or timed out.`);
+          throw new AegisUnreachableError(`Aegis-14B HTTP ${status} — endpoint unavailable or timed out.`, status);
         }
-        throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE);
+        throw new AegisUnreachableError(AEGIS_UNREACHABLE_MESSAGE, status);
       }
 
-      const parsedChunk = await readOpenAiStreamOrJson(response, activeModelName);
+      const parsedChunk = await readOpenAiStreamOrJson(response, activeModelName, onDelta);
       activeModelName = parsedChunk.model;
+      lastFinishReason = parsedChunk.finishReason;
       console.log(`[Aegis] Active model: ${activeModelName}`);
 
       const content = parsedChunk.content;
@@ -553,10 +591,12 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
 
       if (parsedChunk.finishReason === 'length' && continuations < maxContinuations) {
         continuations++;
+        // Auto-continue / resume MUST keep thinking OFF so tokens go purely to remaining output
+        currentEnableThinking = false;
         conversationMessages.push({ role: 'assistant', content });
         conversationMessages.push({
           role: 'user',
-          content: 'Continue exactly from where you stopped without repeating anything.',
+          content: 'Continue EXACTLY from the very last character above. Do NOT repeat previous lines. Output only the remaining content until complete.',
         });
         continue;
       }
@@ -570,6 +610,7 @@ export async function callAegisEngine(options: CallAegisOptions): Promise<{
       thinking: parsed.thinking,
       answer: parsed.answer,
       model: activeModelName,
+      finishReason: lastFinishReason,
     };
   } catch (err: any) {
     if (err?.name === 'AbortError' && !timedOut && signal?.aborted) {

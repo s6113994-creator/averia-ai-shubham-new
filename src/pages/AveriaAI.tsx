@@ -106,6 +106,7 @@ import {
   ModelSelectorDropdown,
 } from '@/components/ai/ModelSelectorDropdown';
 import {
+  AEGIS_CODE_MAX_TOKENS,
   AEGIS_TASK_NO_ROUTE_RULE,
   AEGIS_UNREACHABLE_MESSAGE,
   AEGIS_WAKING_STATUS,
@@ -120,6 +121,25 @@ import {
   waitForModelReady,
   type AegisMediaRoute,
 } from '@/services/aegisProvider';
+import {
+  buildSessionContextForPrompt,
+  getActiveSessionBuffer,
+  hydrateSessionBuffer,
+  resetSessionBuffer,
+  syncSessionFile,
+  syncSessionFiles,
+  syncSessionMessages,
+} from '@/lib/aegisSessionBuffer';
+import {
+  AEGIS_CONTINUATION_SYSTEM_PROMPT,
+  AEGIS_THINKING_POLICY,
+  buildQaFixBatchPrompt,
+  buildTailContext,
+  buildTargetedEditFixPrompt,
+  detectCodeTruncation,
+  routeAegisTaskMode,
+  stitchCodeContinuation,
+} from '@/lib/aegisPipeline';
 import {
   clearBuildCheckpoint,
   loadBuildCheckpoint,
@@ -3143,7 +3163,7 @@ export default function AveriaAI() {
     : conversations;
   const userFirstName = (user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email?.split('@')[0] || 'Friend').split(' ')[0];
 
-  // Restore per-conversation VFS files, checkpoints & optional Supabase connect config
+  // Restore per-conversation VFS files, checkpoints, activeSessionBuffer & optional Supabase connect config
   useEffect(() => {
     const projectKey = activeConvId || 'default';
     const sbCfg = getUserSupabaseConfig(projectKey);
@@ -3151,11 +3171,17 @@ export default function AveriaAI() {
     setSupabaseUrlInput(sbCfg?.url || '');
     setSupabaseAnonInput(sbCfg?.anonKey || '');
     setExpandedPrompts({});
+    resetSessionBuffer(activeConvId);
     listCheckpoints(projectKey).then(list => setCheckpoints(list)).catch(() => setCheckpoints([]));
     if (activeConvId) {
       loadVfsProjectState(activeConvId).then(savedFiles => {
         if (savedFiles.length > 0) {
           vfsRef.current.loadFiles(savedFiles);
+          hydrateSessionBuffer({
+            chatId: activeConvId,
+            projectFolderName: localFolderName,
+            files: savedFiles.map(f => ({ path: f.path, content: f.content })),
+          });
         } else {
           vfsRef.current.loadFiles([]);
         }
@@ -3164,6 +3190,16 @@ export default function AveriaAI() {
       vfsRef.current.loadFiles([]);
     }
   }, [activeConvId]);
+
+  // Keep active in-memory session buffer chat history live-synced while the chat is open
+  useEffect(() => {
+    syncSessionMessages(
+      messages
+        .filter(m => m.role === 'user' || m.role === 'assistant')
+        .map(m => ({ role: m.role as 'user' | 'assistant', content: typeof m.content === 'string' ? m.content : '' })),
+      activeConvId
+    );
+  }, [messages, activeConvId]);
 
   // Broadcast the active conversation so the global sidebar can highlight it
   useEffect(() => {
@@ -3315,6 +3351,7 @@ export default function AveriaAI() {
         const parsedFiles = extractProjectFiles(lastAssistant.content);
         if (parsedFiles.length > 0 && vfsRef.current.listFiles().length === 0) {
           vfsRef.current.loadFiles(parsedFiles);
+          syncSessionFiles(parsedFiles.map(f => ({ path: f.path, content: f.content })), localFolderName);
         }
         setCanvasContent(code);
         setPreviewKey(k => k + 1); // force iframe remount for hot-reload
@@ -3664,6 +3701,7 @@ export default function AveriaAI() {
       stopActiveGeneration('You stopped this response.');
     }
     setActiveConvId(null);
+    resetSessionBuffer(null);
     setMessages([]);
     setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null);
     setInput('');
@@ -3690,6 +3728,7 @@ export default function AveriaAI() {
       stopActiveGeneration('You stopped this response.');
     }
     setActiveConvId(convId);
+    resetSessionBuffer(convId);
     setCanvasContent(null); setCanvasImageUrl(null); setDeployUrl(null);
     setSelectedFileCode(null); setSelectedFileName(null);
     setFeedbackMap({}); setCopiedMsgIdx(null);
@@ -4355,26 +4394,105 @@ export default function AveriaAI() {
             } catch {}
           }
 
+          // Hydrate in-memory active session buffer with latest VFS + local folder files + messages
+          const liveVfsBefore = vfsRef.current.listFiles();
+          const hydratedFiles =
+            liveVfsBefore.length > 0
+              ? liveVfsBefore.map(f => ({ path: f.path, content: f.content }))
+              : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
+          if (hydratedFiles.length > 0 && liveVfsBefore.length === 0) {
+            vfsRef.current.loadFiles(
+              hydratedFiles.map(f => ({ path: f.path, content: f.content, language: detectFileLanguage(f.path) }))
+            );
+          }
+          hydrateSessionBuffer({
+            chatId: convId,
+            messages: newMessages
+              .filter(m => m.role === 'user' || m.role === 'assistant')
+              .map(m => ({ role: m.role as 'user' | 'assistant', content: typeof m.content === 'string' ? m.content : '' })),
+            projectFolderName: localFolderName || aegisWorkspace?.folderName || 'Averia Studio',
+            files: hydratedFiles,
+          });
+
           const cleanUserRequest = textContent
             .replace(/\n*IMPORTANT:\s*Output complete production code blocks[^\n]*/gi, '')
             .trim();
 
-          // Checkpoint & Resume: restore saved plan + completed files + batch index for this chat
-          const existingCheckpoint = loadBuildCheckpoint(convId);
-          const isResumingCheckpoint =
-            Boolean(existingCheckpoint) &&
-            existingCheckpoint!.plannedFiles.length > 0 &&
-            (
-              /fix|retry|continue|resume/i.test(cleanUserRequest) ||
-              existingCheckpoint!.userPrompt.trim().toLowerCase() === cleanUserRequest.toLowerCase()
-            );
+          // Helper: Auto-continue / resume a truncated file from the exact cut line (Thinking OFF, up to 3x)
+          const autoContinueTruncatedFile = async (
+            filePath: string,
+            initialCode: string,
+            initialFinishReason: string | null,
+            initialRaw: string
+          ): Promise<string> => {
+            let currentCode = initialCode;
+            let currentFinish = initialFinishReason;
+            let currentRaw = initialRaw;
 
-          let plannedFiles: string[];
+            for (let contAttempt = 1; contAttempt <= 3; contAttempt++) {
+              const check = detectCodeTruncation({
+                code: currentCode,
+                filePath,
+                finishReason: currentFinish,
+                rawResponse: currentRaw,
+              });
+              if (!check.truncated) break;
+
+              appendAegisLog(
+                'Auto-Continue',
+                'Aegis Coder',
+                `Resuming ${filePath} from cut line (${contAttempt}/3: ${check.reasons.join(', ')}) — thinking OFF`,
+                '⏩'
+              );
+              const tailContext = buildTailContext(currentCode, 40);
+              const contRes = await callAegisEngine({
+                messages: [
+                  { role: 'system', content: AEGIS_CONTINUATION_SYSTEM_PROMPT },
+                  {
+                    role: 'user',
+                    content: `Continue completing the truncated file \`${filePath}\` strictly from its very last character below.`,
+                  },
+                  { role: 'assistant', content: tailContext },
+                ],
+                signal: abortController.signal,
+                timeoutMs: 240_000,
+                maxTokens: AEGIS_CODE_MAX_TOKENS,
+                maxContinuations: 0,
+                enableThinking: AEGIS_THINKING_POLICY.autoContinue,
+                onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+              });
+
+              const contText = contRes.answer || contRes.rawContent || '';
+              if (!contText.trim()) break;
+              const stitched = stitchCodeContinuation(currentCode, contText);
+              if (stitched.length <= currentCode.length) break;
+              currentCode = stitched;
+              currentFinish = contRes.finishReason;
+              currentRaw = contText;
+            }
+            return currentCode;
+          };
+
+          const isRetryableTransientError = (err: any): boolean => {
+            if (!err) return false;
+            if (err?.name === 'AbortError' || abortController.signal.aborted) return false;
+            if (err?.status === 504) return false;
+            const msg = String(err?.message || err);
+            if (/\b504\b|timed?\s*out|timeout/i.test(msg)) return false;
+            return true;
+          };
+
+          // ── MODE ROUTER: CREATE MODE vs TARGETED EDIT / FIX MODE ──
+          const activeProjectFiles = vfsRef.current.listFiles();
+          const { mode: taskMode, isErrorFix } = routeAegisTaskMode({
+            prompt: cleanUserRequest,
+            existingFilesCount: activeProjectFiles.length,
+          });
+
+          const nextJsExcludeRe = /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
+          let plannedFiles: string[] = [];
           let planResThinking: string | null = null;
-          let startBatchIndex = 0;
           const builtFiles: Array<{ path: string; content: string; language: string }> = [];
-          const completedMap: Record<string, string> = {};
-          let resumeWithDebugThinking = false;
 
           // Wait for Modal /health (200 OK) before sending first POST /v1/chat/completions
           await waitForModelReady('aegis', {
@@ -4384,29 +4502,107 @@ export default function AveriaAI() {
             onStatus: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
           });
 
-          if (isResumingCheckpoint && existingCheckpoint) {
-            plannedFiles = existingCheckpoint.plannedFiles;
-            startBatchIndex = existingCheckpoint.currentBatchIndex;
-            resumeWithDebugThinking = Boolean(existingCheckpoint.failedDueToError);
-            for (const [fPath, fContent] of Object.entries(existingCheckpoint.completedFiles)) {
-              if (fPath && typeof fContent === 'string' && fContent.trim()) {
-                const lang = detectFileLanguage(fPath);
-                vfsRef.current.writeFile(fPath, fContent, lang);
-                builtFiles.push({ path: fPath, content: fContent, language: lang });
-                completedMap[fPath] = fContent;
+          if (taskMode === 'edit_fix') {
+            // ── TARGETED EDIT / FIX MODE (Never runs full Planner, NEVER overwrites unrelated files) ──
+            setGenesisStage('generating');
+            const sessionCtx = buildSessionContextForPrompt(cleanUserRequest);
+            appendAegisLog(
+              'Mode Router',
+              'Aegis Patcher',
+              `EDIT/FIX Mode (${isErrorFix ? 'error fix' : 'targeted update'}) — thinking ON • targeting ${sessionCtx.targetFilePaths.join(', ') || 'auto-selected file(s)'}`,
+              '🎯'
+            );
+
+            const editPrompt = buildTargetedEditFixPrompt({
+              userPrompt: cleanUserRequest,
+              isErrorFix,
+              fileTreeText: sessionCtx.fileTreeText,
+              targetFiles: sessionCtx.targetFiles,
+              dependencyFiles: sessionCtx.dependencyFiles,
+              chatHistory: sessionCtx.chatHistory,
+            });
+
+            const patchRes = await callAegisEngine({
+              messages: [{ role: 'user', content: editPrompt }],
+              signal: abortController.signal,
+              timeoutMs: 240_000,
+              maxTokens: AEGIS_CODE_MAX_TOKENS,
+              maxContinuations: 0,
+              enableThinking: AEGIS_THINKING_POLICY.editFixMode,
+              onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+            });
+            planResThinking = patchRes.thinking;
+            const rawPatchText = patchRes.rawContent || patchRes.answer || '';
+            console.log('[Aegis Targeted Edit/Fix]', rawPatchText);
+            setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
+
+            let parsedPatchFiles = parseMultiFileCodeBlocks(patchRes.answer || rawPatchText);
+            if (parsedPatchFiles.length === 0 && sessionCtx.targetFilePaths.length === 1) {
+              const singleCode = extractSingleFencedCodeBlock(patchRes.answer || rawPatchText);
+              if (singleCode && !isAsciiTreeOrInvalidCode(singleCode)) {
+                parsedPatchFiles = [
+                  {
+                    path: sessionCtx.targetFilePaths[0],
+                    content: singleCode,
+                    language: detectFileLanguage(sessionCtx.targetFilePaths[0]),
+                  },
+                ];
               }
             }
-            setGenesisStage('generating');
-            appendAegisLog(
-              'Checkpoint',
-              'Aegis Coder',
-              `Resuming from batch ${startBatchIndex + 1} with ${builtFiles.length}/${plannedFiles.length} saved file(s)`,
-              '♻️'
-            );
+
+            for (const pf of parsedPatchFiles) {
+              if (nextJsExcludeRe.test(pf.path)) continue;
+              if (isAsciiTreeOrInvalidCode(pf.content) || parseAegisMediaRoute(pf.content) || /"status"\s*:\s*"queued"/.test(pf.content)) {
+                continue;
+              }
+              const completeCode = await autoContinueTruncatedFile(
+                pf.path,
+                pf.content,
+                patchRes.finishReason,
+                rawPatchText
+              );
+              const lang = detectFileLanguage(pf.path);
+              vfsRef.current.writeFile(pf.path, completeCode, lang);
+              syncSessionFile(pf.path, completeCode);
+              builtFiles.push({ path: pf.path, content: completeCode, language: lang });
+              appendAegisLog('Aegis Patcher', 'Workspace', `Patched ${pf.path} (${completeCode.split('\n').length} lines)`, '✓');
+            }
           } else {
-            // New build: clear any stale checkpoint and run Planner with thinking ON
-            clearBuildCheckpoint(convId);
-            const plannerPrompt = `[Task Mode Planner]
+            // ── CREATE MODE (Planner -> Batches with Thinking OFF -> Auto-Continue -> Compiler Gate) ──
+            const existingCheckpoint = loadBuildCheckpoint(convId);
+            const isResumingCheckpoint =
+              Boolean(existingCheckpoint) &&
+              existingCheckpoint!.plannedFiles.length > 0 &&
+              existingCheckpoint!.userPrompt.trim().toLowerCase() === cleanUserRequest.toLowerCase();
+
+            let startBatchIndex = 0;
+            const completedMap: Record<string, string> = {};
+            let resumeWithDebugThinking = false;
+
+            if (isResumingCheckpoint && existingCheckpoint) {
+              plannedFiles = existingCheckpoint.plannedFiles;
+              startBatchIndex = existingCheckpoint.currentBatchIndex;
+              resumeWithDebugThinking = Boolean(existingCheckpoint.failedDueToError);
+              for (const [fPath, fContent] of Object.entries(existingCheckpoint.completedFiles)) {
+                if (fPath && typeof fContent === 'string' && fContent.trim()) {
+                  const lang = detectFileLanguage(fPath);
+                  vfsRef.current.writeFile(fPath, fContent, lang);
+                  syncSessionFile(fPath, fContent);
+                  builtFiles.push({ path: fPath, content: fContent, language: lang });
+                  completedMap[fPath] = fContent;
+                }
+              }
+              setGenesisStage('generating');
+              appendAegisLog(
+                'Checkpoint',
+                'Aegis Coder',
+                `Resuming from batch ${startBatchIndex + 1} with ${builtFiles.length}/${plannedFiles.length} saved file(s)`,
+                '♻️'
+              );
+            } else {
+              // New build: clear stale checkpoint and run Planner with Thinking ON
+              clearBuildCheckpoint(convId);
+              const plannerPrompt = `[Task Mode Planner]
 ${AEGIS_TASK_NO_ROUTE_RULE}
 Return ONLY a valid JSON array of ALL modular React/TypeScript file paths genuinely required to build a complete, production-grade app (include types, data/store, layout/navigation, feature pages/views, modals/forms, charts/analytics, utilities as needed, and ALWAYS end with "src/App.tsx" as the LAST element).
 Do NOT include explanations, markdown prose, or code blocks.
@@ -4414,87 +4610,85 @@ Do NOT include explanations, markdown prose, or code blocks.
 User Request:
 ${cleanUserRequest}`;
 
-            const planRes = await callAegisEngine({
-              messages: [{ role: 'user', content: plannerPrompt }],
-              signal: abortController.signal,
-              timeoutMs: 240_000,
-              maxTokens: 1024,
-              maxContinuations: 0,
-              enableThinking: true,
-              onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
-            });
-            console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
-            planResThinking = planRes.thinking;
+              const planRes = await callAegisEngine({
+                messages: [{ role: 'user', content: plannerPrompt }],
+                signal: abortController.signal,
+                timeoutMs: 240_000,
+                maxTokens: 2048,
+                maxContinuations: 0,
+                enableThinking: AEGIS_THINKING_POLICY.planner,
+                onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+              });
+              console.log('[Aegis Raw Planner]', planRes.rawContent || planRes.answer);
+              planResThinking = planRes.thinking;
 
-            plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
-            saveBuildCheckpoint({
-              chatId: convId,
-              userPrompt: cleanUserRequest,
-              plannedFiles,
-              completedFiles: {},
-              currentBatchIndex: 0,
-              failedDueToError: false,
-              updatedAt: new Date().toISOString(),
-            });
-            setGenesisStage('generating');
-            appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
-          }
-
-          // Step 2: Dynamic Batching Coder — 1 file per request (~30-70s, prevents Vercel 300s hard cap)
-          const BATCH_SIZE = 1;
-          const fileBatches: string[][] = [];
-          for (let i = 0; i < plannedFiles.length; i += BATCH_SIZE) {
-            fileBatches.push(plannedFiles.slice(i, i + BATCH_SIZE));
-          }
-
-          const nextJsExcludeRe = /(^|\/)(_app|_document)\.(tsx|jsx|ts|js)$|(^|\/)next\.config\.|prisma\/schema\.prisma$/i;
-
-          for (let batchIdx = Math.min(startBatchIndex, Math.max(0, fileBatches.length - 1)); batchIdx < fileBatches.length; batchIdx++) {
-            const batch = fileBatches[batchIdx];
-            const remainingInBatch = batch.filter(fp => !completedMap[fp]);
-            if (remainingInBatch.length === 0) {
-              continue;
+              plannedFiles = parseAegisFilePlan(planRes.answer || planRes.rawContent);
+              saveBuildCheckpoint({
+                chatId: convId,
+                userPrompt: cleanUserRequest,
+                plannedFiles,
+                completedFiles: {},
+                currentBatchIndex: 0,
+                failedDueToError: false,
+                updatedAt: new Date().toISOString(),
+              });
+              setGenesisStage('generating');
+              appendAegisLog('Aegis Planner', 'Aegis Coder', `Planned ${plannedFiles.length} file(s): ${plannedFiles.join(', ')}`, '📋');
             }
-            const includesEntryApp = batch.some(fp => /(^|\/)App\.(tsx|jsx)$/i.test(fp));
-            const useDebugThinkingForBatch = resumeWithDebugThinking;
-            resumeWithDebugThinking = false;
-            appendAegisLog(
-              'Aegis Coder',
-              'Averia Studio',
-              `Building batch ${batchIdx + 1}/${fileBatches.length}${useDebugThinkingForBatch ? ' (thinking ON for debug fix)' : ''}: ${batch.join(', ')}`,
-              '⚙️'
-            );
 
-            const entryAppInstruction = includesEntryApp
-              ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props and exported names of every component — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
-              : '';
+            // Step 2: Code Generation Batches — 1 file per request, Thinking OFF, max_tokens: 8192
+            const BATCH_SIZE = 1;
+            const fileBatches: string[][] = [];
+            for (let i = 0; i < plannedFiles.length; i += BATCH_SIZE) {
+              fileBatches.push(plannedFiles.slice(i, i + BATCH_SIZE));
+            }
 
-            const coreContractFiles = builtFiles.filter(f =>
-              /(types?|interfaces?|store|reducer|context|provider|state)\.(ts|tsx|js|jsx)$/i.test(f.path) ||
-              /\/(types?|context|store|state)\//i.test(f.path)
-            );
-            const coreContractsSnippet = coreContractFiles.length > 0
-              ? `\nExact contents of previously generated types / store / context files (match ALL property names and exports EXACTLY — do NOT rename e.g. \`status\` vs \`gameState\`):\n${coreContractFiles
-                  .map(f => `=== ${f.path} ===\n\`\`\`ts\n${f.content.slice(0, 3500)}\n\`\`\``)
-                  .join('\n\n')}\n`
-              : '';
+            for (let batchIdx = Math.min(startBatchIndex, Math.max(0, fileBatches.length - 1)); batchIdx < fileBatches.length; batchIdx++) {
+              const batch = fileBatches[batchIdx];
+              const remainingInBatch = batch.filter(fp => !completedMap[fp]);
+              if (remainingInBatch.length === 0) {
+                continue;
+              }
+              const includesEntryApp = batch.some(fp => /(^|\/)App\.(tsx|jsx)$/i.test(fp));
+              const useDebugThinkingForBatch = resumeWithDebugThinking;
+              resumeWithDebugThinking = false;
+              appendAegisLog(
+                'Aegis Coder',
+                'Averia Studio',
+                `Building batch ${batchIdx + 1}/${fileBatches.length}${useDebugThinkingForBatch ? ' (thinking ON for debug fix)' : ' (thinking OFF)'}: ${batch.join(', ')}`,
+                '⚙️'
+              );
 
-            const existingImportsBlock = builtFiles.length > 0
-              ? `\nAlready-created files and their exported symbol names:\n${builtFiles
-                  .map(f => {
-                    const symbols = extractFileExportSymbols(f.content);
-                    const exportsDesc = [
-                      symbols.defaultExport ? `default: ${symbols.defaultExport}` : null,
-                      symbols.namedExports.length > 0 ? `named: { ${symbols.namedExports.join(', ')} }` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(', ');
-                    return `- ${f.path}${exportsDesc ? ` | exports: ${exportsDesc}` : ''}`;
-                  })
-                  .join('\n')}\nONLY import paths and export names from the exact list above (or files generated in this batch). Do NOT invent non-existent files like Layout.tsx or missing hooks.${coreContractsSnippet}`
-              : `\nONLY import from 'react', 'lucide-react', or files generated in this batch. Do NOT invent non-existent files like Layout.tsx.`;
+              const entryAppInstruction = includesEntryApp
+                ? `\nCRITICAL FOR src/App.tsx: Export standard React \`export default function App()\`. Import and render ALL components and pages you created inside a working clickable multi-section/tabbed/routed SaaS layout. Strictly match the exact TypeScript props and exported names of every component — do NOT invent mismatched props. Never use Next.js \`_app.tsx\` or \`MyApp({ Component })\`.`
+                : '';
 
-            const batchPrompt = `Generate complete, rich, production-grade code for ALL ${batch.length} files in this batch:
+              const coreContractFiles = builtFiles.filter(f =>
+                /(types?|interfaces?|store|reducer|context|provider|state)\.(ts|tsx|js|jsx)$/i.test(f.path) ||
+                /\/(types?|context|store|state)\//i.test(f.path)
+              );
+              const coreContractsSnippet = coreContractFiles.length > 0
+                ? `\nExact contents of previously generated types / store / context files (match ALL property names and exports EXACTLY — do NOT rename e.g. \`status\` vs \`gameState\`):\n${coreContractFiles
+                    .map(f => `=== ${f.path} ===\n\`\`\`ts\n${f.content.slice(0, 3500)}\n\`\`\``)
+                    .join('\n\n')}\n`
+                : '';
+
+              const existingImportsBlock = builtFiles.length > 0
+                ? `\nAlready-created files and their exported symbol names:\n${builtFiles
+                    .map(f => {
+                      const symbols = extractFileExportSymbols(f.content);
+                      const exportsDesc = [
+                        symbols.defaultExport ? `default: ${symbols.defaultExport}` : null,
+                        symbols.namedExports.length > 0 ? `named: { ${symbols.namedExports.join(', ')} }` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(', ');
+                      return `- ${f.path}${exportsDesc ? ` | exports: ${exportsDesc}` : ''}`;
+                    })
+                    .join('\n')}\nONLY import paths and export names from the exact list above (or files generated in this batch). Do NOT invent non-existent files like Layout.tsx or missing hooks.${coreContractsSnippet}`
+                : `\nONLY import from 'react', 'lucide-react', or files generated in this batch. Do NOT invent non-existent files like Layout.tsx.`;
+
+              const batchPrompt = `Generate complete, rich, production-grade code for ALL ${batch.length} files in this batch:
 ${batch.map((fp, i) => `${i + 1}. ${fp}`).join('\n')}
 
 Format EVERY file as its own fenced code block with the exact file path on the fence line (e.g. \`\`\`tsx src/components/Header.tsx).
@@ -4504,196 +4698,242 @@ ${AEGIS_TASK_NO_ROUTE_RULE}
 App Request: ${cleanUserRequest}
 Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
-            let batchRes;
-            let lastBatchErr: unknown = null;
-            for (let retryAttempt = 0; retryAttempt < 3; retryAttempt++) {
-              try {
-                batchRes = await callAegisEngine({
-                  messages: [{ role: 'user', content: batchPrompt }],
-                  signal: abortController.signal,
-                  timeoutMs: 240_000,
-                  maxTokens: 3000,
-                  maxContinuations: 3,
-                  // Selective thinking: OFF for normal code batches, ON only when retrying a failed/debug batch
-                  enableThinking: useDebugThinkingForBatch || retryAttempt > 0,
-                  onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
-                });
-                lastBatchErr = null;
-                break;
-              } catch (batchErr: any) {
-                if (batchErr?.name === 'AbortError' || abortController.signal.aborted) {
-                  throw batchErr;
-                }
-                lastBatchErr = batchErr;
-                saveBuildCheckpoint({
-                  chatId: convId,
-                  userPrompt: cleanUserRequest,
-                  plannedFiles,
-                  completedFiles: completedMap,
-                  currentBatchIndex: batchIdx,
-                  failedDueToError: true,
-                  updatedAt: new Date().toISOString(),
-                });
-                if (retryAttempt < 2) {
+              // NO blind retry loops on 504/timeout — max 1 retry only on non-504/non-timeout transient error
+              let batchRes;
+              let lastBatchErr: unknown = null;
+              for (let retryAttempt = 0; retryAttempt < 2; retryAttempt++) {
+                try {
+                  batchRes = await callAegisEngine({
+                    messages: [{ role: 'user', content: batchPrompt }],
+                    signal: abortController.signal,
+                    timeoutMs: 240_000,
+                    maxTokens: AEGIS_CODE_MAX_TOKENS,
+                    maxContinuations: 0,
+                    // Thinking strictly OFF for normal code generation batches; ON only for debug recovery
+                    enableThinking: useDebugThinkingForBatch || retryAttempt > 0
+                      ? AEGIS_THINKING_POLICY.editFixMode
+                      : AEGIS_THINKING_POLICY.codeBatch,
+                    onColdStart: status => appendAegisLog('Aegis-14B', 'Status', status, '⏳'),
+                  });
+                  lastBatchErr = null;
+                  break;
+                } catch (batchErr: any) {
+                  lastBatchErr = batchErr;
+                  saveBuildCheckpoint({
+                    chatId: convId,
+                    userPrompt: cleanUserRequest,
+                    plannedFiles,
+                    completedFiles: completedMap,
+                    currentBatchIndex: batchIdx,
+                    failedDueToError: true,
+                    updatedAt: new Date().toISOString(),
+                  });
+                  if (!isRetryableTransientError(batchErr) || retryAttempt === 1) {
+                    throw batchErr;
+                  }
                   appendAegisLog(
                     'Checkpoint',
                     'Aegis Coder',
-                    `Retrying ${batch.join(', ')} (attempt ${retryAttempt + 2}/3)…`,
+                    `Single retry for transient error on ${batch.join(', ')}…`,
                     '♻️'
                   );
-                  await new Promise(r => setTimeout(r, 2000));
+                  await new Promise(r => setTimeout(r, 1500));
                 }
               }
-            }
-            if (!batchRes) {
-              throw lastBatchErr || new Error('Batch generation failed after 3 attempts');
-            }
-
-            const rawBatchText = batchRes.rawContent || batchRes.answer || '';
-            console.log(`[Aegis Raw Batch ${batchIdx + 1}/${fileBatches.length}]`, rawBatchText);
-            // Auto-clear any stale unreachable error banner once a batch succeeds
-            setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
-
-            const parsedBatchFiles = parseMultiFileCodeBlocks(batchRes.answer || rawBatchText);
-            for (const pf of parsedBatchFiles) {
-              if (nextJsExcludeRe.test(pf.path)) continue;
-              if (isAsciiTreeOrInvalidCode(pf.content) || parseAegisMediaRoute(pf.content) || /"status"\s*:\s*"queued"/.test(pf.content)) {
-                continue;
+              if (!batchRes) {
+                throw lastBatchErr || new Error('Batch generation failed');
               }
-              const lang = detectFileLanguage(pf.path);
-              vfsRef.current.writeFile(pf.path, pf.content, lang);
-              completedMap[pf.path] = pf.content;
-              const existingIdx = builtFiles.findIndex(f => f.path.toLowerCase() === pf.path.toLowerCase());
-              if (existingIdx !== -1) builtFiles[existingIdx] = { path: pf.path, content: pf.content, language: lang };
-              else builtFiles.push({ path: pf.path, content: pf.content, language: lang });
-              appendAegisLog('Aegis Coder', 'Workspace', `Saved ${pf.path} (${pf.content.split('\n').length} lines)`, '✓');
-            }
 
-            // Targeted retry only for files missed or rejected in this batch (Debug Mode -> thinking ON)
-            const missingInBatch = batch.filter(
-              fp => !nextJsExcludeRe.test(fp) && !builtFiles.some(bf => bf.path.toLowerCase() === fp.toLowerCase())
-            );
-            for (const missingPath of missingInBatch) {
-              appendAegisLog('Guardrail', 'Aegis Coder', `Retrying missing file (thinking ON): ${missingPath}`, '🛡️');
-              const retryRes = await callAegisEngine({
-                messages: [
-                  {
-                    role: 'user',
-                    content: `Output ONLY valid runnable React TSX code starting with import statements, NOT a directory tree, inside a single fenced code block for ${missingPath}.\n${AEGIS_TASK_NO_ROUTE_RULE}\nApp Request: ${cleanUserRequest}`,
-                  },
-                ],
-                signal: abortController.signal,
-                timeoutMs: 240_000,
-                maxTokens: 8192,
-                maxContinuations: 2,
-                enableThinking: true,
+              const rawBatchText = batchRes.rawContent || batchRes.answer || '';
+              console.log(`[Aegis Raw Batch ${batchIdx + 1}/${fileBatches.length}]`, rawBatchText);
+              setMessages(prev => (prev.some(m => m.aegisError) ? prev.filter(m => !m.aegisError) : prev));
+
+              const parsedBatchFiles = parseMultiFileCodeBlocks(batchRes.answer || rawBatchText);
+              for (const pf of parsedBatchFiles) {
+                if (nextJsExcludeRe.test(pf.path)) continue;
+                if (isAsciiTreeOrInvalidCode(pf.content) || parseAegisMediaRoute(pf.content) || /"status"\s*:\s*"queued"/.test(pf.content)) {
+                  continue;
+                }
+                const completeCode = await autoContinueTruncatedFile(
+                  pf.path,
+                  pf.content,
+                  batchRes.finishReason,
+                  rawBatchText
+                );
+                const lang = detectFileLanguage(pf.path);
+                vfsRef.current.writeFile(pf.path, completeCode, lang);
+                syncSessionFile(pf.path, completeCode);
+                completedMap[pf.path] = completeCode;
+                const existingIdx = builtFiles.findIndex(f => f.path.toLowerCase() === pf.path.toLowerCase());
+                if (existingIdx !== -1) builtFiles[existingIdx] = { path: pf.path, content: completeCode, language: lang };
+                else builtFiles.push({ path: pf.path, content: completeCode, language: lang });
+                appendAegisLog('Aegis Coder', 'Workspace', `Saved ${pf.path} (${completeCode.split('\n').length} lines)`, '✓');
+              }
+
+              // Targeted retry only for files missed or rejected in this batch (Debug Mode -> thinking ON)
+              const missingInBatch = batch.filter(
+                fp => !nextJsExcludeRe.test(fp) && !builtFiles.some(bf => bf.path.toLowerCase() === fp.toLowerCase())
+              );
+              for (const missingPath of missingInBatch) {
+                appendAegisLog('Guardrail', 'Aegis Coder', `Retrying missing file (thinking ON): ${missingPath}`, '🛡️');
+                const retryRes = await callAegisEngine({
+                  messages: [
+                    {
+                      role: 'user',
+                      content: `Output ONLY valid runnable React TSX code starting with import statements, NOT a directory tree, inside a single fenced code block for ${missingPath}.\n${AEGIS_TASK_NO_ROUTE_RULE}\nApp Request: ${cleanUserRequest}`,
+                    },
+                  ],
+                  signal: abortController.signal,
+                  timeoutMs: 240_000,
+                  maxTokens: AEGIS_CODE_MAX_TOKENS,
+                  maxContinuations: 0,
+                  enableThinking: AEGIS_THINKING_POLICY.editFixMode,
+                });
+                const retriedRaw = retryRes.rawContent || retryRes.answer || '';
+                const retriedCode = extractSingleFencedCodeBlock(retryRes.answer || retriedRaw);
+                if (
+                  retriedCode &&
+                  !isAsciiTreeOrInvalidCode(retriedCode) &&
+                  !parseAegisMediaRoute(retriedCode) &&
+                  !/"status"\s*:\s*"queued"/.test(retriedCode)
+                ) {
+                  const completeCode = await autoContinueTruncatedFile(
+                    missingPath,
+                    retriedCode,
+                    retryRes.finishReason,
+                    retriedRaw
+                  );
+                  const lang = detectFileLanguage(missingPath);
+                  vfsRef.current.writeFile(missingPath, completeCode, lang);
+                  syncSessionFile(missingPath, completeCode);
+                  completedMap[missingPath] = completeCode;
+                  builtFiles.push({ path: missingPath, content: completeCode, language: lang });
+                  appendAegisLog('Aegis Coder', 'Workspace', `Saved ${missingPath} (${completeCode.split('\n').length} lines)`, '✓');
+                }
+              }
+
+              saveBuildCheckpoint({
+                chatId: convId,
+                userPrompt: cleanUserRequest,
+                plannedFiles,
+                completedFiles: completedMap,
+                currentBatchIndex: batchIdx + 1,
+                failedDueToError: false,
+                updatedAt: new Date().toISOString(),
               });
-              const retriedRaw = retryRes.rawContent || retryRes.answer || '';
-              const retriedCode = extractSingleFencedCodeBlock(retryRes.answer || retriedRaw);
-              if (
-                retriedCode &&
-                !isAsciiTreeOrInvalidCode(retriedCode) &&
-                !parseAegisMediaRoute(retriedCode) &&
-                !/"status"\s*:\s*"queued"/.test(retriedCode)
-              ) {
-                const lang = detectFileLanguage(missingPath);
-                vfsRef.current.writeFile(missingPath, retriedCode, lang);
-                completedMap[missingPath] = retriedCode;
-                builtFiles.push({ path: missingPath, content: retriedCode, language: lang });
-                appendAegisLog('Aegis Coder', 'Workspace', `Saved ${missingPath} (${retriedCode.split('\n').length} lines)`, '✓');
-              }
             }
 
-            // Save checkpoint after each completed batch
-            saveBuildCheckpoint({
-              chatId: convId,
-              userPrompt: cleanUserRequest,
-              plannedFiles,
-              completedFiles: completedMap,
-              currentBatchIndex: batchIdx + 1,
-              failedDueToError: false,
-              updatedAt: new Date().toISOString(),
-            });
+            if (builtFiles.length > 0) {
+              clearBuildCheckpoint(convId);
+            }
           }
 
-          // Clear checkpoint once all batches succeed
-          if (builtFiles.length > 0) {
-            clearBuildCheckpoint(convId);
-          }
-
-          // Step 3: Auto-Verifier & Single Self-Fix
+          // ── Step 3: REAL COMPILER CHECK ACROSS EVERY FILE + FINAL "+1 QA / FIX BATCH" ──
           let allVfsFiles = vfsRef.current.listFiles();
           setGenesisStage('auditing');
           let verifyPassed = false;
           let verifyErrorText: string | null = null;
-          let brokenFilePath: string | null = null;
+          let qaFixRan = false;
 
-          const runVerification = () => {
+          const runProjectWideCompilerCheck = () => {
             const currentFiles = vfsRef.current.listFiles();
-            const gate = runPreSyncValidationGate({
-              files: currentFiles,
-              targetPaths: builtFiles.map(f => f.path),
-            });
-            if (!gate.ok && gate.errors.length > 0) {
-              const first = gate.errors[0];
-              return { ok: false, path: first.file, message: `${first.file}:${first.line} — ${first.message}` };
+            const collected: Array<{ file: string; line: number; message: string }> = [];
+            const gate = runPreSyncValidationGate({ files: currentFiles });
+            for (const err of gate.errors) {
+              collected.push({ file: err.file, line: err.line || 1, message: err.message });
             }
-            for (const f of builtFiles) {
-              const latest = currentFiles.find(cf => cf.path === f.path);
-              if (!latest) continue;
-              const babelErr = checkBrowserBabelSyntax(latest.path, latest.content);
-              if (babelErr) {
-                return { ok: false, path: latest.path, message: `${latest.path} — ${babelErr}` };
+            for (const f of currentFiles) {
+              const babelErr = checkBrowserBabelSyntax(f.path, f.content);
+              if (babelErr && !collected.some(e => e.file === f.path)) {
+                collected.push({ file: f.path, line: 1, message: babelErr });
               }
             }
-            return { ok: true, path: null as string | null, message: null as string | null };
+            return {
+              ok: collected.length === 0,
+              errors: collected,
+              summary: collected.map(e => `${e.file}:${e.line} — ${e.message}`).join('\n') || null,
+            };
           };
 
-          if (builtFiles.length > 0) {
-            const firstCheck = runVerification();
+          if (allVfsFiles.length > 0) {
+            const firstCheck = runProjectWideCompilerCheck();
             if (firstCheck.ok) {
               verifyPassed = true;
+              appendAegisLog('Compiler Check', 'Done', `0 syntax errors across ${allVfsFiles.length} file(s) — skipped +1 QA batch`, '✅');
             } else {
-              verifyErrorText = firstCheck.message;
-              brokenFilePath = firstCheck.path;
+              qaFixRan = true;
+              verifyErrorText = firstCheck.summary;
               setGenesisStage('repairing');
-              appendAegisLog('Auto-Verifier', 'Aegis Coder', `Fixing ${brokenFilePath}: ${verifyErrorText}`, '🔧');
+              const brokenPaths = Array.from(new Set(firstCheck.errors.map(e => e.file)));
+              const brokenFiles = allVfsFiles
+                .filter(f => brokenPaths.includes(f.path))
+                .map(f => ({ path: f.path, content: f.content }));
 
-              const brokenFile = allVfsFiles.find(f => f.path === brokenFilePath);
-              if (brokenFile) {
-                const fixPrompt = `Fix the compilation error in ${brokenFile.path}.
-Error: ${verifyErrorText}
-Write ONLY the complete fixed production code for ${brokenFile.path} inside a single \`\`\`tsx fenced code block. Use Tailwind CSS utility classes only. Do NOT import react-router-dom. Do NOT output JSON routes or status:queued. Always include export default if it is a component.
+              appendAegisLog(
+                '+1 QA Fix Batch',
+                'Aegis Coder',
+                `Found ${firstCheck.errors.length} error(s) in ${brokenPaths.join(', ')} — fixing with thinking ON`,
+                '🔧'
+              );
 
-Broken file (${brokenFile.path}):
-\`\`\`tsx
-${brokenFile.content}
-\`\`\``;
+              if (brokenFiles.length > 0) {
+                const qaPrompt = buildQaFixBatchPrompt({
+                  brokenFiles,
+                  compilerErrors: firstCheck.errors,
+                });
 
                 try {
                   const fixRes = await callAegisEngine({
-                    messages: [{ role: 'user', content: fixPrompt }],
+                    messages: [{ role: 'user', content: qaPrompt }],
                     signal: abortController.signal,
                     timeoutMs: 240_000,
-                    maxTokens: 2048,
-                    maxContinuations: 2,
+                    maxTokens: AEGIS_CODE_MAX_TOKENS,
+                    maxContinuations: 0,
+                    enableThinking: AEGIS_THINKING_POLICY.qaFixBatch,
                   });
-                  const fixedCode = extractSingleFencedCodeBlock(fixRes.answer || fixRes.rawContent);
-                  if (fixedCode && !parseAegisMediaRoute(fixedCode)) {
-                    vfsRef.current.writeFile(brokenFile.path, fixedCode, detectFileLanguage(brokenFile.path));
-                    const idxToUpdate = builtFiles.findIndex(f => f.path === brokenFile.path);
-                    if (idxToUpdate !== -1) builtFiles[idxToUpdate].content = fixedCode;
+                  const rawFixText = fixRes.rawContent || fixRes.answer || '';
+                  let fixedFiles = parseMultiFileCodeBlocks(fixRes.answer || rawFixText);
+                  if (fixedFiles.length === 0 && brokenFiles.length === 1) {
+                    const singleFixed = extractSingleFencedCodeBlock(fixRes.answer || rawFixText);
+                    if (singleFixed && !parseAegisMediaRoute(singleFixed)) {
+                      fixedFiles = [
+                        {
+                          path: brokenFiles[0].path,
+                          content: singleFixed,
+                          language: detectFileLanguage(brokenFiles[0].path),
+                        },
+                      ];
+                    }
+                  }
+                  for (const ff of fixedFiles) {
+                    if (isAsciiTreeOrInvalidCode(ff.content) || parseAegisMediaRoute(ff.content)) continue;
+                    const completeFixed = await autoContinueTruncatedFile(
+                      ff.path,
+                      ff.content,
+                      fixRes.finishReason,
+                      rawFixText
+                    );
+                    const lang = detectFileLanguage(ff.path);
+                    vfsRef.current.writeFile(ff.path, completeFixed, lang);
+                    syncSessionFile(ff.path, completeFixed);
+                    const idxToUpdate = builtFiles.findIndex(f => f.path.toLowerCase() === ff.path.toLowerCase());
+                    if (idxToUpdate !== -1) builtFiles[idxToUpdate].content = completeFixed;
+                    else builtFiles.push({ path: ff.path, content: completeFixed, language: lang });
                   }
                 } catch {}
               }
 
-              const secondCheck = runVerification();
+              const secondCheck = runProjectWideCompilerCheck();
               verifyPassed = secondCheck.ok;
-              verifyErrorText = secondCheck.message;
+              verifyErrorText = secondCheck.summary;
             }
           }
 
           allVfsFiles = vfsRef.current.listFiles();
+          syncSessionFiles(
+            allVfsFiles.map(f => ({ path: f.path, content: f.content })),
+            localFolderName || aegisWorkspace?.folderName || 'Averia Studio'
+          );
           const hasValidComponents = builtFiles.length > 0;
           const isAegisIncomplete = !hasValidComponents;
 
@@ -4731,7 +4971,7 @@ ${brokenFile.content}
           }
 
           const finalSummary = hasValidComponents
-            ? `Built **${builtFiles.length} file(s)** via Aegis (${verifyPassed ? 'verified with 0 errors' : `preview ready with warning: ${verifyErrorText || 'check syntax'}`}):\n\n${builtFiles.map(f => `- \`${f.path}\` (${f.content.split('\n').length} lines)`).join('\n')}`
+            ? `${taskMode === 'edit_fix' ? 'Patched' : 'Built'} **${builtFiles.length} file(s)** via Aegis (${verifyPassed ? `Done • verified with 0 errors${qaFixRan ? ' after +1 QA fix batch' : ''}` : `preview ready with warning: ${verifyErrorText || 'check syntax'}`}):\n\n${builtFiles.map(f => `- \`${f.path}\` (${f.content.split('\n').length} lines)`).join('\n')}`
             : '';
 
           const assistantMsg: Message = {
@@ -4854,10 +5094,11 @@ ${brokenFile.content}
           return;
         }
 
-        // ── CHAT MODE (with optional explicit project context & live read-only news RAG) ──
+        // ── CHAT MODE (auto-injects active session buffer context when a project is open + live read-only news RAG) ──
         let promptWithWorkspaceContext = textContent;
 
-        if (shouldAttachProjectContext) {
+        const hasOpenBufferProject = Object.keys(getActiveSessionBuffer().files).length > 0;
+        if (shouldAttachProjectContext || hasOpenBufferProject) {
           let aegisWorkspace: WorkspaceContext | null = workspaceContext;
           if (localFolderHandle && folderPermissionGranted) {
             try {
@@ -4875,12 +5116,18 @@ ${brokenFile.content}
             : (aegisWorkspace?.files || []).map(f => ({ path: f.path, content: f.content }));
 
           if (contextFiles.length > 0) {
-            const treePreview = contextFiles.slice(0, 20).map(f => `- ${f.path}`).join('\n');
-            const snippets = contextFiles
-              .slice(0, 4)
-              .map(f => `=== ${f.path} ===\n${f.content.slice(0, 2000)}`)
-              .join('\n\n');
-            promptWithWorkspaceContext = `[Workspace Context: ${localFolderName || aegisWorkspace?.folderName || 'Averia Studio'}]\nFiles:\n${treePreview}\n\n${snippets}\n\n${promptWithWorkspaceContext}`;
+            hydrateSessionBuffer({
+              chatId: convId,
+              messages: newMessages
+                .filter(m => m.role === 'user' || m.role === 'assistant')
+                .map(m => ({ role: m.role as 'user' | 'assistant', content: typeof m.content === 'string' ? m.content : '' })),
+              projectFolderName: localFolderName || aegisWorkspace?.folderName || 'Averia Studio',
+              files: contextFiles,
+            });
+            const sessionCtx = buildSessionContextForPrompt(textContent);
+            if (sessionCtx.promptContextBlock) {
+              promptWithWorkspaceContext = `${sessionCtx.promptContextBlock}\n\nUser Prompt:\n${promptWithWorkspaceContext}`;
+            }
           }
         } else {
           const newsRag = await fetchLiveNewsRagPrompt(textContent, 8);
