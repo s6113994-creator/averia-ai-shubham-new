@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, EyeOff, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw, PanelRight, Wrench } from 'lucide-react';
+import { ArrowUp, ArrowDown, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, ChevronUp, Eye, EyeOff, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, MonitorPlay, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw, PanelRight, Wrench, ExternalLink, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -2859,6 +2859,15 @@ export default function AveriaAI() {
   const recognitionRef = useRef<any>(null);
   const speechBaseTextRef = useRef('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>([]);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const isNearBottomRef = useRef(true);
+  const chatScrollAreaRef = useRef<HTMLDivElement>(null);
+  const [greetingIndex] = useState<number>(() => Math.floor(Math.random() * 4));
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [canvasContent, setCanvasContent] = useState<string | null>(null);
   const [canvasMode, setCanvasMode] = useState<'preview' | 'code' | 'files' | 'database'>('preview');
@@ -3357,8 +3366,71 @@ export default function AveriaAI() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mirrorPeer, scope.isJoint, scope.workspaceId, scope.peerId, isMobile]);
 
+  // Sync unsent composer drafts to localStorage per conversation
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const draftKey = `averia.draft.${activeConvId || 'new'}`;
+    try {
+      const saved = localStorage.getItem(draftKey);
+      if (saved && !input) {
+        setInput(saved);
+      }
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConvId]);
+
+  useEffect(() => {
+    const draftKey = `averia.draft.${activeConvId || 'new'}`;
+    try {
+      if (input.trim()) localStorage.setItem(draftKey, input);
+      else localStorage.removeItem(draftKey);
+    } catch {}
+  }, [input, activeConvId]);
+
+  // Network offline banner detection
+  useEffect(() => {
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => setIsOffline(false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  // Keyboard shortcut: Ctrl/Cmd+K focuses the composer
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Smart scroll anchoring: track viewport scroll position to avoid pulling user down while reading
+  useEffect(() => {
+    const root = chatScrollAreaRef.current;
+    if (!root) return;
+    const viewport = root.querySelector('[data-radix-scroll-area-viewport]') as HTMLElement | null;
+    if (!viewport) return;
+    const onScroll = () => {
+      const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const nearBottom = distanceFromBottom < 120;
+      isNearBottomRef.current = nearBottom;
+      setShowScrollToBottom(!nearBottom && messages.length > 0);
+    };
+    viewport.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    return () => viewport.removeEventListener('scroll', onScroll);
+  }, [messages.length]);
+
+  useEffect(() => {
+    if (isNearBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages]);
 
   // Auto-detect code and trigger preview + hot-reload + Creation auto-pipeline
@@ -4364,11 +4436,17 @@ export default function AveriaAI() {
       return { role: m.role, content: m.content };
     });
 
+    // Hoist task-build flag so outer finally/error blocks never throw ReferenceError
+    const isAegisTaskBuild =
+      activeModel.source === 'averia' &&
+      activeModel.id === 'aegis' &&
+      genesisMode === 'task' &&
+      intent === 'build_app';
+
     // ── ISOLATED AEGIS ENGINE ROUTE (Bypasses ALL Gemini API keys, rotation & quota checks) ──
     if (activeModel.source === 'averia' && activeModel.id === 'aegis') {
       const explicitCodeOrProjectMention = /\b(file|files|code|app\.tsx|tsx|jsx|html|css|fix|debug|error|preview|project|workspace|component|route|refactor)\b/i.test(textContent);
       const shouldAttachProjectContext = genesisMode === 'task' || explicitCodeOrProjectMention;
-      const isAegisTaskBuild = genesisMode === 'task' && intent === 'build_app';
       const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
       const detectFileLanguage = (filePath: string) =>
@@ -5453,7 +5531,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           ...prev,
           {
             role: 'assistant',
-            content: AEGIS_UNREACHABLE_MESSAGE,
+            content: 'Response failed. Please try again.',
             intent,
             modelTag: 'aegis',
             aegisError: true,
@@ -5590,7 +5668,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
           ...prev,
           {
             role: 'assistant',
-            content: aurexErr?.message || AUREX_UNREACHABLE_MESSAGE,
+            content: 'Response failed. Please try again.',
             intent: 'chat',
             modelTag: 'aurex',
             aegisError: true,
@@ -6413,6 +6491,41 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
     };
   }, [isMobile, showCanvas]);
 
+  // Auto-hide global sidebar trigger whenever mobile Files/Folder drawer is open
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('averia:folder-drawer', {
+        detail: { open: Boolean(isMobile && folderSidebarOpen) },
+      })
+    );
+    return () => {
+      window.dispatchEvent(new CustomEvent('averia:folder-drawer', { detail: { open: false } }));
+    };
+  }, [isMobile, folderSidebarOpen]);
+
+  // Open the built app in a standalone browser tab via Blob URL
+  const handleGoLive = useCallback(() => {
+    const files = vfsRef.current.listFiles();
+    const html =
+      canvasContent ||
+      (files.length > 0
+        ? buildPreviewSandboxHtml({
+            files,
+            plan: activePlanRef.current,
+            supabaseConfig: connectedSupabase,
+            brandTitle: activePlanRef.current?.appTitle || localFolderName || 'Averia App',
+          })
+        : '');
+    if (!html) {
+      toast.info('No preview build available yet');
+      return;
+    }
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }, [canvasContent, connectedSupabase, localFolderName]);
+
   const smartSecondaryChrome = useSmartChrome({
     enabled: Boolean((isMobile && showCanvas) || (isGeneratingApp && !isMobile)),
     edgeThresholdPx: 28,
@@ -6581,6 +6694,21 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
   return (
     <div className="h-full w-full flex flex-col">
+      {/* Minimal auto-dismissing offline banner */}
+      <AnimatePresence>
+        {isOffline && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            className="shrink-0 bg-amber-500/15 border-b border-amber-400/30 text-amber-200 px-3 py-1.5 text-xs flex items-center justify-center gap-2 z-50"
+          >
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            <span>You are offline. Reconnecting automatically…</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {mirrorPeer && (
         <div className="sticky top-0 z-30 bg-amber-500/10 border-b border-amber-400/40 text-amber-100 px-4 py-2 text-xs sm:text-sm flex items-center justify-between">
           <span className="font-semibold flex items-center gap-2"><Eye className="h-3.5 w-3.5" /> Viewing partner's Averia AI — read-only mirror</span>
@@ -6827,7 +6955,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       title={showCanvas ? 'Hide Preview' : 'Open Preview'}
                       aria-label={showCanvas ? 'Hide Preview' : 'Open Preview'}
                     >
-                      <PanelRight className="h-3.5 w-3.5 shrink-0" />
+                      <MonitorPlay className="h-3.5 w-3.5 shrink-0" />
                       <span className="hidden sm:inline">Preview</span>
                     </button>
                   )}
@@ -6874,12 +7002,18 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     className="max-w-2xl mx-auto"
                   >
                     <h2 className="font-heading text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-zinc-100">
-                      Command the Network, {userFirstName}
+                      {[
+                        `Command the Network, ${userFirstName}`,
+                        `What are we building, ${userFirstName}?`,
+                        `Ready when you are, ${userFirstName}`,
+                        `Ask, build, or verify, ${userFirstName}`,
+                      ][greetingIndex % 4]}
                     </h2>
                   </motion.div>
                 </div>
               ) : (
-                <ScrollArea className="relative z-10 flex-1 min-h-0 min-w-0 max-w-full overflow-x-hidden">
+                <div ref={chatScrollAreaRef} className="relative z-10 flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden">
+                <ScrollArea className="flex-1 min-h-0 min-w-0 max-w-full overflow-x-hidden">
                   <div className="container mx-auto min-w-0 max-w-full overflow-x-hidden px-3 sm:px-4 pt-12 pb-6 md:py-6 space-y-6">
                     <div className="max-w-3xl mx-auto w-full min-w-0 space-y-6">
 
@@ -6890,8 +7024,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       animate={{ opacity: 1, y: 0 }}
                       className={`group/msg relative flex gap-3 min-w-0 max-w-full overflow-x-hidden ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      <div className={`relative min-w-0 break-words overflow-x-hidden rounded-2xl px-3 sm:px-4 py-3 bg-transparent text-foreground ${
-                        msg.role === 'user' ? 'max-w-[90%] sm:max-w-[80%] rounded-br-sm' : 'w-full max-w-full sm:max-w-[88%] rounded-bl-sm'
+                      <div className={`relative min-w-0 break-words overflow-x-hidden rounded-2xl text-foreground ${
+                        msg.role === 'user'
+                          ? 'max-w-[90%] sm:max-w-[78%] bg-white/[0.07] border border-white/[0.06] px-4 py-2.5'
+                          : 'w-full max-w-full sm:max-w-[88%] px-3 sm:px-4 py-3 bg-transparent'
                       }`}>
                         {msg.role === 'assistant' ? (() => {
                           const parsedAegis = parseAegisThinkTags(msg.content || '');
@@ -6906,14 +7042,10 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                           return (
                             <div className="prose dark:prose-invert max-w-none min-w-0 break-words overflow-x-hidden text-[15px] sm:text-[16px] leading-relaxed font-normal [&_pre]:bg-background/50 [&_pre]:rounded-lg [&_pre]:p-3 [&_code]:text-xs [&_pre]:overflow-x-auto">
                               {msg.aegisError ? (
-                                <div className="not-prose flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 my-1">
+                                <div className="not-prose flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 py-2.5 text-xs text-zinc-200 my-1">
                                   <div className="flex items-center gap-2 min-w-0">
-                                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
-                                    <span>
-                                      {msg.modelTag === 'aurex'
-                                        ? (msg.content && /Aurex/i.test(msg.content) ? msg.content : AUREX_UNREACHABLE_MESSAGE)
-                                        : (msg.content && /Aegis/i.test(msg.content) ? msg.content : AEGIS_UNREACHABLE_MESSAGE)}
-                                    </span>
+                                    <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+                                    <span>Response failed. Please try again.</span>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0">
                                     {!mirrorPeer && (
@@ -7244,9 +7376,14 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                                       type="button"
                                       data-compact-pill
                                       onClick={() => setExpandedPrompts(prev => ({ ...prev, [i]: !prev[i] }))}
-                                      className="mt-1 text-[11px] font-medium text-primary hover:underline"
+                                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 hover:text-white transition-colors"
+                                      aria-label={isExpandedPrompt ? 'Collapse prompt' : 'Expand prompt'}
                                     >
-                                      {isExpandedPrompt ? 'Show less' : 'Show more'}
+                                      {isExpandedPrompt ? (
+                                        <><ChevronUp className="h-3.5 w-3.5" /> Collapse</>
+                                      ) : (
+                                        <><ChevronDown className="h-3.5 w-3.5" /> Expand</>
+                                      )}
                                     </button>
                                   )}
                                 </div>
@@ -7372,6 +7509,29 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     </div>
                   </div>
                 </ScrollArea>
+                {/* Floating circular scroll-to-bottom button (shown ONLY when scrolled up) */}
+                <AnimatePresence>
+                  {showScrollToBottom && (
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, y: 8, scale: 0.9 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 8, scale: 0.9 }}
+                      transition={{ duration: 0.15, ease: 'easeOut' }}
+                      onClick={() => {
+                        isNearBottomRef.current = true;
+                        setShowScrollToBottom(false);
+                        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 h-8 w-8 rounded-full bg-[#1e1f26]/95 border border-white/[0.14] text-zinc-200 hover:text-white hover:bg-[#2a2c35] shadow-lg flex items-center justify-center transition-colors"
+                      title="Scroll to bottom"
+                      aria-label="Scroll to bottom"
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                    </motion.button>
+                  )}
+                </AnimatePresence>
+                </div>
               )}
 
               {/* Input — Centered on empty chat, smoothly glides to bottom dock once chat starts */}
@@ -7385,7 +7545,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                 }`}
               >
                 <div className="container mx-auto px-4 sm:px-4">
-                <div className="w-full max-w-2xl mx-auto">
+                <div className={`w-full mx-auto transition-all duration-150 ${genesisMode === 'task' && (selectedModel === 'genesis' || selectedModel === 'aegis') ? 'max-w-4xl' : 'max-w-2xl'}`}>
                   {/* Attachment chips */}
                   {attachments.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 mb-2 px-1">
@@ -7557,7 +7717,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                         placeholder={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Ask Averia'}
                         rows={1}
                         disabled={mirrorPeer}
-                        className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none resize-none py-1.5 px-1 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none focus-visible:ring-0 resize-none py-1.5 px-1 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed whitespace-pre-wrap break-words"
                       />
 
                       {/* Right: Desktop Model Switcher, Mic & Send */}
@@ -7602,7 +7762,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                             title="Stop response"
                             aria-label="Stop response"
                           >
-                            <Square className="h-3.5 w-3.5 fill-black" />
+                            <Square className="h-3.5 w-3.5" fill="currentColor" stroke="currentColor" />
                           </button>
                         ) : (
                           <button
@@ -7678,6 +7838,13 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                         );
                       })()}
                     </div>
+                  )}
+
+                  {/* Active chat subtle footer tagline below composer */}
+                  {messages.length > 0 && (
+                    <p className="text-[10.5px] text-zinc-500 text-center pt-2 select-none">
+                      Averia AI — Verify • Build • Generate
+                    </p>
                   )}
 
                   {/* Clean Single-Key Override Modal (preserves default 10-key pool when unset) */}
@@ -7827,16 +7994,35 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       { icon: <ImageIcon className="h-3.5 w-3.5 text-purple-400 shrink-0" />, prompt: "Generate an image of a futuristic AI lab" },
                       { icon: <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />, prompt: "Verify: Is AI replacing jobs in India?" },
                       { icon: <Code className="h-3.5 w-3.5 text-amber-400 shrink-0" />, prompt: "Create a landing page for my startup" },
-                    ].map(({ icon, prompt }) => (
-                      <button
-                        key={prompt}
-                        onClick={() => setInput(prompt)}
-                        className="group/suggest flex items-center gap-3 py-1.5 px-1 text-left text-[13px] text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        {icon}
-                        <span className="truncate group-hover/suggest:underline">{prompt}</span>
-                      </button>
-                    ))}
+                    ]
+                      .filter(item => !dismissedSuggestions.includes(item.prompt))
+                      .map(({ icon, prompt }) => (
+                        <div
+                          key={prompt}
+                          className="group/suggest flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-white/[0.04] transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setInput(prompt)}
+                            className="flex-1 min-w-0 flex items-center gap-3 text-left text-[13px] text-zinc-400 group-hover/suggest:text-zinc-100 transition-colors"
+                          >
+                            {icon}
+                            <span className="truncate">{prompt}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDismissedSuggestions(prev => [...prev, prompt]);
+                            }}
+                            className="opacity-0 group-hover/suggest:opacity-100 focus-visible:opacity-100 h-5 w-5 rounded flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.08] transition-all shrink-0"
+                            title="Dismiss suggestion"
+                            aria-label="Dismiss suggestion"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
                   </motion.div>
 
                   <p className="text-[10.5px] text-muted-foreground text-center pt-3">
@@ -8006,6 +8192,17 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
                       </button>
+                      {(canvasContent || hasPreviewFiles) && (
+                        <button
+                          type="button"
+                          onClick={handleGoLive}
+                          className="h-7 w-7 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition"
+                          title="Go Live (Open in new tab)"
+                          aria-label="Go Live"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {canvasContent && (
                         <Button
                           variant="default"

@@ -62,14 +62,23 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
   const [chatSearch, setChatSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [previewFocused, setPreviewFocused] = useState(false);
+  const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
 
   useEffect(() => {
     const onPreviewFocus = (e: Event) => {
       const active = Boolean((e as CustomEvent<{ active?: boolean }>)?.detail?.active);
       setPreviewFocused(active);
     };
+    const onFolderDrawer = (e: Event) => {
+      const active = Boolean((e as CustomEvent<{ open?: boolean }>)?.detail?.open);
+      setFolderDrawerOpen(active);
+    };
     window.addEventListener('averia:preview-focus', onPreviewFocus as EventListener);
-    return () => window.removeEventListener('averia:preview-focus', onPreviewFocus as EventListener);
+    window.addEventListener('averia:folder-drawer', onFolderDrawer as EventListener);
+    return () => {
+      window.removeEventListener('averia:preview-focus', onPreviewFocus as EventListener);
+      window.removeEventListener('averia:folder-drawer', onFolderDrawer as EventListener);
+    };
   }, []);
 
   const smartFloatingTrigger = useSmartChrome({
@@ -309,7 +318,11 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
       initial={false}
       animate={{ width: sidebarWidth }}
       transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-      className={`h-[100dvh] shrink-0 bg-[#16171d] border-r border-white/[0.08] flex flex-col overflow-hidden [&_*]:box-border ${
+      className={`h-[100dvh] shrink-0 flex flex-col overflow-hidden [&_*]:box-border ${
+        showCollapsedRail
+          ? 'bg-transparent border-r-0'
+          : 'bg-[#16171d] border-r border-white/[0.08]'
+      } ${
         isMobile ? 'fixed top-0 bottom-0 left-0 z-[60] max-w-[300px] shadow-2xl' : 'relative z-30'
       }`}
       style={{ width: sidebarWidth as any, maxWidth: isMobile ? 300 : (sidebarWidth as any) }}
@@ -590,25 +603,35 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
               <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">Recent Projects</div>
               <div className="space-y-0.5">
                 {(() => {
-                  const activeProject = projects.find(p => p.id === activeProjectId || (p.metadata as any)?.project_id === activeProjectId)
-                    || (projects.length > 0 ? projects[0] : null);
-                  if (!activeProject) {
+                  if (projects.length === 0) {
                     return <div className="px-3 py-1.5 text-[12.5px] text-muted-foreground/70">No projects yet</div>;
                   }
-                  const published = !!(activeProject.metadata && (activeProject.metadata as any).published);
-                  return (
-                    <button
-                      key={activeProject.id}
-                      type="button"
-                      data-compact-pill
-                      onClick={() => { navigate(`/averia-ai?project=${encodeURIComponent(activeProject.id)}&resume=1`); if (isMobile) setOpen(false); }}
-                      className="w-full h-8 flex items-center gap-2 px-3 rounded-full text-[13px] text-foreground/90 bg-white/[0.08] hover:bg-white/[0.12] transition min-w-0"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                      <span className="truncate flex-1 text-left min-w-0 font-medium">{activeProject.title || 'Untitled Project'}</span>
-                      {published && <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
-                    </button>
-                  );
+                  const ordered = [...projects].sort((a, b) => {
+                    const aActive = a.id === activeProjectId || (a.metadata as any)?.project_id === activeProjectId ? 0 : 1;
+                    const bActive = b.id === activeProjectId || (b.metadata as any)?.project_id === activeProjectId ? 0 : 1;
+                    return aActive - bActive;
+                  });
+                  return ordered.slice(0, 2).map((proj, idx) => {
+                    const published = !!(proj.metadata && (proj.metadata as any).published);
+                    const isCurrent = idx === 0;
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        data-compact-pill
+                        onClick={() => { navigate(`/averia-ai?project=${encodeURIComponent(proj.id)}&resume=1`); if (isMobile) setOpen(false); }}
+                        className={`w-full h-8 flex items-center gap-2 px-3 rounded-full text-[13px] transition min-w-0 ${
+                          isCurrent
+                            ? 'text-foreground/95 bg-white/[0.08] hover:bg-white/[0.12]'
+                            : 'text-foreground/75 hover:bg-white/[0.06] hover:text-foreground'
+                        }`}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                        <span className="truncate flex-1 text-left min-w-0 font-medium">{proj.title || 'Untitled Project'}</span>
+                        {published && <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
+                      </button>
+                    );
+                  });
                 })()}
               </div>
             </section>
@@ -739,7 +762,7 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
       )}
       {Sidebar}
 
-      {isMobile && !open && (
+      {isMobile && !open && !folderDrawerOpen && (
         <button
           onClick={() => setOpen(true)}
           data-app-chrome
