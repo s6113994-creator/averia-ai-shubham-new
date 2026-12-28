@@ -106,7 +106,7 @@ Here is the completed code for your application.`;
 
     const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
     expect(aegisDef.label).toBe('Aegis');
-    expect(aegisDef.subtitle).toBe('Custom Averia model • Hinglish & Code');
+    expect(aegisDef.subtitle).toBe('Hinglish & code');
     expect(aegisDef.subtitle).not.toContain('v1');
     expect(aegisDef.modes).toEqual(['chat', 'task']);
 

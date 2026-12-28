@@ -29,7 +29,7 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'aegis',
     label: 'Aegis',
-    subtitle: 'Custom Averia model • Hinglish & Code',
+    subtitle: 'Hinglish & code',
     dotClass: 'bg-emerald-400',
     badge: 'Fast Coder • Builder',
     badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
@@ -40,7 +40,7 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'aurex',
     label: 'Aurex',
-    subtitle: 'Deep step-by-step reasoning engine',
+    subtitle: 'Deep reasoning',
     dotClass: 'bg-violet-400',
     badge: 'Deep Reasoning • Math & Logic',
     badgeClass: 'bg-violet-500/15 text-amber-200 border-violet-400/35',
@@ -51,7 +51,7 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'ignite',
     label: 'Ignite',
-    subtitle: 'Fast daily chat & instant help',
+    subtitle: 'Fast daily chat',
     dotClass: 'bg-yellow-400',
     iconBgClass: 'bg-yellow-500/15 text-yellow-300 border-yellow-400/25',
     modes: ['chat'],
@@ -59,7 +59,7 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'synthesis',
     label: 'Synthesis',
-    subtitle: 'Creative image & media generation',
+    subtitle: 'Image generation',
     dotClass: 'bg-purple-400',
     iconBgClass: 'bg-purple-500/15 text-purple-300 border-purple-400/25',
     modes: ['chat'],
@@ -67,7 +67,7 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'intelligence',
     label: 'Intelligence',
-    subtitle: 'Deep pixel-to-pixel & fact forensics',
+    subtitle: 'Fact forensics',
     dotClass: 'bg-cyan-400',
     iconBgClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/25',
     modes: ['chat'],
@@ -75,7 +75,7 @@ export const AVERIA_STUDIO_MODELS: AveriaStudioModelDef[] = [
   {
     id: 'genesis',
     label: 'Genesis',
-    subtitle: 'Multi-file agent & fast app builder',
+    subtitle: 'App builder',
     dotClass: 'bg-emerald-400',
     iconBgClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25',
     modes: ['chat', 'task'],
@@ -155,8 +155,8 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
     const vh = window.innerHeight;
     const margin = 12;
     const gap = 8;
-    const popupWidth = vw >= 640 ? 340 : Math.min(320, vw - margin * 2);
-    const maxCap = Math.min(460, Math.floor(vh * 0.68));
+    const popupWidth = Math.min(260, vw - margin * 2);
+    const maxCap = Math.min(440, Math.floor(vh * 0.68));
 
     const spaceAbove = Math.max(120, rect.top - margin - gap);
     const spaceBelow = Math.max(120, vh - rect.bottom - margin - gap);
@@ -242,22 +242,12 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               left: pos.left,
               maxHeight: `${pos.maxHeight}px`,
             }}
-            className="z-[100] w-[320px] sm:w-[340px] max-h-[min(460px,68vh)] flex flex-col overflow-hidden bg-[#1e1f20]/95 backdrop-blur-xl border border-white/10 shadow-2xl rounded-2xl"
+            className="z-[100] w-[260px] max-w-[calc(100vw-24px)] max-h-[min(440px,68vh)] flex flex-col overflow-hidden bg-[#1e1f24]/95 backdrop-blur-xl border border-white/[0.1] shadow-2xl rounded-2xl"
             role="menu"
             aria-label="Select Model"
           >
-            {/* Pinned Header */}
-            <div className="shrink-0 px-3.5 py-2.5 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
-                Model
-              </span>
-              <span className="text-[10.5px] font-medium text-zinc-500">
-                {activeModeContext === 'task' ? 'Task' : 'Chat'}
-              </span>
-            </div>
-
-            {/* Scrollable Middle Model List (Gemini-style borderless rows) */}
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-1.5 pb-1.5 space-y-0.5 thin-scroll">
+            {/* Scrollable Model List (Exact Gemini-style: compact, checkmark on LEFT, no icons) */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-1.5 space-y-0.5 thin-scroll">
               {AVERIA_STUDIO_MODELS.filter(m =>
                 activeModeContext === 'task' ? m.id !== 'aurex' : true
               ).map(m => {
@@ -276,23 +266,20 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                       onSelectAveriaModel(m);
                       onOpenChange(false);
                     }}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors ${
                       isActive
                         ? 'bg-white/[0.08] text-white'
                         : 'text-zinc-200 hover:bg-white/[0.05] hover:text-white'
                     }`}
                   >
-                    <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-300">
-                      <ModelGlyph id={m.id} className="h-4 w-4" />
+                    <span className="w-4 flex items-center justify-center shrink-0">
+                      {isActive && <Check className="h-3.5 w-3.5 text-white shrink-0" />}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-[13px] text-white leading-tight">
-                          {m.label}
-                        </span>
-                        {isActive && <Check className="h-4 w-4 text-white shrink-0" />}
+                      <div className="font-medium text-[13px] text-white leading-tight truncate">
+                        {m.label}
                       </div>
-                      <div className="text-[11.5px] text-zinc-400 leading-snug mt-0.5 truncate">
+                      <div className="text-[11px] text-zinc-400 leading-snug mt-0.5 truncate">
                         {m.subtitle}
                       </div>
                     </div>
@@ -357,8 +344,8 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               )}
             </div>
 
-            {/* Pinned Footer */}
-            <div className="shrink-0 border-t border-white/[0.08] p-1.5 bg-white/[0.02]">
+            {/* Minimal Footer — no background, border, or card styling; single top divider only */}
+            <div className="shrink-0 border-t border-white/[0.08] py-1">
               <button
                 type="button"
                 data-compact-pill
@@ -366,22 +353,22 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                   onOpenChange(false);
                   onOpenManageApiKey();
                 }}
-                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/[0.07] text-left transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left text-zinc-300 hover:text-white transition-colors"
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <span className="flex items-center gap-2 min-w-0">
                   <Key
                     className={`h-3.5 w-3.5 shrink-0 ${
                       activeCustomKey ? 'text-emerald-400' : 'text-zinc-400'
                     }`}
                   />
-                  <span className="text-xs font-medium text-zinc-200">Manage API Key</span>
-                </div>
+                  <span className="text-xs font-medium truncate">Manage API Key</span>
+                </span>
                 <span
-                  className={`text-[10.5px] font-medium truncate ${
+                  className={`text-[10.5px] truncate ${
                     activeCustomKey ? 'text-emerald-400' : 'text-zinc-500'
                   }`}
                 >
-                  {activeCustomKey ? `Connected (${maskGeminiKey(activeCustomKey)})` : 'Not connected'}
+                  {activeCustomKey ? maskGeminiKey(activeCustomKey) : 'Optional'}
                 </span>
               </button>
             </div>

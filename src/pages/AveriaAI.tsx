@@ -2864,6 +2864,7 @@ export default function AveriaAI() {
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>([]);
+  const [suggestionSeed, setSuggestionSeed] = useState<number>(() => Math.floor(Math.random() * 10000));
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const isNearBottomRef = useRef(true);
   const chatScrollAreaRef = useRef<HTMLDivElement>(null);
@@ -3819,6 +3820,8 @@ export default function AveriaAI() {
     setSelectedFileName(null);
     setFeedbackMap({});
     setCopiedMsgIdx(null);
+    setDismissedSuggestions([]);
+    setSuggestionSeed(s => s + 1 + Math.floor(Math.random() * 1000));
     void clearFolderHandleFromDB(null);
   };
 
@@ -6913,16 +6916,16 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                 />
               )}
 
-              {/* Subtle header breadcrumb for active project/studio folder (active chat only — no bulky floating pill on New Chat) */}
+              {/* Clean folder breadcrumb aligned inside the header row on both desktop and mobile */}
               {!mirrorPeer && messages.length > 0 && localFolderName && (
                 <button
                   type="button"
                   data-compact-pill
                   onClick={() => setFolderSidebarOpen(v => !v)}
-                  className="absolute top-3 left-14 md:left-4 z-30 inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 transition max-w-[170px] sm:max-w-[240px]"
+                  className="absolute top-2.5 left-14 md:left-4 z-30 inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition max-w-[140px] sm:max-w-[240px]"
                   title="Toggle workspace files explorer"
                 >
-                  <FolderOpen className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+                  <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
                   <span className="truncate">{localFolderName}</span>
                 </button>
               )}
@@ -7022,11 +7025,11 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       key={i}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className={`group/msg relative flex gap-3 min-w-0 max-w-full overflow-x-hidden ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      className={`group/msg relative flex flex-col min-w-0 max-w-full overflow-x-hidden ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                     >
                       <div className={`relative min-w-0 break-words overflow-x-hidden rounded-2xl text-foreground ${
                         msg.role === 'user'
-                          ? 'max-w-[90%] sm:max-w-[78%] bg-white/[0.07] border border-white/[0.06] px-4 py-2.5'
+                          ? 'w-fit max-w-[80%] ml-auto bg-white/[0.07] border border-white/[0.06] px-4 py-2.5'
                           : 'w-full max-w-full sm:max-w-[88%] px-3 sm:px-4 py-3 bg-transparent'
                       }`}>
                         {msg.role === 'assistant' ? (() => {
@@ -7389,47 +7392,49 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                                 </div>
                               );
                             })()}
-                            {/* Hover Action Buttons for Sent User Prompts (Compact, Icon-only) */}
-                            <div className="flex items-center justify-end gap-1 mt-1 opacity-0 group-hover/msg:opacity-100 transition-opacity">
-                              <button
-                                type="button"
-                                data-compact-pill
-                                onClick={() => {
-                                  navigator.clipboard.writeText(msg.content || '');
-                                  setCopiedPromptIdx(i);
-                                  setTimeout(() => setCopiedPromptIdx(null), 1800);
-                                }}
-                                className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
-                                title="Copy prompt"
-                                aria-label="Copy prompt"
-                              >
-                                {copiedPromptIdx === i ? (
-                                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                data-compact-pill
-                                onClick={() => {
-                                  setInput(msg.content || '');
-                                  if (inputRef.current) {
-                                    inputRef.current.focus();
-                                    inputRef.current.style.height = 'auto';
-                                    inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 208)}px`;
-                                  }
-                                }}
-                                className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
-                                title="Edit prompt"
-                                aria-label="Edit prompt"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
                           </>
                         )}
                       </div>
+                      {/* Hover Action Buttons for Sent User Prompts — OUTSIDE the bubble, right-aligned underneath */}
+                      {msg.role === 'user' && (
+                        <div className="flex items-center justify-end gap-1 mt-1 pr-1 opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100 transition-opacity">
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={() => {
+                              navigator.clipboard.writeText(msg.content || '');
+                              setCopiedPromptIdx(i);
+                              setTimeout(() => setCopiedPromptIdx(null), 1800);
+                            }}
+                            className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                            title="Copy prompt"
+                            aria-label="Copy prompt"
+                          >
+                            {copiedPromptIdx === i ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-compact-pill
+                            onClick={() => {
+                              setInput(msg.content || '');
+                              if (inputRef.current) {
+                                inputRef.current.focus();
+                                inputRef.current.style.height = 'auto';
+                                inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 208)}px`;
+                              }
+                            }}
+                            className="h-6 w-6 rounded-md hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                            title="Edit prompt"
+                            aria-label="Edit prompt"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </motion.div>
                   ))}
 
@@ -7589,139 +7594,141 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                         </span>
                       </div>
                     )}
-                    <div className="flex items-end gap-2 px-3 sm:px-3.5 py-2">
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        multiple
-                        accept="image/*,video/*,audio/*,text/*,.pdf,.json,.csv,.md"
-                        className="hidden"
-                        onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value=''; }}
-                      />
-                      <input
-                        ref={cameraInputRef}
-                        type="file"
-                        accept="image/*,video/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value=''; }}
-                      />
+                <div className="flex flex-col gap-1 px-3 sm:px-4 pt-2.5 pb-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,video/*,audio/*,text/*,.pdf,.json,.csv,.md"
+                    className="hidden"
+                    onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value=''; }}
+                  />
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*,video/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value=''; }}
+                  />
 
-                      {/* Left: Plus / attach menu (inline beside Ask Averia) */}
-                      <div className="relative shrink-0 pb-0.5">
-                        <button
-                          type="button"
-                          data-compact-pill
-                          onClick={() => setShowPlusMenu(v => !v)}
-                          className="h-9 w-9 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
-                          aria-label="Attach media & tools"
-                        >
-                          <Plus className={`h-[18px] w-[18px] transition-transform ${showPlusMenu ? 'rotate-45' : ''}`} />
-                        </button>
-                        <AnimatePresence>
-                          {showPlusMenu && (
-                            <>
-                              <div className="fixed inset-0 z-40" onClick={() => setShowPlusMenu(false)} />
-                              <motion.div
-                                initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                                transition={{ duration: 0.15 }}
-                                className="absolute bottom-12 left-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] shadow-2xl backdrop-blur-xl p-1.5"
+                  {/* Row 1: FULL-WIDTH textarea above the action bar (Gemini-style edge-to-edge wrapping) */}
+                  <textarea
+                    ref={inputRef}
+                    value={input}
+                    onChange={(e) => {
+                      setInput(e.target.value);
+                      e.target.style.height = 'auto';
+                      e.target.style.height = `${Math.min(e.target.scrollHeight, 208)}px`;
+                    }}
+                    onKeyDown={handleKeyDown}
+                    onPaste={handlePaste}
+                    placeholder={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Ask Averia'}
+                    rows={1}
+                    disabled={mirrorPeer}
+                    className="w-full min-w-0 bg-transparent border-0 outline-none focus-visible:ring-0 resize-none py-1 px-0.5 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto composer-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed whitespace-pre-wrap break-words"
+                  />
+
+                  {/* Row 2: Action bar (+ on left; model selector, mic, send on right) */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {/* Left: Plus / attach menu */}
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={() => setShowPlusMenu(v => !v)}
+                        className="h-9 w-9 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 flex items-center justify-center text-foreground shrink-0 transition"
+                        aria-label="Attach media & tools"
+                      >
+                        <Plus className={`h-[18px] w-[18px] transition-transform ${showPlusMenu ? 'rotate-45' : ''}`} />
+                      </button>
+                      <AnimatePresence>
+                        {showPlusMenu && (
+                          <>
+                            <div className="fixed inset-0 z-40" onClick={() => setShowPlusMenu(false)} />
+                            <motion.div
+                              initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              exit={{ opacity: 0, y: 8, scale: 0.95 }}
+                              transition={{ duration: 0.15 }}
+                              className="absolute bottom-12 left-0 z-50 w-64 rounded-2xl border border-white/[0.12] bg-[#16161f] shadow-2xl backdrop-blur-xl p-1.5"
+                            >
+                              <button
+                                type="button"
+                                data-compact-pill
+                                onClick={() => { cameraInputRef.current?.click(); setShowPlusMenu(false); }}
+                                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
                               >
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => { cameraInputRef.current?.click(); setShowPlusMenu(false); }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Camera className="h-4 w-4 text-primary" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Camera</div>
-                                    <div className="text-[10.5px] text-muted-foreground">Capture photo / video</div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => { fileInputRef.current?.click(); setShowPlusMenu(false); }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Paperclip className="h-4 w-4 text-amber-400" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Browse Media</div>
-                                    <div className="text-[10.5px] text-muted-foreground">Video, Image, Audio, Text, URL</div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => { handleOpenFolder(); setShowPlusMenu(false); }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <FolderOpen className="h-4 w-4 text-sky-400" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Local Folder</div>
-                                    <div className="text-[10.5px] text-muted-foreground truncate">
-                                      {localFolderName ? `Connected: ${localFolderName}` : 'Write generated files to disk'}
-                                    </div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-compact-pill
-                                  onClick={() => {
-                                    openApiKeyModal();
-                                    setShowPlusMenu(false);
-                                  }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
-                                >
-                                  <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
-                                    <Key className={`h-4 w-4 ${activeCustomKey ? 'text-emerald-400' : 'text-zinc-400'}`} />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-semibold text-xs">Gemini API Key</div>
-                                    <div className="text-[10.5px] text-muted-foreground truncate">
-                                      {activeCustomKey
-                                        ? `Custom key connected (${maskGeminiKey(activeCustomKey)})`
-                                        : 'Add your own API key (Optional)'}
-                                    </div>
-                                  </div>
-                                </button>
-                                <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
-                                  Tip: Paste (Ctrl+V) images or drop files directly
+                                <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                  <Camera className="h-4 w-4 text-primary" />
                                 </div>
-                              </motion.div>
-                            </>
-                          )}
-                        </AnimatePresence>
-                      </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-semibold text-xs">Camera</div>
+                                  <div className="text-[10.5px] text-muted-foreground">Capture photo / video</div>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                data-compact-pill
+                                onClick={() => { fileInputRef.current?.click(); setShowPlusMenu(false); }}
+                                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                  <Paperclip className="h-4 w-4 text-amber-400" />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-semibold text-xs">Browse Media</div>
+                                  <div className="text-[10.5px] text-muted-foreground">Video, Image, Audio, Text, URL</div>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                data-compact-pill
+                                onClick={() => { handleOpenFolder(); setShowPlusMenu(false); }}
+                                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                  <FolderOpen className="h-4 w-4 text-sky-400" />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-semibold text-xs">Local Folder</div>
+                                  <div className="text-[10.5px] text-muted-foreground truncate">
+                                    {localFolderName ? `Connected: ${localFolderName}` : 'Write generated files to disk'}
+                                  </div>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                data-compact-pill
+                                onClick={() => {
+                                  openApiKeyModal();
+                                  setShowPlusMenu(false);
+                                }}
+                                className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] text-left text-sm transition-colors"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                                  <Key className={`h-4 w-4 ${activeCustomKey ? 'text-emerald-400' : 'text-zinc-400'}`} />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-semibold text-xs">Gemini API Key</div>
+                                  <div className="text-[10.5px] text-muted-foreground truncate">
+                                    {activeCustomKey
+                                      ? `Custom key connected (${maskGeminiKey(activeCustomKey)})`
+                                      : 'Add your own API key (Optional)'}
+                                  </div>
+                                </div>
+                              </button>
+                              <div className="px-3 py-1.5 text-[10.5px] text-muted-foreground border-t border-white/[0.06] mt-1">
+                                Tip: Paste (Ctrl+V) images or drop files directly
+                              </div>
+                            </motion.div>
+                          </>
+                        )}
+                      </AnimatePresence>
+                    </div>
 
-                      {/* Center: Ask Averia textarea inline beside + */}
-                      <textarea
-                        ref={inputRef}
-                        value={input}
-                        onChange={(e) => {
-                          setInput(e.target.value);
-                          e.target.style.height = 'auto';
-                          e.target.style.height = `${Math.min(e.target.scrollHeight, 208)}px`;
-                        }}
-                        onKeyDown={handleKeyDown}
-                        onPaste={handlePaste}
-                        placeholder={mirrorPeer ? 'Ask Averia Lock — read-only' : 'Ask Averia'}
-                        rows={1}
-                        disabled={mirrorPeer}
-                        className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none focus-visible:ring-0 resize-none py-1.5 px-1 text-[15px] sm:text-[15.5px] leading-relaxed min-h-[28px] max-h-52 overflow-y-auto thin-scroll placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed whitespace-pre-wrap break-words"
-                      />
-
-                      {/* Right: Desktop Model Switcher, Mic & Send */}
-                      <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
+                    {/* Right: Desktop Model Switcher, Mic & Send */}
+                    <div className="flex items-center gap-1.5 shrink-0">
                         {!isMobile && (
                           <ModelSelectorDropdown
                             open={showModelMenu}
@@ -7784,6 +7791,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                         )}
                       </div>
                     </div>
+                  </div>
                   </div>
 
                   {/* Chat | Task mode switcher ONLY on the New Chat page (ultra-clean Active Chat below) */}
@@ -7987,19 +7995,39 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.35, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex flex-col gap-3.5 max-w-xl w-full mx-auto"
+                    className="flex flex-col gap-1 max-w-xl w-full mx-auto"
                   >
-                    {[
-                      { icon: <Rocket className="h-3.5 w-3.5 text-primary shrink-0" />, prompt: "Build me a professional portfolio website" },
-                      { icon: <ImageIcon className="h-3.5 w-3.5 text-purple-400 shrink-0" />, prompt: "Generate an image of a futuristic AI lab" },
-                      { icon: <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />, prompt: "Verify: Is AI replacing jobs in India?" },
-                      { icon: <Code className="h-3.5 w-3.5 text-amber-400 shrink-0" />, prompt: "Create a landing page for my startup" },
-                    ]
-                      .filter(item => !dismissedSuggestions.includes(item.prompt))
-                      .map(({ icon, prompt }) => (
+                    {(() => {
+                      const POOL = [
+                        { icon: <Rocket className="h-3.5 w-3.5 text-primary shrink-0" />, prompt: 'Build me a professional portfolio website' },
+                        { icon: <ImageIcon className="h-3.5 w-3.5 text-purple-400 shrink-0" />, prompt: 'Generate an image of a futuristic AI lab' },
+                        { icon: <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />, prompt: 'Verify: Is AI replacing jobs in India?' },
+                        { icon: <Code className="h-3.5 w-3.5 text-amber-400 shrink-0" />, prompt: 'Create a landing page for my startup' },
+                        { icon: <Rocket className="h-3.5 w-3.5 text-emerald-400 shrink-0" />, prompt: 'Build a personal expense tracker with charts' },
+                        { icon: <Code className="h-3.5 w-3.5 text-sky-400 shrink-0" />, prompt: 'Create a Pomodoro focus timer with sound' },
+                        { icon: <ImageIcon className="h-3.5 w-3.5 text-pink-400 shrink-0" />, prompt: 'Design a minimal dark logo for a fintech app' },
+                        { icon: <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />, prompt: 'Fact-check today’s top tech headlines' },
+                        { icon: <Rocket className="h-3.5 w-3.5 text-violet-400 shrink-0" />, prompt: 'Build a Kanban task board with drag and drop' },
+                        { icon: <Code className="h-3.5 w-3.5 text-emerald-400 shrink-0" />, prompt: 'Write a clean React hook for debounced search' },
+                        { icon: <Brain className="h-3.5 w-3.5 text-amber-300 shrink-0" />, prompt: 'Explain how transformer attention works in Hinglish' },
+                        { icon: <Rocket className="h-3.5 w-3.5 text-sky-400 shrink-0" />, prompt: 'Create a weather dashboard with 7-day forecast' },
+                        { icon: <ImageIcon className="h-3.5 w-3.5 text-indigo-400 shrink-0" />, prompt: 'Generate a hero banner for a SaaS analytics tool' },
+                        { icon: <Code className="h-3.5 w-3.5 text-rose-400 shrink-0" />, prompt: 'Build a markdown notes app with local storage' },
+                        { icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />, prompt: 'Check if this viral news claim is misleading' },
+                        { icon: <Brain className="h-3.5 w-3.5 text-purple-300 shrink-0" />, prompt: 'Compare REST vs GraphQL for a mobile app' },
+                      ];
+                      const rotated: typeof POOL = [];
+                      for (let k = 0; k < POOL.length && rotated.length < 4; k++) {
+                        const idx = (suggestionSeed + k * 5) % POOL.length;
+                        const candidate = POOL[idx];
+                        if (!dismissedSuggestions.includes(candidate.prompt)) {
+                          rotated.push(candidate);
+                        }
+                      }
+                      return rotated.map(({ icon, prompt }) => (
                         <div
                           key={prompt}
-                          className="group/suggest flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-white/[0.04] transition-colors"
+                          className="group/suggest flex items-center gap-2 rounded-lg px-2 py-1.5 bg-transparent border-0 hover:bg-white/[0.04] transition-colors"
                         >
                           <button
                             type="button"
@@ -8022,7 +8050,8 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                             <X className="h-3 w-3" />
                           </button>
                         </div>
-                      ))}
+                      ));
+                    })()}
                   </motion.div>
 
                   <p className="text-[10.5px] text-muted-foreground text-center pt-3">

@@ -614,12 +614,20 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                   return ordered.slice(0, 2).map((proj, idx) => {
                     const published = !!(proj.metadata && (proj.metadata as any).published);
                     const isCurrent = idx === 0;
+                    const linkedConvId = (proj.metadata as any)?.conversation_id;
+                    const linkedConv = linkedConvId ? convs.find(c => c.id === linkedConvId) : null;
+                    const folderLabel = (proj.metadata as any)?.folder_name || proj.title || 'Untitled Project';
+                    const chatHeading =
+                      linkedConv?.title && linkedConv.title.trim().toLowerCase() !== folderLabel.trim().toLowerCase()
+                        ? linkedConv.title.trim()
+                        : null;
                     return (
                       <button
                         key={proj.id}
                         type="button"
                         data-compact-pill
                         onClick={() => { navigate(`/averia-ai?project=${encodeURIComponent(proj.id)}&resume=1`); if (isMobile) setOpen(false); }}
+                        title={chatHeading ? `${folderLabel} — ${chatHeading}` : folderLabel}
                         className={`w-full h-8 flex items-center gap-2 px-3 rounded-full text-[13px] transition min-w-0 ${
                           isCurrent
                             ? 'text-foreground/95 bg-white/[0.08] hover:bg-white/[0.12]'
@@ -627,7 +635,12 @@ function AuthenticatedAppShell({ children, user, signOut }: { children: ReactNod
                         }`}
                       >
                         <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-                        <span className="truncate flex-1 text-left min-w-0 font-medium">{proj.title || 'Untitled Project'}</span>
+                        <span className="truncate flex-1 text-left min-w-0">
+                          <span className="font-medium">{folderLabel}</span>
+                          {chatHeading && (
+                            <span className="text-zinc-400 font-normal"> · {chatHeading}</span>
+                          )}
+                        </span>
                         {published && <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-foreground/80 shrink-0">Live</span>}
                       </button>
                     );
