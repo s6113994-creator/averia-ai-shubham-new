@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, EyeOff, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw } from 'lucide-react';
+import { ArrowUp, Plus, Brain, Trash2, MessageSquare, ChevronLeft, ChevronRight, Eye, EyeOff, Code, X, FileCode, Globe, Play, Pause, Music, Video, Image as ImageIcon, Rocket, FolderOpen, File, Settings, Monitor, Smartphone, Tablet, Camera, Paperclip, FileText, Link2, Mic, CheckCircle2, RefreshCw, ChevronDown, AlertTriangle, Key, Square, Copy, Check, Pencil, MoreHorizontal, MoreVertical, Pin, PinOff, Download, ThumbsUp, ThumbsDown, RotateCcw, PanelRight, Wrench } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
 import { useAuth } from '@/hooks/useAuth';
@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useSmartChrome } from '@/hooks/useSmartChrome';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -162,6 +163,7 @@ import { AgentActivityFeed } from '@/components/ai/AgentActivityFeed';
 import {
   agentActivityEvents,
   createLegacyActivitySnapshot,
+  toHumanReadableStepLabel,
   type AgentActivitySnapshot,
 } from '@/lib/agentActivityEvents';
 import { parseMultiFileCodeBlocks } from '@/lib/previewSandbox';
@@ -2863,6 +2865,15 @@ export default function AveriaAI() {
   const [canvasImageUrl, setCanvasImageUrl] = useState<string | null>(null);
   const [liveNewsPreview, setLiveNewsPreview] = useState<{ items: LiveNewsRagItem[]; initialFilter: NewsCardMediaFilter } | null>(null);
   const [previewPanelOpen, setPreviewPanelOpen] = useState(true);
+  const [previewSplitPct, setPreviewSplitPct] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('averia.preview.splitWidthPct'));
+      if (Number.isFinite(saved) && saved >= 25 && saved <= 70) return saved;
+    } catch {}
+    return 56;
+  });
+  const [isResizingPreview, setIsResizingPreview] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
   const [isDeploying, setIsDeploying] = useState(false);
   const [deployUrl, setDeployUrl] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'chat' | 'preview'>('chat');
@@ -4766,10 +4777,10 @@ export default function AveriaAI() {
               agentActivityEvents.setPlanSteps([
                 ...plannedFiles.map((fp, idx) => ({
                   id: `batch_${idx}`,
-                  label: fp,
+                  label: toHumanReadableStepLabel(fp),
                   status: (completedMap[fp] ? 'completed' : 'pending') as 'completed' | 'pending',
                 })),
-                { id: 'verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' },
+                { id: 'verify', label: 'Run TypeScript and Babel syntax checks', status: 'pending' },
               ]);
             } else {
               // New build: clear stale checkpoint and run Planner with Thinking ON
@@ -4809,10 +4820,10 @@ ${cleanUserRequest}`;
               agentActivityEvents.setPlanSteps([
                 ...plannedFiles.map((fp, idx) => ({
                   id: `batch_${idx}`,
-                  label: fp,
+                  label: toHumanReadableStepLabel(fp),
                   status: 'pending' as const,
                 })),
-                { id: 'verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' as const },
+                { id: 'verify', label: 'Run TypeScript and Babel syntax checks', status: 'pending' as const },
               ]);
             }
 
@@ -5850,13 +5861,15 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
         const genesisSteps = [
           ...plan.manifest.routes.map((r, idx) => ({
             id: `gen_route_${idx}`,
-            label: r.filePath || r.label || r.route,
+            label: r.label && r.label.includes(' ')
+              ? r.label
+              : toHumanReadableStepLabel(r.filePath || r.label || r.route),
             status: 'pending' as const,
           })),
           ...(plan.manifest.routes.length === 0
-            ? [{ id: 'gen_core', label: `Generate ${brandTitle} files`, status: 'pending' as const }]
+            ? [{ id: 'gen_core', label: `Build ${brandTitle} core layout and views`, status: 'pending' as const }]
             : []),
-          { id: 'gen_verify', label: 'Run TypeScript/Babel syntax check', status: 'pending' as const },
+          { id: 'gen_verify', label: 'Run TypeScript and Babel syntax checks', status: 'pending' as const },
         ];
         agentActivityEvents.startRun({
           modelLabel: 'Genesis',
@@ -6359,7 +6372,24 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
   if (!user) return null;
 
   const hasPreviewFiles = vfsRef.current.listFiles().length > 0;
-  const hasCanvasData = Boolean(canvasContent || canvasImageUrl || liveNewsPreview || hasPreviewFiles || isGeneratingApp || previewError);
+  const hasMessageArtifacts = messages.some(
+    m =>
+      m.role === 'assistant' &&
+      Boolean(
+        m.genesisTelemetry?.hasCanvas ||
+        (m.genesisTelemetry?.builtFiles && m.genesisTelemetry.builtFiles.length > 0) ||
+        (typeof m.content === 'string' && /```(?:tsx|jsx|ts|js|html)\s+[\w./-]+/i.test(m.content))
+      )
+  );
+  const hasCanvasData = Boolean(
+    canvasContent ||
+    canvasImageUrl ||
+    liveNewsPreview ||
+    hasPreviewFiles ||
+    hasMessageArtifacts ||
+    isGeneratingApp ||
+    previewError
+  );
   const hasCanvas = previewPanelOpen && hasCanvasData;
   const userName = user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0] || '';
   const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
@@ -6370,6 +6400,66 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
   // Mobile: show either chat or preview
   const showChat = !isMobile || mobileView === 'chat';
   const showCanvas = !isMobile ? hasCanvas : (hasCanvas && mobileView === 'preview');
+
+  // Smart UI Automation: auto-hide global sidebar trigger during focused Mobile Preview or full-screen Task views
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('averia:preview-focus', {
+        detail: { active: Boolean(isMobile && showCanvas) },
+      })
+    );
+    return () => {
+      window.dispatchEvent(new CustomEvent('averia:preview-focus', { detail: { active: false } }));
+    };
+  }, [isMobile, showCanvas]);
+
+  const smartSecondaryChrome = useSmartChrome({
+    enabled: Boolean((isMobile && showCanvas) || (isGeneratingApp && !isMobile)),
+    edgeThresholdPx: 28,
+    autoHideDelayMs: 2600,
+    initialVisible: true,
+  });
+
+  // Persist desktop split-view width in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('averia.preview.splitWidthPct', String(previewSplitPct));
+    } catch {}
+  }, [previewSplitPct]);
+
+  // Desktop split-view draggable resize handler (min 300px / 25%, max 70% width)
+  const startPreviewResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingPreview(true);
+  }, []);
+
+  useEffect(() => {
+    if (!isResizingPreview) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rawPreviewPx = rect.right - e.clientX;
+      const minPx = Math.max(300, rect.width * 0.25);
+      const maxPx = rect.width * 0.7;
+      const clampedPx = Math.min(Math.max(rawPreviewPx, minPx), maxPx);
+      setPreviewSplitPct(Math.round((clampedPx / rect.width) * 1000) / 10);
+    };
+    const onMouseUp = () => {
+      setIsResizingPreview(false);
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [isResizingPreview]);
 
   // Auto-collapse the global sidebar when Preview opens so the user can reopen it on demand
   const prevShowCanvasRef = useRef(false);
@@ -6528,7 +6618,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
         </Sheet>
       )}
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden min-w-0 max-w-full overflow-x-hidden">
-        <div className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
+        <div ref={splitContainerRef} className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
           {/* Collapsible VS Code / Antigravity-style Folder & Files Explorer */}
           {folderSidebarOpen && (
             <>
@@ -6677,59 +6767,70 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
 
 
 
-          {/* Chat Area (40% on desktop split) */}
+          {/* Chat Area (responsive desktop split paired with Preview) */}
           {showChat && (
-            <div className={`relative flex-1 flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${!isMobile && hasCanvas ? 'md:w-[40%] md:max-w-[40%] md:flex-none' : ''}`}>
-              {/* Subtle violet-purple radial ambient glow derived from Averia AI logo */}
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-0 z-0 transition-opacity duration-500 ${
-                  messages.length === 0 ? 'opacity-100' : 'opacity-60'
-                }`}
-              >
+            <div
+              className="relative flex-1 flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden bg-[#0d0e12]"
+              style={
+                !isMobile && showCanvas
+                  ? { width: `${100 - previewSplitPct}%`, maxWidth: `${100 - previewSplitPct}%`, flex: '0 0 auto' }
+                  : undefined
+              }
+            >
+              {/* Subtle top fade bar for header legibility on scroll (no heavy purple glow) */}
+              {messages.length > 0 && (
                 <div
-                  className="absolute inset-0"
-                  style={{
-                    background:
-                      messages.length === 0
-                        ? 'radial-gradient(85% 65% at 50% 40%, rgba(139, 61, 255, 0.22) 0%, rgba(147, 51, 234, 0.08) 42%, transparent 80%)'
-                        : 'radial-gradient(58% 36% at 50% 0%, rgba(139, 61, 255, 0.11) 0%, rgba(147, 51, 234, 0.03) 50%, transparent 78%)',
-                  }}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 z-20 h-16 bg-gradient-to-b from-[#0d0e12]/95 via-[#0d0e12]/70 to-transparent"
                 />
-                <div
-                  className="absolute inset-0"
-                  style={{
-                    background:
-                      messages.length === 0
-                        ? 'radial-gradient(70% 50% at 50% 80%, rgba(139, 61, 255, 0.14) 0%, transparent 75%)'
-                        : 'radial-gradient(46% 32% at 50% 92%, rgba(139, 61, 255, 0.08) 0%, transparent 72%)',
-                  }}
-                />
-              </div>
+              )}
 
-              {/* Smooth dark top gradient / black shadow behind top chat controls for high contrast on laptop & mobile */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-20 bg-gradient-to-b from-black/95 via-black/65 to-transparent"
-              />
-
-              {/* Clean Folder Icon + Name Toggle (top-left of chat area, no green strip or pill) */}
-              {!mirrorPeer && localFolderName && (
+              {/* Subtle header breadcrumb for active project/studio folder (active chat only — no bulky floating pill on New Chat) */}
+              {!mirrorPeer && messages.length > 0 && localFolderName && (
                 <button
                   type="button"
                   data-compact-pill
                   onClick={() => setFolderSidebarOpen(v => !v)}
-                  className="absolute top-2.5 left-14 md:left-3 z-30 inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-black/55 backdrop-blur-xl border border-white/[0.08] text-xs font-medium text-zinc-200 hover:text-foreground hover:bg-white/[0.1] transition max-w-[170px] sm:max-w-[220px] shadow-sm"
+                  className="absolute top-3 left-14 md:left-4 z-30 inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-100 transition max-w-[170px] sm:max-w-[240px]"
                   title="Toggle workspace files explorer"
                 >
-                  <FolderOpen className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+                  <FolderOpen className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
                   <span className="truncate">{localFolderName}</span>
                 </button>
               )}
 
-              {/* Top-right Gemini-style chat workspace menu (+ mobile model selector to the left of ⋮) */}
+              {/* Top-right header: Preview toggle (whenever project/artifacts exist) + mobile model selector + menu */}
               {!mirrorPeer && chatHeaderMenu && (
                 <div className="absolute top-2.5 right-3 z-30 flex items-center gap-1.5">
+                  {hasCanvasData && (
+                    <button
+                      type="button"
+                      data-compact-pill
+                      aria-pressed={showCanvas}
+                      onClick={() => {
+                        if (isMobile) {
+                          setPreviewPanelOpen(true);
+                          setMobileView(v => (v === 'preview' ? 'chat' : 'preview'));
+                        } else {
+                          setPreviewPanelOpen(v => {
+                            const next = !v;
+                            if (next) setCanvasMode('preview');
+                            return next;
+                          });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium transition-all border ${
+                        showCanvas
+                          ? 'bg-white/[0.12] border-white/[0.16] text-white'
+                          : 'bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:bg-white/[0.09] hover:text-white'
+                      }`}
+                      title={showCanvas ? 'Hide Preview' : 'Open Preview'}
+                      aria-label={showCanvas ? 'Hide Preview' : 'Open Preview'}
+                    >
+                      <PanelRight className="h-3.5 w-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Preview</span>
+                    </button>
+                  )}
                   {isMobile && (
                     <ModelSelectorDropdown
                       open={showModelMenu}
@@ -6744,7 +6845,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       preferPlacement="down"
                       disabled={isLoading || isGeneratingApp}
                       activeModeContext={(selectedModel === 'genesis' || selectedModel === 'aegis') ? genesisMode : 'chat'}
-                      triggerClassName="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] backdrop-blur-xl text-xs font-medium text-foreground transition max-w-[160px]"
+                      triggerClassName="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-foreground transition max-w-[140px]"
                     />
                   )}
                   {chatHeaderMenu}
@@ -6772,7 +6873,7 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
                     className="max-w-2xl mx-auto"
                   >
-                    <h2 className="font-heading text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight bg-gradient-to-b from-white via-white to-purple-200/90 bg-clip-text text-transparent">
+                    <h2 className="font-heading text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-zinc-100">
                       Command the Network, {userFirstName}
                     </h2>
                   </motion.div>
@@ -7309,7 +7410,25 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                       ))}
                     </div>
                   )}
-                  <div className="rounded-[26px] border border-[#9333ea]/30 focus-within:border-[#9333ea]/55 bg-[#12101c]/95 backdrop-blur-2xl shadow-[0_12px_42px_-14px_rgba(139,61,255,0.28)] ring-1 ring-[#8b5cf6]/10 transition-all">
+                  <div className="rounded-[24px] border border-white/[0.1] focus-within:border-white/[0.22] bg-[#16171d] shadow-[0_8px_32px_-12px_rgba(0,0,0,0.65)] transition-all">
+                    {/* Compact project/folder chip INSIDE the chatbox on New Chat page */}
+                    {messages.length === 0 && localFolderName && (
+                      <div className="px-3.5 pt-2.5 pb-0.5 flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-white/[0.06] border border-white/[0.09] text-[11px] text-zinc-200 max-w-[220px]">
+                          <FolderOpen className="h-3 w-3 text-sky-400 shrink-0" />
+                          <span className="truncate">{localFolderName}</span>
+                          <button
+                            type="button"
+                            onClick={handleEjectFolder}
+                            className="text-zinc-400 hover:text-white ml-0.5"
+                            title="Detach folder"
+                            aria-label="Detach folder"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-end gap-2 px-3 sm:px-3.5 py-2">
                       <input
                         ref={fileInputRef}
@@ -7507,105 +7626,59 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                     </div>
                   </div>
 
-                  {/* Centered Gemini-Style Chat / Task / Preview Pill Controls directly below chatbox */}
-                  <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2 min-w-0 max-w-full">
-                    {(() => {
-                      const isPreviewFocused = isMobile ? mobileView === 'preview' : (hasCanvas && canvasMode === 'preview');
-                      const isTaskEligible = selectedModel === 'genesis' || selectedModel === 'aegis';
-                      const isChatActive = (!isTaskEligible || genesisMode === 'chat') && !(isMobile && mobileView === 'preview');
-                      const isTaskActive = isTaskEligible && genesisMode === 'task' && !(isMobile && mobileView === 'preview');
-                      return (
-                        <>
-                          {/* Mode-Aware Workspace Status Badge */}
-                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] text-zinc-400 select-none">
-                            {isTaskActive ? (
-                              localFolderName ? (
-                                <>
-                                  <FolderOpen className="h-3 w-3 text-sky-400 shrink-0" />
-                                  <span className="max-w-[120px] truncate text-zinc-300">{localFolderName}</span>
-                                </>
-                              ) : hasCanvas ? (
-                                <>
-                                  <Monitor className="h-3 w-3 text-emerald-400 shrink-0" />
-                                  <span className="text-zinc-300">Sandbox Active</span>
-                                </>
-                              ) : (
-                                <>
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                                  <span className="text-zinc-300">Averia Studio Ready</span>
-                                </>
-                              )
-                            ) : (
-                              <>
-                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
-                                <span className="text-zinc-400">Chat Mode</span>
-                              </>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            data-compact-pill
-                            aria-pressed={isChatActive}
-                            onClick={() => {
-                              setGenesisMode('chat');
-                              if (isMobile) setMobileView('chat');
-                              else if (hasCanvas && canvasMode === 'preview') setCanvasMode('code');
-                            }}
-                            className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                              isChatActive
-                                ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
-                                : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
-                            }`}
-                          >
-                            Chat
-                          </button>
-                          <button
-                            type="button"
-                            data-compact-pill
-                            aria-pressed={isTaskActive}
-                            onClick={() => {
-                              if (activeModel.source === 'averia' && activeModel.id === 'aurex') {
-                                const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
-                                handleSelectAveriaModel(aegisDef);
-                              } else if (activeModel.source === 'averia' && activeModel.id !== 'genesis' && activeModel.id !== 'aegis') {
-                                const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
-                                handleSelectAveriaModel(genesisDef);
-                              }
-                              setGenesisMode('task');
-                              if (isMobile) setMobileView('chat');
-                              else if (hasCanvas && canvasMode === 'preview') setCanvasMode('files');
-                            }}
-                            className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                              isTaskActive
-                                ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
-                                : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
-                            }`}
-                          >
-                            Task
-                          </button>
-                          {hasCanvasData && (
+                  {/* Chat | Task mode switcher ONLY on the New Chat page (ultra-clean Active Chat below) */}
+                  {messages.length === 0 && (
+                    <div className="mt-3 flex items-center justify-center gap-2 min-w-0 max-w-full">
+                      {(() => {
+                        const isTaskEligible = selectedModel === 'genesis' || selectedModel === 'aegis';
+                        const isChatActive = !isTaskEligible || genesisMode === 'chat';
+                        const isTaskActive = isTaskEligible && genesisMode === 'task';
+                        return (
+                          <>
                             <button
                               type="button"
                               data-compact-pill
-                              aria-pressed={isPreviewFocused && previewPanelOpen}
+                              aria-pressed={isChatActive}
                               onClick={() => {
-                                setPreviewPanelOpen(true);
-                                setCanvasMode('preview');
-                                if (isMobile) setMobileView('preview');
+                                setGenesisMode('chat');
+                                if (isMobile) setMobileView('chat');
                               }}
                               className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
-                                isPreviewFocused && previewPanelOpen
-                                  ? 'bg-[#8B3DFF]/25 text-white border border-[#8B3DFF]/60 shadow-[0_0_16px_-4px_rgba(139,61,255,0.55)]'
-                                  : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.07] border border-white/[0.08]'
+                                isChatActive
+                                  ? 'bg-white text-black shadow-sm'
+                                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.07] border border-white/[0.09]'
                               }`}
                             >
-                              Preview
+                              Chat
                             </button>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
+                            <button
+                              type="button"
+                              data-compact-pill
+                              aria-pressed={isTaskActive}
+                              onClick={() => {
+                                if (activeModel.source === 'averia' && activeModel.id === 'aurex') {
+                                  const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis')!;
+                                  handleSelectAveriaModel(aegisDef);
+                                } else if (activeModel.source === 'averia' && activeModel.id !== 'genesis' && activeModel.id !== 'aegis') {
+                                  const genesisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'genesis')!;
+                                  handleSelectAveriaModel(genesisDef);
+                                }
+                                setGenesisMode('task');
+                                if (isMobile) setMobileView('chat');
+                              }}
+                              className={`h-8 px-4 rounded-full text-xs font-medium transition-all ${
+                                isTaskActive
+                                  ? 'bg-white text-black shadow-sm'
+                                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.07] border border-white/[0.09]'
+                              }`}
+                            >
+                              Task
+                            </button>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  )}
 
                   {/* Clean Single-Key Override Modal (preserves default 10-key pool when unset) */}
                   {showApiKeysModal && (
@@ -7774,145 +7847,189 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
             </div>
           )}
 
-          {/* Right Canvas - Builder Preview (60% on desktop split) */}
+          {/* Draggable Vertical Split-View Resize Handle (Desktop only) */}
+          {!isMobile && showCanvas && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize preview pane"
+              onMouseDown={startPreviewResize}
+              className={`group relative w-1.5 shrink-0 cursor-col-resize select-none transition-colors ${
+                isResizingPreview ? 'bg-primary/60' : 'bg-white/[0.04] hover:bg-primary/40'
+              }`}
+              title="Drag to resize Preview pane"
+            >
+              <div className="absolute inset-y-0 -left-1 -right-1 z-20" />
+            </div>
+          )}
+
+          {/* Right Canvas - Builder Preview (Resizable Desktop Split / Full-Bleed Lovable Mobile Preview) */}
           <AnimatePresence>
             {showCanvas && (
               <motion.div
-                initial={isMobile ? { opacity: 0 } : { width: 0, opacity: 0 }}
-                animate={isMobile ? { opacity: 1 } : { width: '60%', opacity: 1 }}
-                exit={isMobile ? { opacity: 0 } : { width: 0, opacity: 0 }}
-                className={`border-l border-white/[0.06] bg-background flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${isMobile ? 'flex-1' : 'md:w-[60%]'}`}
+                initial={isMobile ? { opacity: 0 } : { opacity: 0 }}
+                animate={isMobile ? { opacity: 1 } : { opacity: 1 }}
+                exit={isMobile ? { opacity: 0 } : { opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                onTouchStart={smartSecondaryChrome.handleTouchStart}
+                style={!isMobile ? { width: `${previewSplitPct}%`, maxWidth: `${previewSplitPct}%`, flex: '0 0 auto' } : undefined}
+                className={`relative border-l border-white/[0.07] bg-[#0f1015] flex flex-col min-w-0 max-w-full overflow-hidden overflow-x-hidden ${
+                  isMobile ? 'flex-1 h-[100dvh]' : ''
+                }`}
               >
-                {/* Canvas Header (Overflow-free, zero horizontal scrollbars) */}
-                <div className="h-12 border-b border-white/[0.06] bg-background/80 backdrop-blur-xl flex items-center justify-between gap-1.5 px-2.5 md:px-3 shrink-0 min-w-0 max-w-full overflow-hidden">
-                  <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 overflow-hidden">
-                    {isMobile && (
+                {/* Desktop Preview Top Bar — Single Sleek Row (Hidden on Mobile Preview so app gets 100% top screen) */}
+                {!isMobile && (
+                  <div className="h-11 border-b border-white/[0.07] bg-[#14151b]/95 backdrop-blur-xl flex items-center justify-between gap-2 px-3 shrink-0 min-w-0 max-w-full overflow-hidden">
+                    <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
+                      {(canvasContent || hasPreviewFiles || hasMessageArtifacts || isGeneratingApp || previewError) && (
+                        <div className="inline-flex items-center gap-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07] p-0.5 shrink-0">
+                          {([
+                            { id: 'preview', label: 'Preview', icon: <Eye className="h-3.5 w-3.5 shrink-0" /> },
+                            { id: 'code', label: 'Code', icon: <Code className="h-3.5 w-3.5 shrink-0" /> },
+                            { id: 'files', label: 'Files', icon: <FileCode className="h-3.5 w-3.5 shrink-0" /> },
+                            { id: 'database', label: 'Data', icon: <Globe className="h-3.5 w-3.5 shrink-0" /> },
+                          ] as const).map((tab) => {
+                            const active = canvasMode === tab.id;
+                            return (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                data-compact-pill
+                                onClick={() => setCanvasMode(tab.id)}
+                                className={`h-7 px-2.5 text-[11.5px] font-medium flex items-center gap-1.5 rounded-md transition-all shrink-0 ${
+                                  active
+                                    ? 'bg-white/[0.14] text-white shadow-sm'
+                                    : 'text-zinc-400 hover:text-zinc-100'
+                                }`}
+                              >
+                                {tab.icon}
+                                <span className="hidden lg:inline">{tab.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {canvasImageUrl && !canvasContent && (
+                        <span className="text-xs text-zinc-400 font-medium flex items-center gap-1.5 truncate">
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0" /> Generated Image
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Route/Page Switcher Dropdown */}
+                      {canvasContent && canvasMode === 'preview' && (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setShowRouteMenu(v => !v)}
+                            className="flex items-center gap-1 h-7 px-2 rounded-md bg-white/[0.04] border border-white/[0.08] text-[11.5px] font-medium text-zinc-200 hover:bg-white/[0.09] transition-colors"
+                            title="Switch preview route / view"
+                          >
+                            <span className="truncate max-w-[90px] sm:max-w-[120px]">
+                              {currentPreviewRoute === '/' ? 'Home' : currentPreviewRoute.replace(/^\//, '').replace(/\//g, ' › ')}
+                            </span>
+                            <ChevronDown className={`h-3 w-3 text-zinc-400 shrink-0 transition-transform ${showRouteMenu ? 'rotate-180' : ''}`} />
+                          </button>
+                          {showRouteMenu && (
+                            <>
+                              <div className="fixed inset-0 z-40" onClick={() => setShowRouteMenu(false)} />
+                              <div className="absolute top-full right-0 mt-1 z-50 w-56 rounded-xl border border-white/[0.1] bg-[#16171d]/95 backdrop-blur-xl shadow-2xl shadow-black/50 p-1.5 overflow-hidden">
+                                <div className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider font-semibold text-zinc-400 border-b border-white/[0.07] mb-1 flex items-center justify-between">
+                                  <span>App Views / Routes</span>
+                                  <span className="font-mono text-[9px] text-primary">{previewRoutes.length}</span>
+                                </div>
+                                <div className="max-h-56 overflow-y-auto space-y-0.5">
+                                  {previewRoutes.map(route => {
+                                    const label = route === '/' ? 'Homepage' : route.replace(/^\//, '').replace(/\//g, ' › ').replace(/\b\w/g, c => c.toUpperCase());
+                                    const isActive = route === currentPreviewRoute;
+                                    const routeIcon = route === '/' ? '🌐' : /dash|stat|metric/i.test(route) ? '📊' : /product|shop|item/i.test(route) ? '🛍️' : /detail|inspect/i.test(route) ? '🔍' : /cart/i.test(route) ? '🛒' : /checkout|order/i.test(route) ? '💳' : /setting|config/i.test(route) ? '⚙️' : /about|team/i.test(route) ? 'ℹ️' : '📄';
+                                    return (
+                                      <button
+                                        key={route}
+                                        type="button"
+                                        onClick={() => navigatePreview(route)}
+                                        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                                          isActive ? 'bg-primary/15 text-primary font-semibold' : 'hover:bg-white/[0.06] text-zinc-200'
+                                        }`}
+                                      >
+                                        <span className="text-xs shrink-0">{routeIcon}</span>
+                                        <span className="truncate flex-1">{label}</span>
+                                        <span className="text-[10px] text-zinc-500 font-mono shrink-0">{route}</span>
+                                        {isActive && <CheckCircle2 className="h-3 w-3 text-primary shrink-0 ml-1" />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {/* Device toggles (desktop only) */}
+                      {canvasContent && canvasMode === 'preview' && (
+                        <div className="flex items-center gap-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDevice('desktop')}
+                            className={`h-6 w-6 rounded flex items-center justify-center transition ${previewDevice === 'desktop' ? 'bg-white/[0.14] text-white' : 'text-zinc-400 hover:text-zinc-100'}`}
+                            title="Desktop preview"
+                            aria-label="Desktop preview"
+                          >
+                            <Monitor className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDevice('tablet')}
+                            className={`h-6 w-6 rounded flex items-center justify-center transition ${previewDevice === 'tablet' ? 'bg-white/[0.14] text-white' : 'text-zinc-400 hover:text-zinc-100'}`}
+                            title="Tablet preview"
+                            aria-label="Tablet preview"
+                          >
+                            <Tablet className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDevice('mobile')}
+                            className={`h-6 w-6 rounded flex items-center justify-center transition ${previewDevice === 'mobile' ? 'bg-white/[0.14] text-white' : 'text-zinc-400 hover:text-zinc-100'}`}
+                            title="Mobile preview"
+                            aria-label="Mobile preview"
+                          >
+                            <Smartphone className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
                       <button
                         type="button"
-                        data-compact-pill
-                        onClick={() => setMobileView('chat')}
-                        className="h-7 px-2 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-foreground flex items-center gap-1 shrink-0 mr-1"
-                        aria-label="Back to chat"
+                        onClick={() => setPreviewKey(k => k + 1)}
+                        className="h-7 w-7 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition"
+                        title="Refresh preview"
+                        aria-label="Refresh preview"
                       >
-                        <ChevronLeft className="h-3.5 w-3.5" />
-                        <span>Chat</span>
+                        <RefreshCw className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                    {(canvasContent || isGeneratingApp) && (
-                      <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-hidden">
-                        {([
-                          { id: 'preview', label: 'Preview', icon: <Eye className="h-3.5 w-3.5 shrink-0" /> },
-                          { id: 'code', label: 'Code', icon: <Code className="h-3.5 w-3.5 shrink-0" /> },
-                          { id: 'files', label: 'Files', icon: <FileCode className="h-3.5 w-3.5 shrink-0" /> },
-                          { id: 'database', label: 'Workspace', icon: <Globe className="h-3.5 w-3.5 shrink-0" /> },
-                        ] as const).map((tab) => {
-                          const active = canvasMode === tab.id;
-                          return (
-                            <button
-                              key={tab.id}
-                              type="button"
-                              data-compact-pill
-                              onClick={() => setCanvasMode(tab.id)}
-                              className={`relative h-8 px-2.5 text-xs font-medium flex items-center gap-1.5 rounded-lg transition-all shrink-0 ${
-                                active
-                                  ? 'bg-white/[0.14] text-foreground border border-white/[0.15] shadow-sm'
-                                  : 'text-muted-foreground hover:text-foreground/85 hover:bg-white/[0.05] border border-transparent'
-                              }`}
-                            >
-                              {tab.icon}
-                              <span className="hidden lg:inline">{tab.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {canvasImageUrl && !canvasContent && (
-                      <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5 truncate">
-                        <ImageIcon className="h-3.5 w-3.5 shrink-0" /> Generated Image
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {/* Route/Page Switcher Dropdown */}
-                    {canvasContent && canvasMode === 'preview' && (
-                      <div className="relative">
-                        <button
-                          onClick={() => setShowRouteMenu(v => !v)}
-                          className="flex items-center gap-1 h-7 px-2 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs font-medium text-foreground hover:bg-white/[0.1] transition-colors"
-                          title="Switch preview route / view"
+                      {canvasContent && (
+                        <Button
+                          variant="default"
+                          size="sm"
+                          className="h-7 px-2.5 text-[11.5px] gap-1 rounded-md bg-white text-black hover:bg-white/90 font-medium"
+                          onClick={handlePublish}
+                          disabled={isDeploying}
                         >
-                          <span className="truncate max-w-[90px] sm:max-w-[110px]">
-                            {currentPreviewRoute === '/' ? 'Home' : currentPreviewRoute.replace(/^\//, '').replace(/\//g, ' › ')}
-                          </span>
-                          <ChevronDown className={`h-3 w-3 text-muted-foreground shrink-0 transition-transform ${showRouteMenu ? 'rotate-180' : ''}`} />
-                        </button>
-                        {showRouteMenu && (
-                          <>
-                            <div className="fixed inset-0 z-40" onClick={() => setShowRouteMenu(false)} />
-                            <div className="absolute top-full left-0 mt-1 z-50 w-56 rounded-xl border border-border/80 bg-card/95 backdrop-blur-xl shadow-2xl shadow-black/40 p-1.5 overflow-hidden">
-                              <div className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground border-b border-border/60 mb-1 flex items-center justify-between">
-                                <span>App Views / Routes</span>
-                                <span className="font-mono text-[9px] text-primary">{previewRoutes.length} found</span>
-                              </div>
-                              <div className="max-h-56 overflow-y-auto space-y-0.5">
-                                {previewRoutes.map(route => {
-                                  const label = route === '/' ? 'Homepage' : route.replace(/^\//, '').replace(/\//g, ' › ').replace(/\b\w/g, c => c.toUpperCase());
-                                  const isActive = route === currentPreviewRoute;
-                                  const routeIcon = route === '/' ? '🌐' : /dash|stat|metric/i.test(route) ? '📊' : /product|shop|item/i.test(route) ? '🛍️' : /detail|inspect/i.test(route) ? '🔍' : /cart/i.test(route) ? '🛒' : /checkout|order/i.test(route) ? '💳' : /setting|config/i.test(route) ? '⚙️' : /about|team/i.test(route) ? 'ℹ️' : '📄';
-                                  return (
-                                    <button
-                                      key={route}
-                                      onClick={() => navigatePreview(route)}
-                                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
-                                        isActive ? 'bg-primary/15 text-primary font-semibold' : 'hover:bg-secondary/70 text-foreground'
-                                      }`}
-                                    >
-                                      <span className="text-xs shrink-0">{routeIcon}</span>
-                                      <span className="truncate flex-1">{label}</span>
-                                      <span className="text-[10px] text-muted-foreground font-mono shrink-0">{route}</span>
-                                      {isActive && (
-                                        <CheckCircle2 className="h-3 w-3 text-primary shrink-0 ml-1" />
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                    {/* Device toggles (desktop only) */}
-                    {canvasContent && canvasMode === 'preview' && !isMobile && (
-                      <div className="flex items-center gap-0.5 mr-1">
-                        <Button variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'} size="icon" className="h-6 w-6" onClick={() => setPreviewDevice('desktop')}>
-                          <Monitor className="h-3 w-3" />
+                          <Globe className="h-3 w-3 shrink-0" />
+                          <span className="hidden sm:inline">{isDeploying ? 'Publishing...' : 'Publish'}</span>
                         </Button>
-                        <Button variant={previewDevice === 'tablet' ? 'secondary' : 'ghost'} size="icon" className="h-6 w-6" onClick={() => setPreviewDevice('tablet')}>
-                          <Tablet className="h-3 w-3" />
-                        </Button>
-                        <Button variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'} size="icon" className="h-6 w-6" onClick={() => setPreviewDevice('mobile')}>
-                          <Smartphone className="h-3 w-3" />
-                        </Button>
-                      </div>
-                    )}
-                    {canvasContent && (
-                      <Button
-                        variant="default"
-                        size="sm"
-                        className="h-7 px-2.5 text-xs gap-1 rounded-lg bg-white text-black hover:bg-white/90 font-medium"
-                        onClick={handlePublish}
-                        disabled={isDeploying}
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => { setPreviewPanelOpen(false); }}
+                        className="h-7 w-7 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition"
+                        title="Hide Preview"
+                        aria-label="Hide Preview"
                       >
-                        <Globe className="h-3 w-3 shrink-0" />
-                        <span className="hidden sm:inline">{isDeploying ? 'Publishing...' : 'Public'}</span>
-                      </Button>
-                    )}
-                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setPreviewPanelOpen(false); if (isMobile) setMobileView('chat'); }} title="Close Preview">
-                      <X className="h-4 w-4" />
-                    </Button>
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Deploy URL bar */}
                 {deployUrl && (
@@ -7940,8 +8057,8 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                   </div>
                 )}
 
-                {/* Canvas Content */}
-                <div className="flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden">
+                {/* Canvas Content (pointer-events-none while resizing split-view so iframe never steals drag) */}
+                <div className={`flex-1 flex min-w-0 max-w-full overflow-hidden overflow-x-hidden ${isMobile ? 'pb-16' : ''} ${isResizingPreview ? 'pointer-events-none select-none' : ''}`}>
                   {(canvasContent || isGeneratingApp) && canvasMode === 'files' && (
                     <div className="w-full overflow-auto p-2">
                       <div className="flex items-center justify-between px-2 py-1.5 mb-1">
@@ -8380,32 +8497,174 @@ Full Plan: ${plannedFiles.join(', ')}${existingImportsBlock}`;
                           <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
                             <AlertTriangle className="h-7 w-7" />
                           </div>
-                          <div className="max-w-sm">
+                          <div className="max-w-md space-y-1.5">
                             <h3 className="text-sm font-semibold text-foreground">
-                              {previewError ? "Generation Incomplete (0 files parsed)" : "No Preview Available"}
+                              {previewError ? 'Preview paused — syntax or build error' : 'No Preview Available'}
                             </h3>
-                            <p className="text-xs text-muted-foreground mt-1">
-                              {previewError || "The model response ended without valid project code blocks or may have timed out. Click below to retry."}
+                            <p className="text-xs text-muted-foreground break-words">
+                              {previewError || 'The model response ended without valid project code blocks or may have timed out.'}
                             </p>
                           </div>
-                          <Button
-                            size="sm"
-                            variant="default"
-                            className="gap-2 text-xs bg-primary hover:bg-primary/90"
-                            onClick={() => {
-                              const lastUser = [...messages].reverse().find(m => m.role === 'user');
-                              if (lastUser?.content) sendMessage(lastUser.content);
-                              else sendMessage('Build the application');
-                            }}
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            Retry Generation
-                          </Button>
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            {previewError && (
+                              <Button
+                                size="sm"
+                                variant="default"
+                                className="gap-1.5 text-xs bg-white text-black hover:bg-white/90 font-medium"
+                                onClick={() => {
+                                  const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis');
+                                  if (aegisDef) handleSelectAveriaModel(aegisDef);
+                                  setGenesisMode('task');
+                                  void sendMessage(
+                                    `Fix these syntax/build errors in the existing project using minimal SEARCH/REPLACE patches:\n\n${previewError}`
+                                  );
+                                }}
+                              >
+                                <Wrench className="h-3.5 w-3.5" />
+                                Fix with Aegis-14B
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5 text-xs border-white/[0.14]"
+                              onClick={() => setCanvasMode('code')}
+                            >
+                              <Code className="h-3.5 w-3.5" />
+                              Switch to Code
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="gap-1.5 text-xs text-zinc-400 hover:text-white"
+                              onClick={() => {
+                                const lastUser = [...messages].reverse().find(m => m.role === 'user');
+                                if (lastUser?.content) sendMessage(lastUser.content);
+                                else sendMessage('Build the application');
+                              }}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              Retry
+                            </Button>
+                          </div>
                         </div>
                       )}
                     </div>
                   )}
                 </div>
+
+                {/* Lovable-Style Floating / Docked Mobile Preview Bottom Toolbar (100% clean top screen for app) */}
+                {isMobile && (
+                  <div className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-50 flex items-center justify-between gap-1 px-2 py-1.5 rounded-2xl border border-white/[0.12] bg-[#16171d]/92 backdrop-blur-2xl shadow-[0_12px_40px_-8px_rgba(0,0,0,0.85)]">
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => setMobileView('chat')}
+                      className="h-9 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-white flex items-center gap-1 shrink-0 transition"
+                      aria-label="Back to chat"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      <span>Chat</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => setCanvasMode(m => (m === 'code' ? 'preview' : 'code'))}
+                      className={`h-9 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition ${
+                        canvasMode === 'code'
+                          ? 'bg-white/[0.16] text-white'
+                          : 'text-zinc-300 hover:bg-white/[0.08]'
+                      }`}
+                      aria-label={canvasMode === 'code' ? 'Show Preview' : 'Show Code'}
+                    >
+                      {canvasMode === 'code' ? <Eye className="h-3.5 w-3.5" /> : <Code className="h-3.5 w-3.5" />}
+                      <span>{canvasMode === 'code' ? 'Preview' : 'Code'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-compact-pill
+                      onClick={() => setPreviewKey(k => k + 1)}
+                      className="h-9 w-9 rounded-xl text-zinc-300 hover:text-white hover:bg-white/[0.08] flex items-center justify-center shrink-0 transition"
+                      aria-label="Refresh preview"
+                      title="Refresh"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                    </button>
+
+                    {previewError ? (
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={() => {
+                          const aegisDef = AVERIA_STUDIO_MODELS.find(m => m.id === 'aegis');
+                          if (aegisDef) handleSelectAveriaModel(aegisDef);
+                          setGenesisMode('task');
+                          setMobileView('chat');
+                          void sendMessage(
+                            `Fix these syntax/build errors in the existing project using minimal SEARCH/REPLACE patches:\n\n${previewError}`
+                          );
+                        }}
+                        className="h-9 px-3 rounded-xl bg-amber-400 text-black text-xs font-semibold flex items-center gap-1 shrink-0 transition"
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        <span>Fix</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-compact-pill
+                        onClick={handlePublish}
+                        disabled={isDeploying || !canvasContent}
+                        className="h-9 px-3 rounded-xl bg-white text-black text-xs font-semibold flex items-center gap-1 shrink-0 disabled:opacity-50 transition"
+                      >
+                        <Globe className="h-3.5 w-3.5" />
+                        <span>{isDeploying ? 'Live...' : 'Publish'}</span>
+                      </button>
+                    )}
+
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          data-compact-pill
+                          className="h-9 w-9 rounded-xl text-zinc-300 hover:text-white hover:bg-white/[0.08] flex items-center justify-center shrink-0 transition"
+                          aria-label="More preview options"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" side="top" className="w-48 z-[130]" sideOffset={10}>
+                        <DropdownMenuItem onClick={() => setCanvasMode('files')}>
+                          <FileCode className="h-4 w-4 mr-2" /> Files
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setCanvasMode('database')}>
+                          <Globe className="h-4 w-4 mr-2" /> Workspace & Data
+                        </DropdownMenuItem>
+                        {previewRoutes.length > 1 && (
+                          <>
+                            <DropdownMenuSeparator />
+                            {previewRoutes.slice(0, 6).map(route => (
+                              <DropdownMenuItem key={route} onClick={() => navigatePreview(route)}>
+                                <span className="truncate">{route === '/' ? 'Home' : route}</span>
+                              </DropdownMenuItem>
+                            ))}
+                          </>
+                        )}
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setPreviewPanelOpen(false);
+                            setMobileView('chat');
+                          }}
+                        >
+                          <X className="h-4 w-4 mr-2" /> Hide Preview
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                )}
               </motion.div>
             )}
           </AnimatePresence>

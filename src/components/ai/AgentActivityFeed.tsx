@@ -101,7 +101,7 @@ export function AgentActivityFeed({ snapshot, onRetry, className = '' }: AgentAc
 
   return (
     <div
-      className={`my-2 min-w-0 max-w-full rounded-xl border border-white/[0.08] bg-zinc-950/60 backdrop-blur-sm px-3 py-2.5 text-[12.5px] leading-relaxed not-prose overflow-hidden ${className}`}
+      className={`my-2 min-w-0 max-w-full rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-[12.5px] leading-relaxed not-prose overflow-hidden ${className}`}
     >
       {/* Dynamic Plan Checklist (Top) */}
       {hasSteps && (
@@ -111,7 +111,7 @@ export function AgentActivityFeed({ snapshot, onRetry, className = '' }: AgentAc
             const isRunning = step.status === 'running';
             const isFailed = step.status === 'failed';
             return (
-              <li key={step.id} className="flex items-start gap-2 min-w-0 max-w-full">
+              <li key={step.id} className="flex items-start gap-2.5 min-w-0 max-w-full">
                 <span className="mt-0.5 shrink-0 flex items-center justify-center">
                   {isDone ? (
                     <span className="h-4 w-4 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
@@ -130,7 +130,7 @@ export function AgentActivityFeed({ snapshot, onRetry, className = '' }: AgentAc
                 <span
                   className={`min-w-0 flex-1 break-words ${
                     isDone
-                      ? 'text-zinc-300'
+                      ? 'text-zinc-400'
                       : isRunning
                         ? 'text-zinc-100 font-medium'
                         : isFailed

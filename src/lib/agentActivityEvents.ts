@@ -89,6 +89,64 @@ export function computeLineDiff(prevCode: string | null | undefined, nextCode: s
 }
 
 /**
+ * Converts a raw file path (e.g. `src/pages/OrderPage.tsx`) into a concise,
+ * human-readable English plan bullet while keeping already-readable labels intact.
+ */
+export function toHumanReadableStepLabel(rawLabel: string): string {
+  const clean = (rawLabel || '').trim();
+  if (!clean) return 'Process task step';
+
+  // Already a natural English sentence/phrase (contains spaces and doesn't end with code ext)
+  if (clean.includes(' ') && !/\.(tsx|jsx|ts|js|css|html|json|sql)$/i.test(clean)) {
+    return clean;
+  }
+
+  const normalized = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  const fileName = normalized.split('/').pop() || normalized;
+  const stem = fileName.replace(/\.(tsx|jsx|ts|js|css|html|json|sql)$/i, '');
+  const humanStem = stem
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[-_]+/g, ' ')
+    .trim();
+  const titleStem = humanStem
+    ? humanStem.charAt(0).toUpperCase() + humanStem.slice(1)
+    : fileName;
+
+  if (/^app$/i.test(stem) && /src\/app/i.test(normalized)) {
+    return 'Wire main app layout, state, and routing';
+  }
+  if (/^index$/i.test(stem) && /\.css$/i.test(fileName)) {
+    return 'Configure global theme and Tailwind styles';
+  }
+  if (/^index$/i.test(stem) && /\.html$/i.test(fileName)) {
+    return 'Set up app HTML shell and metadata';
+  }
+  if (/type|interface|schema/i.test(normalized)) {
+    return `Define ${titleStem} data types`;
+  }
+  if (/store|context|provider|state|reducer|hook/i.test(normalized)) {
+    return `Wire ${titleStem} state logic`;
+  }
+  if (/mock|seed|data/i.test(normalized)) {
+    return `Create ${titleStem} seed data`;
+  }
+  if (/\/pages\//i.test(normalized) || /page$/i.test(stem)) {
+    const pageName = titleStem.replace(/\s+page$/i, '').trim() || titleStem;
+    return `Build ${pageName} page view`;
+  }
+  if (/\/components\//i.test(normalized)) {
+    return `Build ${titleStem} component`;
+  }
+  if (/util|helper|lib|service|api/i.test(normalized)) {
+    return `Implement ${titleStem} helpers`;
+  }
+  if (/\.(tsx|jsx|ts|js)$/i.test(fileName)) {
+    return `Implement ${titleStem} module`;
+  }
+  return clean;
+}
+
+/**
  * Ensures raw source code or fenced blocks NEVER leak into the concise 1-line activity feed.
  */
 export function sanitizeActivityMessage(raw: string): string {
