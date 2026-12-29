@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Search, MessageSquarePlus, Fingerprint } from 'lucide-react';
+import { Search, MessageSquarePlus, Fingerprint, UserPlus } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 
+const sb = supabase as any;
+
 export interface ChatProfile {
   user_id: string;
   full_name: string | null;
   display_name: string | null;
+  username?: string | null;
   avatar_url: string | null;
   averia_id: string;
+  online_status?: string | null;
 }
 
 interface Props {
@@ -19,7 +23,10 @@ interface Props {
   onPick: (p: ChatProfile) => void;
 }
 
-/** Live Averia-ID / name search against real profiles. Mirrors the Joint partner picker. */
+/**
+ * Live privacy-first lookup strictly via permanent Averia ID (AV-XXXXXXXX) or @username.
+ * Uses safe RPC `search_user_by_averia_id_or_username` (never leaks email).
+ */
 export function NewChatModal({ open, onOpenChange, onPick }: Props) {
   const { user } = useAuth();
   const [q, setQ] = useState('');
@@ -33,6 +40,15 @@ export function NewChatModal({ open, onOpenChange, onPick }: Props) {
     if (!term) { setItems([]); return; }
     setLoading(true);
     const t = setTimeout(async () => {
+      try {
+        const rpcRes = await sb.rpc('search_user_by_averia_id_or_username', { query: term });
+        if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+          if (active) { setItems(rpcRes.data as ChatProfile[]); setLoading(false); }
+          return;
+        }
+      } catch {}
+
+      // Fallback before migration is applied
       const upper = term.toUpperCase();
       const idCandidate = upper.startsWith('AV-') ? upper : `AV-${upper}`;
       const { data } = await supabase
@@ -54,7 +70,7 @@ export function NewChatModal({ open, onOpenChange, onPick }: Props) {
             <Fingerprint className="h-5 w-5 text-primary" /> Find Contact by Averia ID
           </DialogTitle>
           <DialogDescription>
-            Enter their 8-char Averia ID (e.g. <span className="font-mono text-primary">AV-JYQYZ3EB</span>). Name search also works.
+            Search by permanent <span className="font-mono text-primary">AV-XXXXXXXX</span> ID or <span className="font-mono text-primary">@username</span>. Emails are never exposed.
           </DialogDescription>
         </DialogHeader>
         <div className="relative">
@@ -62,34 +78,40 @@ export function NewChatModal({ open, onOpenChange, onPick }: Props) {
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="AV-XXXXXXXX or name…"
-            className="pl-9 bg-secondary/40 font-mono uppercase placeholder:font-sans placeholder:normal-case"
+            placeholder="AV-XXXXXXXX or @username…"
+            className="pl-9 bg-secondary/40 font-mono placeholder:font-sans"
             autoFocus
           />
         </div>
         <div className="max-h-80 overflow-y-auto space-y-1 thin-scroll">
-          {!q.trim() && <p className="text-sm text-muted-foreground text-center py-6">Type an Averia ID or name to search</p>}
+          {!q.trim() && <p className="text-sm text-muted-foreground text-center py-6">Enter an Averia ID or @username to connect</p>}
           {loading && q.trim() && <p className="text-sm text-muted-foreground text-center py-6">Searching…</p>}
           {!loading && q.trim() && items.length === 0 && (
-            <p className="text-sm text-muted-foreground text-center py-6">No agent found</p>
+            <p className="text-sm text-muted-foreground text-center py-6">No matching Averia account found</p>
           )}
           {items.map((p) => {
-            const name = p.display_name || p.full_name || 'Unnamed';
+            const name = p.display_name || p.full_name || 'Averia User';
             return (
               <button
                 key={p.user_id}
                 onClick={() => { onPick(p); onOpenChange(false); }}
                 className="w-full flex items-center gap-3 p-2.5 rounded-lg hover:bg-primary/10 transition-colors text-left border border-transparent hover:border-primary/30"
               >
-                <div className="w-9 h-9 rounded-full bg-primary/20 flex items-center justify-center overflow-hidden shrink-0">
+                <div className="relative w-9 h-9 rounded-full bg-primary/20 flex items-center justify-center overflow-hidden shrink-0">
                   {p.avatar_url ? <img src={p.avatar_url} alt="" className="w-full h-full object-cover" />
                     : <span className="text-sm font-semibold">{name.charAt(0).toUpperCase()}</span>}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="font-medium text-sm truncate">{name}</p>
+                  <p className="font-medium text-sm truncate flex items-center gap-1.5">
+                    {name}
+                    {p.username && <span className="text-[11px] text-muted-foreground font-normal">@{p.username}</span>}
+                  </p>
                   <p className="text-[11px] font-mono text-primary truncate">{p.averia_id}</p>
                 </div>
-                <MessageSquarePlus className="h-4 w-4 text-primary shrink-0" />
+                <div className="flex items-center gap-1 text-[11px] text-primary shrink-0">
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                </div>
               </button>
             );
           })}

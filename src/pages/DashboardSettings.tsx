@@ -3,12 +3,14 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, User, History, Bookmark, Heart, Clock, Sun, Moon, Rocket, Crown,
-  Settings as SettingsIcon, LogOut, Newspaper, Zap, Fingerprint, Copy, Bell,
-  Trash2, ExternalLink, Shield, Users, Play, FolderOpen, Download, Database,
+  LogOut, Newspaper, Zap, Fingerprint, Copy, Bell, Trash2, ExternalLink, Shield,
+  Users, Play, FolderOpen, Scale, ShieldCheck, Laptop, Eye, Ban, Sparkles,
+  Video, BellRing, HardDrive, KeyRound, FileJson, BadgeCheck,
 } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useAuth } from '@/hooks/useAuth';
@@ -22,26 +24,50 @@ import { lockPersonalVault } from '@/components/dashboard/TripleVault';
 import { useUserNewsActivity, type NewsActivityItem } from '@/hooks/useUserNewsActivity';
 import { UserUploadedContentGrid } from '@/components/dashboard/UserUploadedContentGrid';
 import { formatNewsDate } from '@/lib/date';
-import { exportVerifiedDatasetJsonl, getVerifiedDataset } from '@/lib/aegisDataFactory';
+import { applyTheme } from '@/lib/theme';
+import {
+  AccountSecuritySection,
+  ActiveDevicesSection,
+  PrivacyVisibilitySection,
+  BlockedUsersSection,
+  AIPreferencesSection,
+  CallsMediaSection,
+  NotificationsFocusSection,
+  StorageManagerSection,
+  ConnectedAppsSection,
+  DataRightsLedgerSection,
+} from '@/components/settings/AdvancedSettingsSections';
 
 const LAUNCH_KEY = 'averia.defaultLaunch';
 const THEME_KEY = 'averia.theme';
+const sb = supabase as any;
 
-import { applyTheme } from '@/lib/theme';
-
-type Section = { id: string; label: string; icon: any; danger?: boolean };
+type Section = { id: string; label: string; icon: any; group?: string; danger?: boolean };
 const SECTIONS: Section[] = [
-  { id: 'profile',      label: 'Profile',         icon: User },
-  { id: 'your_content', label: 'Your Content',    icon: FolderOpen },
-  { id: 'history',      label: 'Scan History',    icon: History },
-  { id: 'liked',    label: 'Liked News',      icon: Heart },
-  { id: 'saved',    label: 'Saved News',      icon: Bookmark },
-  { id: 'watch',    label: 'Watch History',   icon: Clock },
-  { id: 'theme',    label: 'Theme',           icon: Sun },
-  { id: 'launch',   label: 'Default Launch',  icon: Rocket },
-  { id: 'upgrade',  label: 'Upgrade',         icon: Crown },
-  { id: 'settings', label: 'Settings',        icon: SettingsIcon },
-  { id: 'signout',  label: 'Sign Out',        icon: LogOut, danger: true },
+  { id: 'profile',      label: 'Profile',                   icon: User,        group: 'Identity' },
+  { id: 'security',     label: 'Account & Security',        icon: ShieldCheck, group: 'Identity' },
+  { id: 'devices',      label: 'Active Devices',            icon: Laptop,      group: 'Identity' },
+  { id: 'privacy',      label: 'Privacy & Visibility',      icon: Eye,         group: 'Identity' },
+  { id: 'blocked',      label: 'Blocked Users',             icon: Ban,         group: 'Identity' },
+
+  { id: 'ai_prefs',     label: 'AI & Model Preferences',    icon: Sparkles,    group: 'Experience' },
+  { id: 'calls_media',  label: 'Calls & Media Quality',     icon: Video,       group: 'Experience' },
+  { id: 'notifs',       label: 'Notifications & Focus',     icon: BellRing,    group: 'Experience' },
+  { id: 'theme',        label: 'Theme',                     icon: Sun,         group: 'Experience' },
+  { id: 'launch',       label: 'Default Launch',            icon: Rocket,      group: 'Experience' },
+
+  { id: 'your_content', label: 'Your Content',              icon: FolderOpen,  group: 'Activity' },
+  { id: 'history',      label: 'Scan History',              icon: History,     group: 'Activity' },
+  { id: 'liked',        label: 'Liked News',                icon: Heart,       group: 'Activity' },
+  { id: 'saved',        label: 'Saved News',                icon: Bookmark,    group: 'Activity' },
+  { id: 'watch',        label: 'Watch History',             icon: Clock,       group: 'Activity' },
+
+  { id: 'storage',      label: 'Storage & Data',            icon: HardDrive,   group: 'System' },
+  { id: 'api_keys',     label: 'Connected Apps & Keys',     icon: KeyRound,    group: 'System' },
+  { id: 'data_rights',  label: 'Data Rights & Ledger',      icon: FileJson,    group: 'System' },
+  { id: 'upgrade',      label: 'Upgrade',                   icon: Crown,       group: 'System' },
+  { id: 'legal',        label: 'General & Legal',           icon: Scale,       group: 'System' },
+  { id: 'signout',      label: 'Sign Out',                  icon: LogOut,      danger: true },
 ];
 
 type SectionId = string;
@@ -51,8 +77,10 @@ export default function DashboardSettings() {
   const navigate = useNavigate();
   const scope = useScope();
   const [params, setParams] = useSearchParams();
-  const initial = (params.get('section') as SectionId) || 'profile';
+  const rawSection = params.get('section');
+  const initial = (rawSection === 'settings' ? 'legal' : rawSection) || 'profile';
   const [active, setActive] = useState<SectionId>(initial);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(Boolean(rawSection));
   const { isSupported, isSubscribed, isLoading: pushLoading, subscribe, unsubscribe } = usePushNotifications();
 
   useEffect(() => {
@@ -61,21 +89,39 @@ export default function DashboardSettings() {
 
   const switchSection = (id: SectionId) => {
     setActive(id);
+    setMobileDetailOpen(true);
     setParams({ section: id }, { replace: true });
   };
 
   if (!user) return null;
+
+  const currentSection = SECTIONS.find((s) => s.id === active) ?? SECTIONS[0];
 
   return (
     <Layout>
       <div className="container mx-auto px-3 sm:px-4 pt-0 pb-5 sm:pb-8">
         <div className="w-full">
           <div className="flex flex-row items-center gap-3 mb-5 h-14 pl-12 md:pl-0">
-            <Button variant="ghost" size="icon" onClick={() => navigate('/dashboard')} className="rounded-full">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (mobileDetailOpen && window.innerWidth < 768) {
+                  setMobileDetailOpen(false);
+                } else {
+                  navigate('/dashboard');
+                }
+              }}
+              className="rounded-full"
+              aria-label="Back"
+            >
               <ArrowLeft className="h-4 w-4" />
             </Button>
             <h1 className="font-heading text-lg md:text-xl font-semibold leading-none whitespace-nowrap">
-              <span className="gradient-text">Settings</span>
+              {mobileDetailOpen ? (
+                <span className="md:hidden">{currentSection.label}</span>
+              ) : null}
+              <span className={`gradient-text ${mobileDetailOpen ? 'hidden md:inline' : 'inline'}`}>Settings</span>
             </h1>
             {scope.isJoint && (
               <span className="ml-2 text-[10px] uppercase tracking-widest px-2 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 flex items-center gap-1">
@@ -84,64 +130,86 @@ export default function DashboardSettings() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-[230px_1fr] gap-4">
-            {/* Navigation rail — horizontal swipe pills on mobile, sticky rail on desktop */}
-            <nav className="glass-card rounded-xl p-2 h-fit md:sticky md:top-20 flex md:flex-col gap-1 overflow-x-auto scrollbar-hide">
-              {SECTIONS.map(s => {
+          <div className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-4">
+            {/* Clean Gemini-style vertical menu */}
+            <nav className={`glass-card rounded-2xl p-2 h-fit md:sticky md:top-20 flex-col gap-0.5 ${mobileDetailOpen ? 'hidden md:flex' : 'flex'}`}>
+              {SECTIONS.map((s, idx) => {
                 const isActive = active === s.id;
+                const prevGroup = idx > 0 ? SECTIONS[idx - 1].group : undefined;
+                const showGroup = s.group && s.group !== prevGroup;
                 return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    data-compact-pill
-                    data-active={isActive && !s.danger ? 'true' : undefined}
-                    aria-current={isActive ? 'page' : undefined}
-                    onClick={() => switchSection(s.id)}
-                    className={`shrink-0 md:w-full text-left flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm whitespace-nowrap transition-all active:scale-95 ${
-                      isActive
-                        ? s.danger
-                          ? 'bg-destructive text-destructive-foreground font-semibold shadow-sm'
-                          : '!bg-white !text-black font-semibold shadow-sm'
-                        : s.danger
-                          ? 'text-destructive/85 hover:bg-destructive/10'
-                          : 'bg-white/[0.03] md:bg-transparent text-zinc-400 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    <s.icon className="h-4 w-4 shrink-0" /> {s.label}
-                  </button>
+                  <div key={s.id}>
+                    {showGroup && (
+                      <p className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                        {s.group}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      data-compact-pill
+                      data-active={isActive && !s.danger ? 'true' : undefined}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => switchSection(s.id)}
+                      className={`w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] whitespace-nowrap transition-all active:scale-[0.98] ${
+                        isActive
+                          ? s.danger
+                            ? 'bg-destructive text-destructive-foreground font-semibold shadow-sm'
+                            : '!bg-white !text-black font-semibold shadow-sm'
+                          : s.danger
+                            ? 'text-destructive/85 hover:bg-destructive/10 mt-2'
+                            : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <s.icon className="h-4 w-4 shrink-0" /> {s.label}
+                    </button>
+                  </div>
                 );
               })}
             </nav>
 
             {/* Right viewport */}
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={active}
-                initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.2 }}
-                className="glass-card rounded-xl p-5 sm:p-6 min-h-[340px]"
-              >
-                {active === 'profile' && <ProfileSection />}
-                {active === 'your_content' && <UserUploadedContentGrid />}
-                {active === 'history' && <HistorySection />}
-                {active === 'liked'   && <NewsActivityListSection kind="liked" />}
-                {active === 'saved'   && <NewsActivityListSection kind="saved" />}
-                {active === 'watch'   && <NewsActivityListSection kind="watch" />}
-                {active === 'theme'   && <ThemeSection />}
-                {active === 'launch'  && <LaunchSection />}
-                {active === 'upgrade' && <UpgradeSection />}
-                {active === 'settings' && (
-                  <SettingsAndLegalSection
-                    isSupported={isSupported}
-                    isSubscribed={isSubscribed}
-                    pushLoading={pushLoading}
-                    subscribe={subscribe}
-                    unsubscribe={unsubscribe}
-                  />
-                )}
-                {active === 'signout' && <SignOutSection onSignOut={async () => { lockPersonalVault(); await signOut(); navigate('/'); }} />}
-              </motion.div>
-            </AnimatePresence>
+            <div className={`${mobileDetailOpen ? 'block' : 'hidden md:block'}`}>
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={active}
+                  initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.18 }}
+                  className="glass-card rounded-2xl p-5 sm:p-6 min-h-[400px]"
+                >
+                  {active === 'profile'      && <ProfileSection />}
+                  {active === 'security'     && <AccountSecuritySection />}
+                  {active === 'devices'      && <ActiveDevicesSection />}
+                  {active === 'privacy'      && <PrivacyVisibilitySection />}
+                  {active === 'blocked'      && <BlockedUsersSection />}
+                  {active === 'ai_prefs'     && <AIPreferencesSection />}
+                  {active === 'calls_media'  && <CallsMediaSection />}
+                  {active === 'notifs'       && <NotificationsFocusSection />}
+                  {active === 'storage'      && <StorageManagerSection />}
+                  {active === 'api_keys'     && <ConnectedAppsSection />}
+                  {active === 'data_rights'  && <DataRightsLedgerSection />}
+                  {active === 'your_content' && <UserUploadedContentGrid />}
+                  {active === 'history'      && <HistorySection />}
+                  {active === 'liked'        && <NewsActivityListSection kind="liked" />}
+                  {active === 'saved'        && <NewsActivityListSection kind="saved" />}
+                  {active === 'watch'        && <NewsActivityListSection kind="watch" />}
+                  {active === 'theme'        && <ThemeSection />}
+                  {active === 'launch'       && <LaunchSection />}
+                  {active === 'upgrade'      && <UpgradeSection />}
+                  {active === 'legal' && (
+                    <GeneralAndLegalSection
+                      isSupported={isSupported}
+                      isSubscribed={isSubscribed}
+                      pushLoading={pushLoading}
+                      subscribe={subscribe}
+                      unsubscribe={unsubscribe}
+                    />
+                  )}
+                  {active === 'signout' && (
+                    <SignOutSection onSignOut={async () => { lockPersonalVault(); await signOut(); navigate('/'); }} />
+                  )}
+                </motion.div>
+              </AnimatePresence>
+            </div>
           </div>
         </div>
       </div>
@@ -149,39 +217,98 @@ export default function DashboardSettings() {
   );
 }
 
-// ============ Sections ============
-
+// ============ Profile Section (never stuck blank) ============
 function ProfileSection() {
   const { user } = useAuth();
   const scope = useScope();
-  const [profile, setProfile] = useState<{ full_name: string | null; display_name: string | null; averia_id: string | null; is_pro: boolean; avatar_url: string | null } | null>(null);
+  const [profile, setProfile] = useState<{
+    full_name: string | null;
+    display_name: string | null;
+    username: string | null;
+    bio: string | null;
+    averia_id: string | null;
+    is_pro: boolean;
+    avatar_url: string | null;
+  } | null>(null);
   const [peer, setPeer] = useState<typeof profile>(null);
   const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [bio, setBio] = useState('');
+  const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const { data } = await supabase.from('profiles').select('full_name, display_name, averia_id, is_pro, avatar_url').eq('user_id', user.id).maybeSingle();
-      if (data) { setProfile(data as any); setFullName(data.display_name || data.full_name || ''); }
+      const { data } = await sb
+        .from('profiles')
+        .select('full_name, display_name, username, bio, averia_id, is_pro, avatar_url')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      const fallbackName =
+        (user.user_metadata as any)?.full_name ||
+        (user.user_metadata as any)?.name ||
+        user.email?.split('@')[0] ||
+        'Averia User';
+
+      if (data) {
+        setProfile(data);
+        setFullName(data.display_name || data.full_name || fallbackName);
+        setUsername(data.username || '');
+        setBio(data.bio || '');
+      } else {
+        // Hydrate gracefully instead of showing a blank skeleton forever
+        setProfile({
+          full_name: fallbackName,
+          display_name: fallbackName,
+          username: null,
+          bio: null,
+          averia_id: 'PENDING',
+          is_pro: false,
+          avatar_url: (user.user_metadata as any)?.avatar_url || null,
+        });
+        setFullName(fallbackName);
+      }
     })();
   }, [user]);
 
   useEffect(() => {
     if (!scope.isJoint || !scope.peerId) { setPeer(null); return; }
     (async () => {
-      const { data } = await supabase.from('profiles').select('full_name, display_name, averia_id, is_pro, avatar_url').eq('user_id', scope.peerId).maybeSingle();
-      if (data) setPeer(data as any);
+      const { data } = await sb
+        .from('profiles')
+        .select('full_name, display_name, averia_id, is_pro, avatar_url')
+        .eq('user_id', scope.peerId)
+        .maybeSingle();
+      if (data) setPeer(data);
     })();
   }, [scope.isJoint, scope.peerId]);
 
   const updateProfile = async () => {
+    if (!user) return;
     const name = fullName.trim();
-    if (name.length < 3 || name.length > 24) return toast.error('Name must be 3–24 characters');
-    const { error } = await supabase.from('profiles').update({ display_name: name, full_name: name }).eq('user_id', user!.id);
-    if (error) toast.error('Failed to update profile');
-    else { toast.success('Identity updated'); setProfile(p => p ? { ...p, display_name: name, full_name: name } : p); }
+    const cleanHandle = username.trim().replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
+    if (name.length < 2 || name.length > 40) return toast.error('Name must be 2–40 characters');
+    setSaving(true);
+    const { error } = await sb
+      .from('profiles')
+      .update({
+        display_name: name,
+        full_name: name,
+        username: cleanHandle || null,
+        bio: bio.trim() || null,
+      })
+      .eq('user_id', user.id);
+    setSaving(false);
+    if (error) {
+      toast.error(error.message || 'Failed to update profile');
+    } else {
+      toast.success('Profile saved');
+      setUsername(cleanHandle);
+      setProfile((p) => (p ? { ...p, display_name: name, full_name: name, username: cleanHandle || null, bio: bio.trim() || null } : p));
+    }
   };
 
   const uploadAvatar = async (file: File) => {
@@ -199,55 +326,100 @@ function ProfileSection() {
       if (!url) { toast.error('Could not sign URL'); return; }
       const { error: dbErr } = await supabase.from('profiles').update({ avatar_url: url }).eq('user_id', user.id);
       if (dbErr) { toast.error('Could not save'); return; }
-      setProfile(p => p ? { ...p, avatar_url: url } : p);
+      setProfile((p) => (p ? { ...p, avatar_url: url } : p));
       window.dispatchEvent(new CustomEvent('averia:avatar-changed', { detail: { url } }));
       toast.success('Profile photo updated');
     } finally { setUploading(false); }
   };
 
-  if (!profile) return <div className="h-40 animate-pulse bg-secondary/20 rounded-xl" />;
+  const removeAvatar = async () => {
+    if (!user) return;
+    const { error } = await supabase.from('profiles').update({ avatar_url: null }).eq('user_id', user.id);
+    if (error) { toast.error('Failed to remove photo'); return; }
+    setProfile((p) => (p ? { ...p, avatar_url: null } : p));
+    window.dispatchEvent(new CustomEvent('averia:avatar-changed', { detail: { url: null } }));
+    toast.success('Profile photo removed');
+  };
+
+  if (!profile) return <div className="h-44 animate-pulse bg-secondary/20 rounded-xl" />;
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-heading text-xl font-bold mb-1">Profile Settings</h2>
-        <p className="text-muted-foreground text-sm">Manage your account information</p>
+        <h2 className="font-heading text-xl font-bold mb-1">Profile</h2>
+        <p className="text-muted-foreground text-sm">Manage your permanent Averia identity and public handle.</p>
       </div>
 
-      <div className="flex items-center gap-4">
-        <div className="h-20 w-20 rounded-full ring-2 ring-primary/40 overflow-hidden bg-gradient-to-br from-primary to-fuchsia-600 flex items-center justify-center text-2xl font-bold text-primary-foreground">
-          {profile.avatar_url ? <img src={profile.avatar_url} alt="DP" className="h-full w-full object-cover" /> : (fullName?.[0] || user!.email?.[0] || '?').toUpperCase()}
+      <div className="flex flex-wrap items-center gap-4">
+        <div className="h-20 w-20 rounded-full ring-2 ring-primary/40 overflow-hidden bg-gradient-to-br from-primary to-fuchsia-600 flex items-center justify-center text-2xl font-bold text-primary-foreground shrink-0">
+          {profile.avatar_url ? (
+            <img src={profile.avatar_url} alt="Avatar" className="h-full w-full object-cover" />
+          ) : (
+            (fullName?.[0] || user!.email?.[0] || '?').toUpperCase()
+          )}
         </div>
-        <div className="space-y-1.5">
-          <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadAvatar(f); e.target.value = ''; }} />
-          <Button size="sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
-            {uploading ? 'Uploading…' : profile.avatar_url ? 'Change photo' : 'Upload photo'}
-          </Button>
-          <p className="text-[10px] text-muted-foreground">JPG/PNG up to 5MB. Syncs across the app.</p>
-        </div>
-      </div>
-
-      <div className="grid gap-4 max-w-md">
         <div className="space-y-2">
-          <Label htmlFor="email">Email</Label>
+          <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadAvatar(f); e.target.value = ''; }} />
+          <div className="flex gap-2">
+            <Button size="sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+              {uploading ? 'Uploading…' : profile.avatar_url ? 'Change photo' : 'Upload photo'}
+            </Button>
+            {profile.avatar_url && (
+              <Button size="sm" variant="outline" onClick={() => void removeAvatar()}>
+                Remove
+              </Button>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">JPG/PNG up to 5MB. Syncs across Chat, Calling &amp; News.</p>
+        </div>
+      </div>
+
+      <div className="grid gap-4 max-w-lg">
+        <div className="space-y-1.5">
+          <Label htmlFor="email" className="flex items-center gap-1.5">
+            Email
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">
+              <BadgeCheck className="h-3 w-3" /> Verified
+            </span>
+          </Label>
           <Input id="email" value={user!.email || ''} disabled className="bg-secondary/50" />
         </div>
-        <div className="space-y-2">
+
+        <div className="space-y-1.5">
           <Label htmlFor="averiaId" className="flex items-center gap-1.5">
             <Fingerprint className="h-3.5 w-3.5 text-primary" /> Permanent Averia ID
           </Label>
           <div className="flex gap-2">
             <Input id="averiaId" value={profile.averia_id || ''} disabled className="bg-primary/5 border-primary/30 font-mono text-primary font-semibold" />
-            <Button type="button" variant="outline" size="icon" onClick={() => { navigator.clipboard.writeText(profile.averia_id || ''); toast.success('Copied'); }}>
+            <Button type="button" variant="outline" size="icon" onClick={() => { navigator.clipboard.writeText(profile.averia_id || ''); toast.success('Averia ID copied'); }}>
               <Copy className="h-4 w-4" />
             </Button>
           </div>
+          <p className="text-[11px] text-muted-foreground">Immutable permanent ID used for secure Chat &amp; Calling discovery.</p>
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="fullName">Neural Display Name</Label>
-          <Input id="fullName" value={fullName} onChange={(e) => setFullName(e.target.value.replace(/\s+/g, '_'))} placeholder="Agent_Aryan" maxLength={24} className="bg-secondary/50" />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="fullName">Full Name</Label>
+            <Input id="fullName" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name" maxLength={40} className="bg-secondary/50" />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="username">Username</Label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">@</span>
+              <Input id="username" value={username} onChange={(e) => setUsername(e.target.value.replace(/^@+/, ''))} placeholder="handle" maxLength={28} className="pl-7 bg-secondary/50 font-mono text-sm" />
+            </div>
+          </div>
         </div>
-        <Button onClick={updateProfile} className="w-fit"><SettingsIcon className="h-4 w-4 mr-2" /> Save Changes</Button>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="bio">Bio</Label>
+          <Textarea id="bio" value={bio} onChange={(e) => setBio(e.target.value)} placeholder="Short bio visible to accepted contacts…" rows={3} maxLength={240} className="bg-secondary/50 resize-none" />
+        </div>
+
+        <Button onClick={() => void updateProfile()} disabled={saving} className="w-fit">
+          {saving ? 'Saving…' : 'Save Changes'}
+        </Button>
       </div>
 
       <WalletCard />
@@ -255,7 +427,7 @@ function ProfileSection() {
       {scope.isJoint && peer && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 p-4 flex items-center gap-3">
           {peer.avatar_url ? (
-            <img src={peer.avatar_url} className="h-12 w-12 rounded-full object-cover ring-2 ring-amber-400/40" />
+            <img src={peer.avatar_url} className="h-12 w-12 rounded-full object-cover ring-2 ring-amber-400/40" alt="" />
           ) : (
             <div className="h-12 w-12 rounded-full bg-amber-500/20 ring-2 ring-amber-400/40 flex items-center justify-center font-bold text-amber-200">
               {(peer.display_name || peer.full_name || 'P')[0].toUpperCase()}
@@ -284,8 +456,8 @@ function HistorySection() {
   };
 
   useEffect(() => {
-    reload();
-    const h = () => reload();
+    void reload();
+    const h = () => void reload();
     window.addEventListener('averia:scan-changed', h);
     return () => window.removeEventListener('averia:scan-changed', h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -293,7 +465,7 @@ function HistorySection() {
 
   const remove = async (id: string) => {
     await supabase.from('scan_history').delete().eq('id', id);
-    setItems(prev => prev?.filter(i => i.id !== id) ?? null);
+    setItems((prev) => prev?.filter((i) => i.id !== id) ?? null);
   };
 
   const verdictColor = (v: string) => v === 'Real' ? 'text-success' : v === 'Fake' ? 'text-destructive' : v === 'Misleading' ? 'text-warning' : 'text-muted-foreground';
@@ -313,7 +485,7 @@ function HistorySection() {
           </div>
         ) : (
           <div className="space-y-3">
-            {items.map(item => (
+            {items.map((item) => (
               <div key={item.id} className="bg-secondary/30 rounded-lg p-3 flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
@@ -324,7 +496,7 @@ function HistorySection() {
                   <p className="text-sm text-muted-foreground truncate">{item.content_url}</p>
                   <p className="text-xs text-muted-foreground">{new Date(item.created_at).toLocaleDateString()}</p>
                 </div>
-                <Button variant="ghost" size="icon" onClick={() => remove(item.id)} className="text-muted-foreground hover:text-destructive shrink-0">
+                <Button variant="ghost" size="icon" onClick={() => void remove(item.id)} className="text-muted-foreground hover:text-destructive shrink-0">
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </div>
@@ -337,49 +509,18 @@ function HistorySection() {
 
 function NewsActivityListSection({ kind }: { kind: 'liked' | 'saved' | 'watch' }) {
   const navigate = useNavigate();
-  const {
-    likedItems,
-    savedItems,
-    watchHistory,
-    loading,
-    removeLiked,
-    removeSaved,
-    removeWatchItem,
-    clearWatchHistory,
-  } = useUserNewsActivity();
-
-  const items: NewsActivityItem[] =
-    kind === 'liked' ? likedItems : kind === 'saved' ? savedItems : watchHistory;
+  const { likedItems, savedItems, watchHistory, loading, removeLiked, removeSaved, removeWatchItem, clearWatchHistory } = useUserNewsActivity();
+  const items: NewsActivityItem[] = kind === 'liked' ? likedItems : kind === 'saved' ? savedItems : watchHistory;
 
   const meta =
     kind === 'liked'
-      ? {
-          title: 'Liked News',
-          subtitle: 'Stories, reels, and videos you liked across Averia News. Click any item to open it.',
-          emptyTitle: 'No liked news yet',
-          emptyIcon: Heart,
-        }
+      ? { title: 'Liked News', subtitle: 'Stories, reels, and videos you liked across Averia News.', emptyTitle: 'No liked news yet', emptyIcon: Heart }
       : kind === 'saved'
-        ? {
-            title: 'Saved News',
-            subtitle: 'Articles, videos, and reels bookmarked for later. Click any item to open it.',
-            emptyTitle: 'No saved articles',
-            emptyIcon: Bookmark,
-          }
-        : {
-            title: 'Watch History',
-            subtitle: 'Videos, reels, and stories you opened inside Averia News. Click any item to resume.',
-            emptyTitle: 'Your watch history is empty',
-            emptyIcon: Clock,
-          };
+        ? { title: 'Saved News', subtitle: 'Articles, videos, and reels bookmarked for later.', emptyTitle: 'No saved articles', emptyIcon: Bookmark }
+        : { title: 'Watch History', subtitle: 'Videos, reels, and stories you opened inside Averia News.', emptyTitle: 'Your watch history is empty', emptyIcon: Clock };
 
   const EmptyIcon = meta.emptyIcon;
-
-  const handleRemove = (item: NewsActivityItem) => {
-    if (kind === 'liked') return removeLiked(item);
-    if (kind === 'saved') return removeSaved(item);
-    return removeWatchItem(item);
-  };
+  const handleRemove = (item: NewsActivityItem) => (kind === 'liked' ? removeLiked(item) : kind === 'saved' ? removeSaved(item) : removeWatchItem(item));
 
   return (
     <div>
@@ -389,9 +530,7 @@ function NewsActivityListSection({ kind }: { kind: 'liked' | 'saved' | 'watch' }
           <p className="text-muted-foreground text-sm">{meta.subtitle}</p>
         </div>
         {kind === 'watch' && items.length > 0 && (
-          <Button variant="outline" size="sm" onClick={clearWatchHistory} className="shrink-0">
-            Clear History
-          </Button>
+          <Button variant="outline" size="sm" onClick={clearWatchHistory} className="shrink-0">Clear History</Button>
         )}
       </div>
 
@@ -411,26 +550,14 @@ function NewsActivityListSection({ kind }: { kind: 'liked' | 'saved' | 'watch' }
               role="button"
               tabIndex={0}
               onClick={() => navigate('/news', { state: { openArticle: item.article } })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  navigate('/news', { state: { openArticle: item.article } });
-                }
-              }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/news', { state: { openArticle: item.article } }); } }}
               className="w-full text-left bg-secondary/30 hover:bg-secondary/50 rounded-xl p-3 flex items-center gap-3 transition-colors cursor-pointer"
             >
               <div className="relative w-16 h-12 sm:w-20 sm:h-14 rounded-lg overflow-hidden bg-white/[0.06] shrink-0">
                 {item.imageUrl ? (
-                  <img
-                    src={item.imageUrl}
-                    alt=""
-                    className="w-full h-full object-cover"
-                    onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
-                  />
+                  <img src={item.imageUrl} alt="" className="w-full h-full object-cover" onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }} />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-muted-foreground">
-                    <Play className="h-4 w-4" />
-                  </div>
+                  <div className="w-full h-full flex items-center justify-center text-muted-foreground"><Play className="h-4 w-4" /></div>
                 )}
               </div>
               <div className="flex-1 min-w-0">
@@ -439,33 +566,13 @@ function NewsActivityListSection({ kind }: { kind: 'liked' | 'saved' | 'watch' }
                   <span className="truncate max-w-[140px]">{item.source}</span>
                   <span>•</span>
                   <span>{formatNewsDate(item.timestamp)}</span>
-                  {item.mediaType && (
-                    <>
-                      <span>•</span>
-                      <span className="capitalize">{item.mediaType.replace('_', ' ')}</span>
-                    </>
-                  )}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => {
-                    navigator.clipboard.writeText(item.url && item.url !== '#' ? item.url : window.location.href);
-                    toast.success('Link copied');
-                  }}
-                  title="Copy link"
-                >
+                <Button variant="ghost" size="icon" onClick={() => { navigator.clipboard.writeText(item.url && item.url !== '#' ? item.url : window.location.href); toast.success('Link copied'); }} title="Copy link">
                   <ExternalLink className="h-4 w-4" />
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => handleRemove(item)}
-                  className="text-muted-foreground hover:text-destructive"
-                  title="Remove"
-                >
+                <Button variant="ghost" size="icon" onClick={() => handleRemove(item)} className="text-muted-foreground hover:text-destructive" title="Remove">
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </div>
@@ -485,19 +592,12 @@ function ThemeSection() {
       <h2 className="font-heading text-xl font-bold mb-1">Theme</h2>
       <p className="text-muted-foreground text-sm mb-5">Switch the visual canvas across the entire app.</p>
       <div className="grid grid-cols-2 gap-3 max-w-md">
-        {(['dark', 'light'] as const).map(m => {
+        {(['dark', 'light'] as const).map((m) => {
           const isActive = theme === m;
           return (
-            <button key={m}
-              type="button"
-              data-compact-pill
-              data-active={isActive ? 'true' : undefined}
-              aria-pressed={isActive}
+            <button key={m} type="button" data-compact-pill data-active={isActive ? 'true' : undefined} aria-pressed={isActive}
               onClick={() => { applyTheme(m); setTheme(m); toast.success(`${m === 'dark' ? 'Dark' : 'Light'} theme applied`); }}
-              className={`rounded-2xl border p-5 text-left transition-all active:scale-95 ${
-                isActive ? '!bg-white !text-black border-white shadow-md' : 'border-white/10 bg-secondary/20 hover:bg-secondary/40'
-              }`}
-            >
+              className={`rounded-2xl border p-5 text-left transition-all active:scale-95 ${isActive ? '!bg-white !text-black border-white shadow-md' : 'border-white/10 bg-secondary/20 hover:bg-secondary/40'}`}>
               {m === 'dark' ? <Moon className={`h-5 w-5 mb-2 ${isActive ? 'text-black' : 'text-primary'}`} /> : <Sun className={`h-5 w-5 mb-2 ${isActive ? 'text-black' : 'text-amber-400'}`} />}
               <p className="font-heading font-bold capitalize">{m}</p>
               <p className={`text-xs mt-0.5 ${isActive ? 'text-black/70' : 'text-muted-foreground'}`}>{m === 'dark' ? 'Deep space ambient' : 'High-clarity light'}</p>
@@ -514,10 +614,7 @@ function LaunchSection() {
   const [v, setV] = useState(initial);
   const update = (val: string) => {
     setV(val);
-    try {
-      if (val === 'default') localStorage.removeItem(LAUNCH_KEY);
-      else localStorage.setItem(LAUNCH_KEY, val);
-    } catch {}
+    try { if (val === 'default') localStorage.removeItem(LAUNCH_KEY); else localStorage.setItem(LAUNCH_KEY, val); } catch {}
     toast.success('Default launch updated');
   };
   return (
@@ -526,21 +623,15 @@ function LaunchSection() {
       <p className="text-muted-foreground text-sm mb-5">Which screen opens when you sign in.</p>
       <div className="grid gap-3 max-w-md">
         {[
-          { id: 'default',    label: 'Real News (default)', icon: Newspaper },
-          { id: 'averia-ai',  label: 'Averia Agentic AI',    icon: Zap },
-          { id: 'news',       label: 'Real News Section',    icon: Newspaper },
-        ].map(o => {
+          { id: 'default', label: 'Real News (default)', icon: Newspaper },
+          { id: 'averia-ai', label: 'Averia Agentic AI', icon: Zap },
+          { id: 'news', label: 'Real News Section', icon: Newspaper },
+        ].map((o) => {
           const isActive = v === o.id;
           return (
-            <button key={o.id}
-              type="button"
-              data-compact-pill
-              data-active={isActive ? 'true' : undefined}
-              aria-pressed={isActive}
+            <button key={o.id} type="button" data-compact-pill data-active={isActive ? 'true' : undefined} aria-pressed={isActive}
               onClick={() => update(o.id)}
-              className={`flex items-center gap-3 rounded-xl border p-4 text-left transition-all active:scale-95 ${
-                isActive ? '!bg-white !text-black border-white shadow-md' : 'border-white/10 bg-secondary/20 hover:bg-secondary/40'
-              }`}>
+              className={`flex items-center gap-3 rounded-xl border p-4 text-left transition-all active:scale-95 ${isActive ? '!bg-white !text-black border-white shadow-md' : 'border-white/10 bg-secondary/20 hover:bg-secondary/40'}`}>
               <o.icon className={`h-5 w-5 ${isActive ? 'text-black' : 'text-primary'}`} />
               <span className="font-semibold">{o.label}</span>
             </button>
@@ -567,57 +658,25 @@ function UpgradeSection() {
   );
 }
 
-function SettingsAndLegalSection({ isSupported, isSubscribed, pushLoading, subscribe, unsubscribe }: any) {
+function GeneralAndLegalSection({ isSupported, isSubscribed, pushLoading, subscribe, unsubscribe }: any) {
   const navigate = useNavigate();
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-heading text-xl font-bold mb-1">Settings</h2>
-        <p className="text-muted-foreground text-sm mb-4">Account-wide preferences, support &amp; legal information.</p>
+        <h2 className="font-heading text-xl font-bold mb-1">General &amp; Legal</h2>
+        <p className="text-muted-foreground text-sm mb-4">Browser push settings, policies &amp; direct support.</p>
         {isSupported && (
           <div className="bg-secondary/30 border border-border/50 rounded-xl p-5 flex items-center justify-between max-w-md">
             <div className="flex items-center gap-3">
               <Bell className="h-5 w-5 text-primary" />
               <div>
-                <h4 className="font-medium">Push Notifications</h4>
+                <h4 className="font-medium">Browser Push Alerts</h4>
                 <p className="text-sm text-muted-foreground">Alerts for payments and breaking news</p>
               </div>
             </div>
-            <Switch checked={isSubscribed} onCheckedChange={() => isSubscribed ? unsubscribe() : subscribe()} disabled={pushLoading} />
+            <Switch checked={isSubscribed} onCheckedChange={() => (isSubscribed ? unsubscribe() : subscribe())} disabled={pushLoading} />
           </div>
         )}
-      </div>
-
-      <div className="border-t border-border/40 pt-5 space-y-3">
-        <h3 className="font-heading font-semibold text-base flex items-center gap-2">
-          <Database className="h-4 w-4 text-primary" />
-          Aegis Developer &amp; Data Factory
-        </h3>
-        <div className="bg-secondary/30 border border-border/50 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 max-w-xl">
-          <div>
-            <h4 className="font-medium text-sm">Verified Training Dataset</h4>
-            <p className="text-xs text-muted-foreground">
-              {getVerifiedDataset().length} verified example(s) stored locally for LoRA/Modal fine-tuning.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="gap-2 shrink-0"
-            onClick={() => {
-              const count = exportVerifiedDatasetJsonl();
-              if (count > 0) {
-                toast.success(`Exported ${count} example(s) to aegis_verified_dataset.jsonl`);
-              } else {
-                toast.info('No verified examples saved yet. Build an app or like a response first.');
-              }
-            }}
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export Training Data (.jsonl)
-          </Button>
-        </div>
       </div>
 
       <div className="border-t border-border/40 pt-5 space-y-4">
@@ -640,21 +699,13 @@ function SettingsAndLegalSection({ isSupported, isSubscribed, pushLoading, subsc
       <div className="border-t border-border/40 pt-5 space-y-3">
         <h3 className="font-heading font-semibold text-base">Support &amp; Legal</h3>
         <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
-          <a href="mailto:s6113994@gmail.com" className="hover:text-foreground transition-colors">
-            Support Email
-          </a>
+          <a href="mailto:s6113994@gmail.com" className="hover:text-foreground transition-colors">Support Email</a>
           <span>•</span>
-          <a href="#privacy-policy" onClick={(e) => { e.preventDefault(); toast.info('Privacy Policy: Averia AI stores only verified session and saved preferences.'); }} className="hover:text-foreground transition-colors">
-            Privacy Policy
-          </a>
+          <a href="#privacy-policy" onClick={(e) => { e.preventDefault(); toast.info('Privacy Policy: Averia AI stores only verified session and saved preferences.'); }} className="hover:text-foreground transition-colors">Privacy Policy</a>
           <span>•</span>
-          <a href="#terms-of-service" onClick={(e) => { e.preventDefault(); toast.info('Terms of Service: Automated verification scores assist editorial judgment.'); }} className="hover:text-foreground transition-colors">
-            Terms of Service
-          </a>
+          <a href="#terms-of-service" onClick={(e) => { e.preventDefault(); toast.info('Terms of Service: Automated verification scores assist editorial judgment.'); }} className="hover:text-foreground transition-colors">Terms of Service</a>
           <span>•</span>
-          <a href="#cookie-policy" onClick={(e) => { e.preventDefault(); toast.info('Cookie Policy: Local session tokens are used solely for authentication.'); }} className="hover:text-foreground transition-colors">
-            Cookie Policy
-          </a>
+          <a href="#cookie-policy" onClick={(e) => { e.preventDefault(); toast.info('Cookie Policy: Local session tokens are used solely for authentication.'); }} className="hover:text-foreground transition-colors">Cookie Policy</a>
         </div>
         <div className="pt-2">
           <ContactForm />

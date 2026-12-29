@@ -5,7 +5,7 @@ import {
   Lock, MoreVertical, Paperclip, X, CheckCheck, Check, Pin, Square, Loader2, Reply,
   MessageSquarePlus, Users, Flame, Radio, BellOff, Archive, Bookmark, Clock,
   PenLine, Languages, CalendarPlus, Smile, Bot, MonitorPlay, MapPin, Download,
-  Megaphone, ShieldAlert, FileDown,
+  Megaphone, ShieldAlert, FileDown, Phone, Video, EyeOff, Eye, KeyRound, Sparkles, AlarmClock,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -28,7 +28,11 @@ import { ChatAIAssistant } from '@/components/chat/ChatAIAssistant';
 import { ChatCanvas } from '@/components/chat/ChatCanvas';
 import { EscrowDialog } from '@/components/chat/EscrowDialog';
 import { useAuth } from '@/hooks/useAuth';
+import { useCall } from '@/contexts/CallContext';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { supabase } from '@/integrations/supabase/client';
+import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
+import { emitSmartChromeOverlay, logUserActivity, pushUserNotification } from '@/lib/activityLedger';
 import { useScope } from '@/lib/scope';
 import { askAveria } from '@/lib/averiaChat';
 import { exportEncryptedJson, exportPrintablePdf, downloadIcs } from '@/lib/exportThread';
@@ -44,7 +48,7 @@ interface ChatMsg {
 }
 interface ContactRow {
   contact_id: string; pinned: boolean; muted: boolean; archived: boolean;
-  guard: boolean; disappear_seconds: number;
+  guard: boolean; disappear_seconds: number; status?: 'pending' | 'accepted' | 'blocked';
 }
 interface Contact {
   userId: string; name: string; avatar?: string | null; averiaId?: string | null;
@@ -106,6 +110,8 @@ function detectDate(text: string): Date | null {
 
 export default function Chat() {
   const { user, loading: authLoading } = useAuth();
+  const { startCall } = useCall();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const scope = useScope();
   const isJoint = scope.isJoint && !!scope.workspaceId;
@@ -120,7 +126,12 @@ export default function Chat() {
   const [listQuery, setListQuery] = useState('');
   const [threadQuery, setThreadQuery] = useState('');
   const [showThreadSearch, setShowThreadSearch] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'unread' | 'vault' | 'pinned'>('all');
+  const [filter, setFilter] = useState<'all' | 'unread' | 'requests' | 'vault' | 'pinned' | 'work' | 'personal'>('all');
+  const [panicBlur, setPanicBlur] = useState(false);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [vaultPinOpen, setVaultPinOpen] = useState(false);
+  const [vaultPinInput, setVaultPinInput] = useState('');
+  const [hdMedia, setHdMedia] = useState(true);
   const [loading, setLoading] = useState(true);
   const [newChat, setNewChat] = useState(false);
   const [online, setOnline] = useState<string[]>([]);
@@ -163,6 +174,26 @@ export default function Chat() {
 
   useEffect(() => { if (!authLoading && !user) navigate('/auth'); }, [user, authLoading, navigate]);
 
+  // Smart Chrome: auto-hide floating sidebar toggle when inside an active mobile chat thread
+  useEffect(() => {
+    emitSmartChromeOverlay(Boolean(isMobile && active));
+    return () => {
+      if (isMobile && active) emitSmartChromeOverlay(false);
+    };
+  }, [isMobile, active]);
+
+  // Panic Blur keyboard shortcut: Ctrl/Cmd + Shift + B
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setPanicBlur((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   /* ---------------- isolated load per environment ---------------- */
   const loadAll = useCallback(async () => {
     if (!user) return;
@@ -173,12 +204,12 @@ export default function Chat() {
       q,
       sb.from('chat_contacts').select('*').eq('owner_id', user.id).eq('environment_context', envTag),
       sb.from('chat_bookmarks').select('*').eq('user_id', user.id).eq('environment_context', envTag),
-      (window as any).__AVERIA_NOTIFICATIONS_MISSING__
+      isTableUnavailableForSession('notifications')
         ? Promise.resolve({ data: [], error: null })
         : sb.from('notifications').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(5),
     ]);
-    if (notesRes?.error && (notesRes.error.status === 404 || notesRes.error.code === 'PGRST205' || notesRes.error.code === '42P01')) {
-      (window as any).__AVERIA_NOTIFICATIONS_MISSING__ = true;
+    if (notesRes?.error) {
+      markTableUnavailableIf404('notifications', notesRes.error);
     }
     const notes = notesRes?.data ?? [];
     const list: ChatMsg[] = (mrows ?? []) as ChatMsg[];
@@ -301,7 +332,15 @@ export default function Chat() {
     });
     const t = listQuery.trim().toLowerCase();
     return out
-      .filter((c) => (filter === 'pinned' ? c.row?.pinned : filter === 'unread' ? c.unread > 0 : filter === 'vault' ? c.hasVault : !c.row?.archived))
+      .filter((c) => {
+        if (filter === 'pinned') return Boolean(c.row?.pinned);
+        if (filter === 'unread') return c.unread > 0;
+        if (filter === 'vault') return c.hasVault;
+        if (filter === 'requests') return c.row?.status === 'pending';
+        if (filter === 'work') return isJoint;
+        if (filter === 'personal') return !isJoint && !c.row?.archived;
+        return !c.row?.archived;
+      })
       .filter((c) => !t || c.name.toLowerCase().includes(t) || (c.averiaId ?? '').toLowerCase().includes(t))
       .sort((a, b) => {
         if (!!a.row?.pinned !== !!b.row?.pinned) return a.row?.pinned ? -1 : 1;
@@ -602,13 +641,11 @@ export default function Chat() {
   const sendBroadcast = async () => {
     if (!massText.trim() || !massSel.length) return;
     for (const id of massSel) await insertMsg({ content: massText.trim(), metadata: { broadcast: true } }, id);
-    if (user && !(window as any).__AVERIA_NOTIFICATIONS_MISSING__) {
+    if (user && !isTableUnavailableForSession('notifications')) {
       const { error: nErr } = await sb.from('notifications').insert(massSel.map((id) => ({
-        user_id: id, type: 'broadcast', title: 'Broadcast alert', body: massText.trim().slice(0, 160),
+        user_id: id, type: 'message', title: 'Verified broadcast', body: massText.trim().slice(0, 160), action_url: '/chat',
       })));
-      if (nErr && (nErr.status === 404 || nErr.code === 'PGRST205' || nErr.code === '42P01')) {
-        (window as any).__AVERIA_NOTIFICATIONS_MISSING__ = true;
-      }
+      if (nErr) markTableUnavailableIf404('notifications', nErr);
     }
     toast.success(`Broadcast sent to ${massSel.length} contacts`);
     setMassText(''); setMassSel([]); setMassOpen(false);
@@ -618,13 +655,11 @@ export default function Chat() {
     setPlusOpen(false);
     const { data } = isJoint
       ? await sb.from('shared_vault_items').select('id,title,content,kind').eq('workspace_id', scope.workspaceId).order('created_at', { ascending: false }).limit(20)
-      : (window as any).__AVERIA_VAULT_ITEMS_MISSING__
+      : isTableUnavailableForSession('vault_items')
         ? { data: [] }
         : await (async () => {
             const res = await sb.from('vault_items').select('id,title,content,kind').eq('user_id', user?.id).eq('environment_context', envTag).order('created_at', { ascending: false }).limit(20);
-            if (res.error && (res.error.status === 404 || res.error.code === 'PGRST205' || res.error.code === '42P01')) {
-              (window as any).__AVERIA_VAULT_ITEMS_MISSING__ = true;
-            }
+            if (res.error) markTableUnavailableIf404('vault_items', res.error);
             return res;
           })();
     setPinItems(data ?? []);
@@ -644,7 +679,62 @@ export default function Chat() {
 
   if (!user) return null;
 
-  const disappearLabel = (s?: number) => (!s ? 'Off' : s >= 604800 ? '7d' : s >= 86400 ? '24h' : `${s}s`);
+  const setReminderFromMessage = async (m: ChatMsg) => {
+    if (!user) return;
+    const due = detectDate(m.content || '') || new Date(Date.now() + 60 * 60 * 1000);
+    await pushUserNotification({
+      userId: user.id,
+      type: 'reminder',
+      title: `Reminder: ${activeName}`,
+      body: (m.content || preview(m)).slice(0, 140),
+      actionUrl: '/chat',
+      metadata: { due_at: due.toISOString(), message_id: m.id },
+    });
+    void logUserActivity({
+      userId: user.id,
+      category: 'chat',
+      action: 'reminder_created',
+      summary: `Set reminder for ${due.toLocaleString()}`,
+    });
+    toast.success(`Reminder saved for ${due.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  };
+
+  const handleSelectFilter = (k: 'all' | 'unread' | 'requests' | 'vault' | 'pinned' | 'work' | 'personal') => {
+    if (k === 'vault' && !vaultUnlocked) {
+      setVaultPinInput('');
+      setVaultPinOpen(true);
+      return;
+    }
+    setFilter(k);
+  };
+
+  const submitVaultPin = () => {
+    const saved = localStorage.getItem('averia.vault.pin') || '1234';
+    if (vaultPinInput.trim().length < 4) {
+      toast.error('Enter a 4+ digit Vault PIN');
+      return;
+    }
+    if (!localStorage.getItem('averia.vault.pin')) {
+      localStorage.setItem('averia.vault.pin', vaultPinInput.trim());
+      toast.success('Vault PIN created & unlocked');
+    } else if (vaultPinInput.trim() !== saved) {
+      toast.error('Incorrect Vault PIN');
+      return;
+    } else {
+      toast.success('Hidden Vault unlocked');
+    }
+    setVaultUnlocked(true);
+    setVaultPinOpen(false);
+    setFilter('vault');
+  };
+
+  const disappearLabel = (s?: number) => {
+    if (!s) return 'Off';
+    if (s >= 86400) return `${Math.round(s / 86400)}d`;
+    if (s >= 3600) return `${Math.round(s / 3600)}h`;
+    if (s >= 60) return `${Math.round(s / 60)}m`;
+    return `${s}s`;
+  };
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-background pt-0">
@@ -658,7 +748,17 @@ export default function Chat() {
                 {isJoint && <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-white/10 text-foreground">JOINT</span>}
               </h1>
               <div className="flex items-center gap-1.5 shrink-0">
-                <Button size="icon" variant="ghost" data-compact-pill className="h-8 w-8 rounded-full" title="Mass broadcast" onClick={() => setMassOpen(true)}>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  data-compact-pill
+                  className={`h-8 w-8 rounded-full ${panicBlur ? 'text-amber-300 bg-amber-400/15' : ''}`}
+                  title={panicBlur ? 'Disable Panic Blur (Ctrl+Shift+B)' : 'Enable Panic Blur (Ctrl+Shift+B)'}
+                  onClick={() => setPanicBlur((v) => !v)}
+                >
+                  {panicBlur ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </Button>
+                <Button size="icon" variant="ghost" data-compact-pill className="h-8 w-8 rounded-full" title="Verified broadcast" onClick={() => setMassOpen(true)}>
                   <Megaphone className="h-4 w-4" />
                 </Button>
                 <button
@@ -678,7 +778,7 @@ export default function Chat() {
                 placeholder="Search threads or Averia ID..." className="pl-8 h-9 text-xs rounded-xl bg-white/[0.05] border-white/[0.08]" />
             </div>
             <div className="flex w-full gap-1.5 overflow-x-auto scrollbar-hide">
-              {([['all', 'All'], ['unread', 'Unread'], ['vault', 'Vault'], ['pinned', 'Pinned']] as const).map(([k, label]) => {
+              {([['all', 'All'], ['unread', 'Unread'], ['requests', 'Requests'], ['pinned', 'Pinned'], ['vault', 'Vault'], ['work', 'Work'], ['personal', 'Personal']] as const).map(([k, label]) => {
                 const activeFilter = filter === k;
                 return (
                   <button
@@ -687,13 +787,14 @@ export default function Chat() {
                     data-compact-pill
                     data-active={activeFilter ? 'true' : undefined}
                     aria-pressed={activeFilter}
-                    onClick={() => setFilter(k as any)}
-                    className={`h-7 px-3 rounded-full text-[11px] whitespace-nowrap shrink-0 transition active:scale-95 ${
+                    onClick={() => handleSelectFilter(k)}
+                    className={`h-7 px-3 rounded-full text-[11px] whitespace-nowrap shrink-0 transition active:scale-95 flex items-center gap-1 ${
                       activeFilter
                         ? '!bg-white !text-black font-semibold shadow-sm'
                         : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
+                    {k === 'vault' && <Lock className="h-2.5 w-2.5" />}
                     {label}
                   </button>
                 );
@@ -735,7 +836,7 @@ export default function Chat() {
                         <UserAvatar url={c.avatar} name={c.name} size="sm" />
                       </span>
                     </div>
-                    <div className="flex-1 min-w-0">
+                    <div className={`flex-1 min-w-0 transition ${panicBlur ? 'blur-sm hover:blur-none' : ''}`}>
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[13px] font-medium truncate flex items-center gap-1">
                           {c.row?.pinned && <Pin className="h-2.5 w-2.5 text-cyan-300" />}
@@ -822,6 +923,43 @@ export default function Chat() {
                     </p>
                   </div>
 
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 rounded-full text-emerald-400 hover:bg-emerald-500/15"
+                    onClick={() => {
+                      const tid = [user.id, active].sort().join(':');
+                      void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'audio', tid);
+                    }}
+                    title="Start WebRTC Audio Call"
+                  >
+                    <Phone className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 rounded-full text-cyan-300 hover:bg-cyan-500/15"
+                    onClick={() => {
+                      const tid = [user.id, active].sort().join(':');
+                      void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'video', tid);
+                    }}
+                    title="Start WebRTC Video Call"
+                  >
+                    <Video className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 rounded-full"
+                    disabled={aiBusy}
+                    onClick={() => {
+                      const c = contacts.find((x) => x.userId === active);
+                      if (c) void summarize(c);
+                    }}
+                    title="Catch Me Up (AI Thread Summary)"
+                  >
+                    <Sparkles className="h-4 w-4 text-primary" />
+                  </Button>
                   <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setShowThreadSearch((v) => !v)} title="Search in chat">
                     <Search className="h-4 w-4" />
                   </Button>
@@ -838,10 +976,10 @@ export default function Chat() {
                         <p className="text-[10px] text-muted-foreground flex items-center gap-1.5 mb-1">
                           <Clock className="h-3 w-3" /> Self-destruct: {disappearLabel(activeRow?.disappear_seconds)}
                         </p>
-                        <div className="flex gap-1">
-                          {[['Off', 0], ['24h', 86400], ['7d', 604800]].map(([label, secs]) => (
+                        <div className="flex flex-wrap gap-1">
+                          {[['Off', 0], ['30s', 30], ['5m', 300], ['1h', 3600], ['24h', 86400]].map(([label, secs]) => (
                             <button key={label as string} onClick={() => setRowFlag(active, { disappear_seconds: secs as number })}
-                              className="px-2 py-1 rounded-full text-[11px] bg-zinc-900 hover:bg-zinc-700">{label}</button>
+                              className={`px-2 py-1 rounded-full text-[11px] transition ${activeRow?.disappear_seconds === secs ? 'bg-primary text-black font-semibold' : 'bg-zinc-900 hover:bg-zinc-700'}`}>{label}</button>
                           ))}
                         </div>
                       </div>
@@ -916,6 +1054,7 @@ export default function Chat() {
                               ))}
                               <button onClick={() => setReplyTo(m)} title="Reply" className="px-0.5"><Reply className="h-3 w-3" /></button>
                               <button onClick={() => addBookmark(m)} title="Pin as sticky note" className="px-0.5"><Bookmark className="h-3 w-3" /></button>
+                              <button onClick={() => void setReminderFromMessage(m)} title="Remind me" className="px-0.5"><AlarmClock className="h-3 w-3 text-amber-300" /></button>
                               {m.content && <button onClick={() => rephrase(m)} title="AI rephrase" className="px-0.5"><PenLine className="h-3 w-3 text-cyan-400" /></button>}
                             </div>
 
@@ -1065,7 +1204,11 @@ export default function Chat() {
                           {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                         </Button>
                       </PopoverTrigger>
-                      <PopoverContent side="top" align="start" className="w-52 p-1 z-[130]">
+                      <PopoverContent side="top" align="start" className="w-56 p-1 z-[130]">
+                        <div className="w-full flex items-center justify-between px-2.5 py-1.5 mb-1 border-b border-border/40 text-[11px]">
+                          <span className="text-muted-foreground">HD Original Quality</span>
+                          <Switch checked={hdMedia} onCheckedChange={setHdMedia} />
+                        </div>
                         {[
                           { icon: ImageIcon, label: 'Image / Video', fn: () => { setPlusOpen(false); imgInput.current?.click(); } },
                           { icon: FileText, label: 'File', fn: () => { setPlusOpen(false); fileInput.current?.click(); } },
@@ -1145,6 +1288,31 @@ export default function Chat() {
           />
         </>
       )}
+
+      {/* PIN-locked Vault Dialog */}
+      <Dialog open={vaultPinOpen} onOpenChange={setVaultPinOpen}>
+        <DialogContent className="glass-card max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><KeyRound className="h-4 w-4 text-primary" /> Hidden Vault PIN</DialogTitle>
+            <DialogDescription>
+              {typeof window !== 'undefined' && localStorage.getItem('averia.vault.pin')
+                ? 'Enter your PIN to reveal vault-locked chats.'
+                : 'Create a 4+ digit PIN to lock sensitive chats inside the Hidden Vault.'}
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            type="password"
+            inputMode="numeric"
+            value={vaultPinInput}
+            onChange={(e) => setVaultPinInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') submitVaultPin(); }}
+            placeholder="Enter 4+ digit PIN"
+            className="text-center tracking-[0.4em] font-mono bg-secondary/40"
+            autoFocus
+          />
+          <Button onClick={submitVaultPin}>Unlock Vault</Button>
+        </DialogContent>
+      </Dialog>
 
       {/* Encrypted one-time code vault */}
       <Dialog open={vaultOpen} onOpenChange={setVaultOpen}>
