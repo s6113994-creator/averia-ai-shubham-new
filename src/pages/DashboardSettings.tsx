@@ -253,19 +253,40 @@ function ProfileSection() {
         user.email?.split('@')[0] ||
         'Averia User';
 
+      const makeLocalAveriaId = () => {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let id = 'AV-';
+        for (let i = 0; i < 8; i++) {
+          id += chars[Math.floor(Math.random() * chars.length)];
+        }
+        return id;
+      };
+
       if (data) {
-        setProfile(data);
+        let resolvedAveriaId = data.averia_id;
+        if (!resolvedAveriaId || resolvedAveriaId === 'PENDING') {
+          resolvedAveriaId = makeLocalAveriaId();
+          await sb.from('profiles').update({ averia_id: resolvedAveriaId }).eq('user_id', user.id);
+        }
+        setProfile({ ...data, averia_id: resolvedAveriaId });
         setFullName(data.display_name || data.full_name || fallbackName);
         setUsername(data.username || '');
         setBio(data.bio || '');
       } else {
-        // Hydrate gracefully instead of showing a blank skeleton forever
+        const generatedId = makeLocalAveriaId();
+        await sb.from('profiles').upsert({
+          user_id: user.id,
+          email: user.email,
+          full_name: fallbackName,
+          display_name: fallbackName,
+          averia_id: generatedId,
+        }, { onConflict: 'user_id' });
         setProfile({
           full_name: fallbackName,
           display_name: fallbackName,
           username: null,
           bio: null,
-          averia_id: 'PENDING',
+          averia_id: generatedId,
           is_pro: false,
           avatar_url: (user.user_metadata as any)?.avatar_url || null,
         });

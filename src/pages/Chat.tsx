@@ -213,7 +213,9 @@ export default function Chat() {
     }
     const notes = notesRes?.data ?? [];
     const list: ChatMsg[] = (mrows ?? []) as ChatMsg[];
-    const contactRows: ContactRow[] = (cts ?? []) as ContactRow[];
+    const contactRows: ContactRow[] = ((cts ?? []) as any[])
+      .map((r) => ({ ...r, contact_id: r.contact_id || r.contact_user_id }))
+      .filter((r) => Boolean(r.contact_id));
     setMsgs(list);
     setRows(contactRows);
     setBookmarks((bms ?? []) as Bookmark[]);
@@ -222,9 +224,25 @@ export default function Chat() {
     list.forEach((m) => { ids.add(m.sender_id); ids.add(m.receiver_id); });
     ids.delete(user.id);
     if (ids.size) {
-      const { data: pr } = await supabase.from('profiles')
-        .select('user_id, full_name, display_name, avatar_url, averia_id').in('user_id', Array.from(ids));
-      setProfiles(Object.fromEntries((pr ?? []).map((p: any) => [p.user_id, p])));
+      const idArray = Array.from(ids);
+      let resolved: any[] = [];
+      try {
+        const rpcRes = await sb.rpc('get_public_profiles', { user_ids: idArray });
+        if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
+          resolved = rpcRes.data;
+        }
+      } catch {}
+      if (resolved.length === 0) {
+        const { data: pr } = await sb
+          .from('profiles')
+          .select('user_id, full_name, display_name, username, avatar_url, averia_id, online_status')
+          .in('user_id', idArray);
+        resolved = pr ?? [];
+      }
+      setProfiles((prev) => ({
+        ...prev,
+        ...Object.fromEntries(resolved.map((p: any) => [p.user_id, p])),
+      }));
     } else setProfiles({});
     setLoading(false);
   }, [user, table, isJoint, scope.workspaceId, envTag]);
@@ -320,7 +338,7 @@ export default function Chat() {
       const last = list[list.length - 1];
       return {
         userId: id,
-        name: p?.display_name || p?.full_name || 'Agent',
+        name: p?.display_name || p?.full_name || (p?.username ? `@${p.username}` : 'Averia User'),
         avatar: p?.avatar_url,
         averiaId: p?.averia_id,
         last: preview(last),
@@ -371,21 +389,64 @@ export default function Chat() {
     });
   }, [active, msgs, user, table]);
 
-  /* ---------------- send helpers ---------------- */
+  /* ---------------- send helpers (optimistic + offline notification) ---------------- */
   const insertMsg = async (payload: Partial<ChatMsg>, to?: string) => {
     const target = to ?? active;
     if (!user || !target) return;
     const secs = rowFor(target)?.disappear_seconds ?? 0;
     const meta = { ...(payload.metadata ?? {}) };
     if (secs > 0) meta.expires_at = new Date(Date.now() + secs * 1000).toISOString();
+    const tempId = `tmp-${crypto.randomUUID()}`;
+    const optimistic: ChatMsg = {
+      id: tempId,
+      sender_id: user.id,
+      receiver_id: target,
+      content: payload.content ?? '',
+      kind: payload.kind ?? 'text',
+      media_url: payload.media_url ?? null,
+      metadata: meta,
+      reply_to: to ? null : replyTo?.id ?? null,
+      read: false,
+      self_destruct: Boolean(payload.self_destruct),
+      viewed_at: null,
+      created_at: new Date().toISOString(),
+    };
+    setMsgs((prev) => [...prev, optimistic]);
+    if (!to) setReplyTo(null);
+
     const base: any = {
-      sender_id: user.id, receiver_id: target, content: '', kind: 'text',
-      reply_to: to ? null : replyTo?.id ?? null, ...payload, metadata: meta,
+      sender_id: user.id,
+      receiver_id: target,
+      content: optimistic.content,
+      kind: optimistic.kind,
+      media_url: optimistic.media_url,
+      reply_to: optimistic.reply_to,
+      self_destruct: optimistic.self_destruct,
+      metadata: meta,
     };
     if (isJoint) base.workspace_id = scope.workspaceId;
-    const { error } = await sb.from(table).insert(base);
-    if (error) { toast.error(error.message || 'Send failed'); return; }
-    if (!to) setReplyTo(null);
+
+    const { data: inserted, error } = await sb.from(table).insert(base).select().single();
+    if (error) {
+      setMsgs((prev) => prev.filter((m) => m.id !== tempId));
+      toast.error(error.message || 'Message failed to send');
+      return;
+    }
+
+    if (inserted) {
+      setMsgs((prev) => prev.map((m) => (m.id === tempId ? (inserted as ChatMsg) : m)));
+    }
+
+    // Notify recipient so offline/logged-out users see it immediately on next login
+    if (target !== user.id) {
+      void pushUserNotification({
+        userId: target,
+        type: 'message',
+        title: `New message`,
+        body: (optimistic.content || preview(optimistic)).slice(0, 140),
+        actionUrl: '/chat',
+      });
+    }
   };
 
   const send = async () => {
@@ -556,12 +617,32 @@ export default function Chat() {
   }, [translate, thread.length]);
 
   /* ---------------- contact row controls ---------------- */
+  const safeUpsertContact = async (record: Record<string, any>) => {
+    const clean = { ...record };
+    delete clean.id;
+    const up = await sb.from('chat_contacts').upsert(clean, { onConflict: 'owner_id,contact_id,environment_context' });
+    if (!up.error) return { error: null };
+
+    // Fallback if unique constraint is missing or schema differs
+    const existing = await sb
+      .from('chat_contacts')
+      .select('id')
+      .eq('owner_id', clean.owner_id)
+      .eq('contact_id', clean.contact_id)
+      .eq('environment_context', clean.environment_context)
+      .maybeSingle();
+
+    if (existing.data?.id) {
+      return sb.from('chat_contacts').update(clean).eq('id', existing.data.id);
+    }
+    return sb.from('chat_contacts').insert(clean);
+  };
+
   const setRowFlag = async (contactId: string, patch: Partial<ContactRow>) => {
     if (!user) return;
     const existing = rowFor(contactId);
     const next = { owner_id: user.id, contact_id: contactId, environment_context: envTag, ...existing, ...patch };
-    delete (next as any).id;
-    const { error } = await sb.from('chat_contacts').upsert(next, { onConflict: 'owner_id,contact_id,environment_context' });
+    const { error } = await safeUpsertContact(next);
     if (error) { toast.error(error.message); return; }
     setRows((p) => {
       const i = p.findIndex((r) => r.contact_id === contactId);
@@ -573,14 +654,18 @@ export default function Chat() {
 
   const addContact = async (p: ChatProfile) => {
     if (!user) return;
-    await sb.from('chat_contacts').upsert(
-      { owner_id: user.id, contact_id: p.user_id, environment_context: envTag },
-      { onConflict: 'owner_id,contact_id,environment_context' },
-    );
     setProfiles((prev) => ({ ...prev, [p.user_id]: p }));
     setRows((prev) => prev.some((r) => r.contact_id === p.user_id) ? prev
       : [...prev, { contact_id: p.user_id, pinned: false, muted: false, archived: false, guard: false, disappear_seconds: 0 }]);
     setActive(p.user_id);
+    const { error } = await safeUpsertContact({
+      owner_id: user.id,
+      contact_id: p.user_id,
+      environment_context: envTag,
+    });
+    if (error) {
+      console.warn('chat_contacts upsert fallback warning:', error.message);
+    }
   };
 
   const removeContact = async (id: string) => {
@@ -658,8 +743,11 @@ export default function Chat() {
       : isTableUnavailableForSession('vault_items')
         ? { data: [] }
         : await (async () => {
-            const res = await sb.from('vault_items').select('id,title,content,kind').eq('user_id', user?.id).eq('environment_context', envTag).order('created_at', { ascending: false }).limit(20);
-            if (res.error) markTableUnavailableIf404('vault_items', res.error);
+            const res = await sb.from('vault_items').select('*').eq('user_id', user?.id).order('created_at', { ascending: false }).limit(20);
+            if (res.error) {
+              markTableUnavailableIf404('vault_items', res.error);
+              return { data: [] };
+            }
             return res;
           })();
     setPinItems(data ?? []);
@@ -671,8 +759,16 @@ export default function Chat() {
     await insertMsg({ kind: 'pin', content: it.title || 'Workspace item', metadata: { note: (it.content ?? '').slice(0, 240), itemId: it.id } });
   };
 
-  const activeProfile = active ? profiles[active] : null;
-  const activeName = activeProfile?.display_name || activeProfile?.full_name || 'Agent';
+  const activeProfile: ChatProfile | null = active
+    ? profiles[active] ?? {
+        user_id: active,
+        display_name: 'Averia User',
+        full_name: 'Averia User',
+        avatar_url: null,
+        averia_id: `AV-${active.slice(0, 8).toUpperCase()}`,
+      }
+    : null;
+  const activeName = activeProfile?.display_name || activeProfile?.full_name || 'Averia User';
   const sharedVisual = thread.filter((m) => ['image', 'video'].includes(m.kind));
   const sharedVoice = thread.filter((m) => m.kind === 'voice');
   const sharedFiles = thread.filter((m) => m.kind === 'file');
@@ -904,8 +1000,8 @@ export default function Chat() {
               </div>
             ) : (
               <>
-                <header className="h-14 shrink-0 pl-14 md:pl-4 pr-3 border-b border-white/[0.06] flex flex-row items-center justify-between gap-2 bg-background/95 backdrop-blur-xl shadow-none">
-                  <Button variant="ghost" size="icon" className="md:hidden h-8 w-8" onClick={() => setActive(null)}>
+                <header className="h-14 shrink-0 px-2 md:px-4 border-b border-white/[0.06] flex flex-row items-center gap-1.5 sm:gap-2 bg-background/95 backdrop-blur-xl shadow-none overflow-hidden">
+                  <Button variant="ghost" size="icon" className="md:hidden h-8 w-8 shrink-0" onClick={() => setActive(null)} aria-label="Back to chats">
                     <ArrowLeft className="h-4 w-4" />
                   </Button>
                   <div className="relative shrink-0">
@@ -913,61 +1009,66 @@ export default function Chat() {
                       <UserAvatar url={activeProfile.avatar_url} name={activeName} size="sm" />
                     </span>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <p className="text-[13px] font-semibold truncate">{activeName}</p>
-                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-primary/15 text-primary border border-primary/25 shrink-0">{activeProfile.averia_id}</span>
+                      <span className="hidden sm:inline-block text-[9px] font-mono px-1 py-0.5 rounded bg-primary/15 text-primary border border-primary/25 shrink-0">{activeProfile.averia_id}</span>
                     </div>
-                    <p className="text-[10px] text-muted-foreground">
+                    <p className="text-[10px] text-muted-foreground truncate">
                       {typingFrom === active ? 'typing…' : online.includes(active) ? 'Online' : 'Offline'}
+                      <span className="sm:hidden font-mono text-primary/90"> · {activeProfile.averia_id}</span>
                     </p>
                   </div>
 
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 rounded-full text-emerald-400 hover:bg-emerald-500/15"
-                    onClick={() => {
-                      const tid = [user.id, active].sort().join(':');
-                      void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'audio', tid);
-                    }}
-                    title="Start WebRTC Audio Call"
-                  >
-                    <Phone className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 rounded-full text-cyan-300 hover:bg-cyan-500/15"
-                    onClick={() => {
-                      const tid = [user.id, active].sort().join(':');
-                      void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'video', tid);
-                    }}
-                    title="Start WebRTC Video Call"
-                  >
-                    <Video className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 rounded-full"
-                    disabled={aiBusy}
-                    onClick={() => {
-                      const c = contacts.find((x) => x.userId === active);
-                      if (c) void summarize(c);
-                    }}
-                    title="Catch Me Up (AI Thread Summary)"
-                  >
-                    <Sparkles className="h-4 w-4 text-primary" />
-                  </Button>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setShowThreadSearch((v) => !v)} title="Search in chat">
-                    <Search className="h-4 w-4" />
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-8 w-8"><MoreVertical className="h-4 w-4" /></Button>
-                    </DropdownMenuTrigger>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 shrink-0 rounded-full text-emerald-400 hover:bg-emerald-500/15"
+                      onClick={() => {
+                        const tid = [user.id, active].sort().join(':');
+                        void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'audio', tid);
+                      }}
+                      title="Start WebRTC Audio Call"
+                    >
+                      <Phone className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 shrink-0 rounded-full text-cyan-300 hover:bg-cyan-500/15"
+                      onClick={() => {
+                        const tid = [user.id, active].sort().join(':');
+                        void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'video', tid);
+                      }}
+                      title="Start WebRTC Video Call"
+                    >
+                      <Video className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 shrink-0 rounded-full"
+                      disabled={aiBusy}
+                      onClick={() => {
+                        const c = contacts.find((x) => x.userId === active);
+                        if (c) void summarize(c);
+                      }}
+                      title="Catch Me Up (AI Thread Summary)"
+                    >
+                      <Sparkles className="h-4 w-4 text-primary" />
+                    </Button>
+                    <Button variant="ghost" size="icon" className="hidden sm:inline-flex h-8 w-8 shrink-0" onClick={() => setShowThreadSearch((v) => !v)} title="Search in chat">
+                      <Search className="h-4 w-4" />
+                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0"><MoreVertical className="h-4 w-4" /></Button>
+                      </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="z-[130] w-56">
+                      <DropdownMenuItem onClick={() => setShowThreadSearch((v) => !v)} className="sm:hidden">
+                        <Search className="h-3.5 w-3.5 mr-2" /> Search in chat
+                      </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => setTranslate((v) => !v)}>
                         <Languages className="h-3.5 w-3.5 mr-2" /> Live translator {translate ? '· On' : '· Off'}
                       </DropdownMenuItem>
@@ -1000,6 +1101,7 @@ export default function Chat() {
                       <DropdownMenuItem onClick={() => removeContact(active)} className="text-destructive">Remove contact</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
+                  </div>
                 </header>
 
                 {/* Sticky bookmark sub-header */}
@@ -1266,7 +1368,9 @@ export default function Chat() {
         </AnimatePresence>
       </div>
 
-      <ChatAIAssistant context={thread.slice(-25).map((m) => `${m.sender_id === user.id ? 'Me' : activeName}: ${m.content || preview(m)}`).join('\n')} />
+      {!active && (
+        <ChatAIAssistant context={thread.slice(-25).map((m) => `${m.sender_id === user.id ? 'Me' : activeName}: ${m.content || preview(m)}`).join('\n')} />
+      )}
 
       <NewChatModal open={newChat} onOpenChange={setNewChat} onPick={addContact} />
 

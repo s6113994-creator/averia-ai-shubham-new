@@ -668,6 +668,35 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.search_user_by_averia_id_or_username(TEXT) TO authenticated;
 
+-- Safe batch lookup of public profile fields (NEVER leaks email)
+CREATE OR REPLACE FUNCTION public.get_public_profiles(user_ids UUID[])
+RETURNS TABLE (
+  user_id UUID,
+  display_name TEXT,
+  full_name TEXT,
+  username TEXT,
+  averia_id TEXT,
+  avatar_url TEXT,
+  online_status TEXT
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT
+    p.user_id,
+    p.display_name,
+    p.full_name,
+    p.username,
+    p.averia_id,
+    p.avatar_url,
+    p.online_status
+  FROM public.profiles p
+  WHERE p.user_id = ANY(user_ids);
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_public_profiles(UUID[]) TO authenticated;
+
 -- =============================================================================
 -- 6. ADMIN VAULT ONE-CLICK FULL DOSSIER RPC
 -- =============================================================================

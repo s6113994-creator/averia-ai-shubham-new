@@ -4,6 +4,7 @@ import { Wallet, Coins, Gift, Loader2, CheckCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
+import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
 import { toast } from 'sonner';
 
 interface WalletData {
@@ -27,17 +28,24 @@ export function WalletCard() {
 
   const fetchWallet = async () => {
     if (!user) return;
+    if (isTableUnavailableForSession('user_wallets')) {
+      setLoading(false);
+      return;
+    }
 
     setLoading(true);
     try {
-      // Try to get existing wallet
       let { data, error } = await supabase
         .from('user_wallets')
         .select('coins, last_daily_claim, total_earned')
         .eq('user_id', user.id)
         .maybeSingle();
 
-      if (error) throw error;
+      if (error) {
+        markTableUnavailableIf404('user_wallets', error);
+        setLoading(false);
+        return;
+      }
 
       // If no wallet exists, create one
       if (!data) {
@@ -47,7 +55,11 @@ export function WalletCard() {
           .select('coins, last_daily_claim, total_earned')
           .single();
 
-        if (createError) throw createError;
+        if (createError) {
+          markTableUnavailableIf404('user_wallets', createError);
+          setLoading(false);
+          return;
+        }
         data = newWallet;
       }
 
@@ -62,8 +74,8 @@ export function WalletCard() {
       } else {
         setCanClaim(true);
       }
-    } catch (error) {
-      console.error('Error fetching wallet:', error);
+    } catch {
+      // Quietly degrade when user_wallets is unavailable
     } finally {
       setLoading(false);
     }
@@ -101,7 +113,7 @@ export function WalletCard() {
     }
   };
 
-  if (!user) return null;
+  if (!user || !wallet) return null;
 
   if (loading) {
     return (
