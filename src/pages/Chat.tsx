@@ -211,7 +211,7 @@ export default function Chat() {
     if (notesRes?.error) {
       markTableUnavailableIf404('notifications', notesRes.error);
     }
-    const notes = notesRes?.data ?? [];
+    const notes = ((notesRes?.data ?? []) as any[]).filter((n) => !(n.type === 'call' && (n.read || n.is_read)));
     const list: ChatMsg[] = (mrows ?? []) as ChatMsg[];
     const contactRows: ContactRow[] = ((cts ?? []) as any[])
       .map((r) => ({ ...r, contact_id: r.contact_id || r.contact_user_id }))
@@ -255,27 +255,77 @@ export default function Chat() {
   /* ---------------- realtime: messages, contacts, bookmarks, presence, typing ---------------- */
   useEffect(() => {
     if (!user) return;
-    const ch = supabase.channel(`chat-sync-${envTag}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table }, (p: any) => {
-        const row = (p.new ?? p.old) as ChatMsg;
+    const ch = supabase.channel(`chat-sync-${user.id}-${envTag}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table }, (p: any) => {
+        const row = p.new as ChatMsg;
         if (!row) return;
         if (isJoint && (row as any).workspace_id !== scope.workspaceId) return;
         if (!isJoint && row.sender_id !== user.id && row.receiver_id !== user.id) return;
         setMsgs((prev) => {
-          if (p.eventType === 'DELETE') return prev.filter((m) => m.id !== row.id);
-          const i = prev.findIndex((m) => m.id === row.id);
-          if (i >= 0) { const c = [...prev]; c[i] = row; return c; }
+          // Deduplicate by exact ID
+          if (prev.some((m) => m.id === row.id)) return prev;
+          // Replace matching optimistic tmp-* message from same sender
+          if (row.sender_id === user.id) {
+            const tmpIdx = prev.findIndex(
+              (m) => m.id.startsWith('tmp-') && m.receiver_id === row.receiver_id && m.content === row.content
+            );
+            if (tmpIdx >= 0) {
+              const copy = [...prev];
+              copy[tmpIdx] = row;
+              return copy;
+            }
+          }
           return [...prev, row];
         });
+
+        // Auto-hydrate unknown sender profile for instant real name in sidebar
+        const peerId = row.sender_id === user.id ? row.receiver_id : row.sender_id;
+        if (peerId && peerId !== user.id) {
+          setProfiles((curr) => {
+            if (curr[peerId]) return curr;
+            void (async () => {
+              try {
+                const rpc = await sb.rpc('get_public_profiles', { user_ids: [peerId] });
+                if (!rpc.error && Array.isArray(rpc.data) && rpc.data[0]) {
+                  setProfiles((p2) => ({ ...p2, [peerId]: rpc.data[0] }));
+                }
+              } catch {}
+            })();
+            return curr;
+          });
+        }
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table }, (p: any) => {
+        const row = p.new as ChatMsg;
+        if (!row) return;
+        if (isJoint && (row as any).workspace_id !== scope.workspaceId) return;
+        if (!isJoint && row.sender_id !== user.id && row.receiver_id !== user.id) return;
+        setMsgs((prev) => {
+          const i = prev.findIndex((m) => m.id === row.id);
+          if (i >= 0) {
+            const copy = [...prev];
+            copy[i] = row;
+            return copy;
+          }
+          return [...prev, row];
+        });
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table }, (p: any) => {
+        const row = p.old as ChatMsg;
+        if (!row?.id) return;
+        setMsgs((prev) => prev.filter((m) => m.id !== row.id));
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_contacts' }, (p: any) => {
         const row = (p.new ?? p.old) as any;
         if (!row || row.owner_id !== user.id || row.environment_context !== envTag) return;
+        const normId = row.contact_id || row.contact_user_id;
+        if (!normId) return;
+        const normalized = { ...row, contact_id: normId };
         setRows((prev) => {
-          if (p.eventType === 'DELETE') return prev.filter((r) => r.contact_id !== row.contact_id);
-          const i = prev.findIndex((r) => r.contact_id === row.contact_id);
-          if (i >= 0) { const c = [...prev]; c[i] = row; return c; }
-          return [...prev, row];
+          if (p.eventType === 'DELETE') return prev.filter((r) => r.contact_id !== normId);
+          const i = prev.findIndex((r) => r.contact_id === normId);
+          if (i >= 0) { const c = [...prev]; c[i] = normalized; return c; }
+          return [...prev, normalized];
         });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_bookmarks' }, () => {
