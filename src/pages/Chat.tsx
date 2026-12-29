@@ -171,6 +171,9 @@ export default function Chat() {
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<BlobPart[]>([]);
   const typingCh = useRef<any>(null);
+  const chatBroadcastCh = useRef<any>(null);
+  const realtimeStatusLogged = useRef<Set<string>>(new Set());
+  const latestMsgAtRef = useRef<string | null>(null);
 
   useEffect(() => { if (!authLoading && !user) navigate('/auth'); }, [user, authLoading, navigate]);
 
@@ -252,48 +255,64 @@ export default function Chat() {
     loadAll();
   }, [loadAll]);
 
-  /* ---------------- realtime: messages, contacts, bookmarks, presence, typing ---------------- */
+  /* ---------------- realtime: postgres_changes + broadcast + presence + typing ---------------- */
+  const upsertIncomingMsg = useCallback((row: ChatMsg) => {
+    if (!user || !row?.id) return;
+    if (isJoint && (row as any).workspace_id !== scope.workspaceId) return;
+    if (!isJoint && row.sender_id !== user.id && row.receiver_id !== user.id) return;
+
+    setMsgs((prev) => {
+      if (prev.some((m) => m.id === row.id)) return prev;
+      if (row.sender_id === user.id) {
+        const tmpIdx = prev.findIndex(
+          (m) => m.id.startsWith('tmp-') && m.receiver_id === row.receiver_id && m.content === row.content
+        );
+        if (tmpIdx >= 0) {
+          const copy = [...prev];
+          copy[tmpIdx] = row;
+          return copy;
+        }
+      }
+      return [...prev, row];
+    });
+
+    const peerId = row.sender_id === user.id ? row.receiver_id : row.sender_id;
+    if (peerId && peerId !== user.id) {
+      setProfiles((curr) => {
+        if (curr[peerId]) return curr;
+        void (async () => {
+          try {
+            const rpc = await sb.rpc('get_public_profiles', { user_ids: [peerId] });
+            if (!rpc.error && Array.isArray(rpc.data) && rpc.data[0]) {
+              setProfiles((p2) => ({ ...p2, [peerId]: rpc.data[0] }));
+            }
+          } catch {}
+        })();
+        return curr;
+      });
+    }
+  }, [user, isJoint, scope.workspaceId]);
+
+  useEffect(() => {
+    const last = msgs[msgs.length - 1];
+    if (last?.created_at && !last.id.startsWith('tmp-')) {
+      latestMsgAtRef.current = last.created_at;
+    }
+  }, [msgs]);
+
   useEffect(() => {
     if (!user) return;
+    const logStatusOnce = (label: string, status: string) => {
+      if (!['SUBSCRIBED', 'CHANNEL_ERROR', 'TIMED_OUT'].includes(status)) return;
+      const key = `${label}:${status}`;
+      if (realtimeStatusLogged.current.has(key)) return;
+      realtimeStatusLogged.current.add(key);
+      console.info(`[Averia Realtime] ${label}: ${status}`);
+    };
+
     const ch = supabase.channel(`chat-sync-${user.id}-${envTag}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table }, (p: any) => {
-        const row = p.new as ChatMsg;
-        if (!row) return;
-        if (isJoint && (row as any).workspace_id !== scope.workspaceId) return;
-        if (!isJoint && row.sender_id !== user.id && row.receiver_id !== user.id) return;
-        setMsgs((prev) => {
-          // Deduplicate by exact ID
-          if (prev.some((m) => m.id === row.id)) return prev;
-          // Replace matching optimistic tmp-* message from same sender
-          if (row.sender_id === user.id) {
-            const tmpIdx = prev.findIndex(
-              (m) => m.id.startsWith('tmp-') && m.receiver_id === row.receiver_id && m.content === row.content
-            );
-            if (tmpIdx >= 0) {
-              const copy = [...prev];
-              copy[tmpIdx] = row;
-              return copy;
-            }
-          }
-          return [...prev, row];
-        });
-
-        // Auto-hydrate unknown sender profile for instant real name in sidebar
-        const peerId = row.sender_id === user.id ? row.receiver_id : row.sender_id;
-        if (peerId && peerId !== user.id) {
-          setProfiles((curr) => {
-            if (curr[peerId]) return curr;
-            void (async () => {
-              try {
-                const rpc = await sb.rpc('get_public_profiles', { user_ids: [peerId] });
-                if (!rpc.error && Array.isArray(rpc.data) && rpc.data[0]) {
-                  setProfiles((p2) => ({ ...p2, [peerId]: rpc.data[0] }));
-                }
-              } catch {}
-            })();
-            return curr;
-          });
-        }
+        upsertIncomingMsg(p.new as ChatMsg);
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table }, (p: any) => {
         const row = p.new as ChatMsg;
@@ -335,7 +354,15 @@ export default function Chat() {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${user.id}` }, (p: any) => {
         setBroadcasts((b) => [p.new, ...b].slice(0, 5));
       })
-      .subscribe();
+      .subscribe((status) => logStatusOnce('chat-sync', status));
+
+    // Dedicated instant broadcast channel (<100ms delivery bypassing RLS delay)
+    const bcast = supabase.channel('averia-chat-sync', { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'new_message' }, ({ payload }: any) => {
+        if (payload?.id) upsertIncomingMsg(payload as ChatMsg);
+      })
+      .subscribe((status) => logStatusOnce('averia-chat-sync', status));
+    chatBroadcastCh.current = bcast;
 
     const pres = supabase.channel('averia-presence', { config: { presence: { key: user.id } } })
       .on('presence', { event: 'sync' }, () => setOnline(Object.keys(pres.presenceState())))
@@ -351,9 +378,44 @@ export default function Chat() {
     typingCh.current = typing;
 
     return () => {
-      supabase.removeChannel(ch); supabase.removeChannel(pres); supabase.removeChannel(typing);
+      chatBroadcastCh.current = null;
+      supabase.removeChannel(ch);
+      supabase.removeChannel(bcast);
+      supabase.removeChannel(pres);
+      supabase.removeChannel(typing);
     };
-  }, [user, table, envTag, isJoint, scope.workspaceId]);
+  }, [user, table, envTag, isJoint, scope.workspaceId, upsertIncomingMsg]);
+
+  /* ---------------- 3s silent background sync while visible & thread open ---------------- */
+  useEffect(() => {
+    if (!user || !active) return;
+    let timer: number | null = null;
+
+    const syncNew = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const since = latestMsgAtRef.current;
+      let q = sb.from(table).select('*').order('created_at', { ascending: true }).limit(40);
+      if (isJoint) q = q.eq('workspace_id', scope.workspaceId);
+      if (since) q = q.gt('created_at', since);
+      const { data, error } = await q;
+      if (error || !Array.isArray(data) || data.length === 0) return;
+      (data as ChatMsg[]).forEach((row) => upsertIncomingMsg(row));
+    };
+
+    const start = () => {
+      if (timer !== null) window.clearInterval(timer);
+      if (document.visibilityState === 'visible') {
+        timer = window.setInterval(() => { void syncNew(); }, 3000);
+      }
+    };
+
+    start();
+    document.addEventListener('visibilitychange', start);
+    return () => {
+      document.removeEventListener('visibilitychange', start);
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [user, active, table, isJoint, scope.workspaceId, upsertIncomingMsg]);
 
   /* ---------------- disappearing message sweeper ---------------- */
   useEffect(() => {
@@ -485,6 +547,12 @@ export default function Chat() {
 
     if (inserted) {
       setMsgs((prev) => prev.map((m) => (m.id === tempId ? (inserted as ChatMsg) : m)));
+      // Broadcast immediately (<100ms delivery to recipient)
+      chatBroadcastCh.current?.send({
+        type: 'broadcast',
+        event: 'new_message',
+        payload: inserted,
+      });
     }
 
     // Notify recipient so offline/logged-out users see it immediately on next login
@@ -514,10 +582,15 @@ export default function Chat() {
   const upload = async (file: File, kind: 'image' | 'video' | 'file' | 'voice', extra: any = {}) => {
     if (!user) return;
     setUploading(true);
+    const toastId = toast.loading(`Uploading ${file.name}…`);
     const path = `${user.id}/${crypto.randomUUID()}-${file.name.replace(/[^\w.\-]/g, '_')}`;
     const { error } = await supabase.storage.from('chat-media').upload(path, file, { contentType: file.type });
     setUploading(false);
-    if (error) { toast.error('Upload failed: ' + error.message); return; }
+    if (error) {
+      toast.error(`Upload failed: ${error.message}`, { id: toastId });
+      return;
+    }
+    toast.success('Attachment sent', { id: toastId });
     await insertMsg({ kind, media_url: path, content: kind === 'file' ? file.name : '', metadata: { name: file.name, size: file.size, ...extra } });
   };
 

@@ -23,6 +23,17 @@ const ICE_SERVERS: RTCConfiguration = {
   ],
 };
 
+function getMediaConstraints(callType: 'audio' | 'video'): MediaStreamConstraints {
+  return {
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+    video: callType === 'video' ? { facingMode: 'user' } : false,
+  };
+}
+
 export interface CallPeer {
   userId: string;
   name: string;
@@ -63,19 +74,38 @@ const formatDuration = (sec: number) => {
 };
 
 /**
- * Lightweight Web Audio API ringtone / ringback tone controller (zero external MP3s).
- * Gracefully handles browser autoplay restrictions.
+ * Distinct Caller vs Callee tone controller:
+ * - Tries real MP3 (`/sounds/ringback.mp3` & `/sounds/ringtone.mp3`) first.
+ * - Falls back cleanly to Web Audio API telecom ringback (425 Hz, 1s on / 3s off)
+ *   or pleasant two-note mobile ringtone melody (E5 -> G5).
+ * - Triggers vibration pattern on mobile for incoming calls.
  */
 function createTonePlayer() {
   let ctx: AudioContext | null = null;
   let timer: number | null = null;
+  let vibrateTimer: number | null = null;
   let activeOscs: OscillatorNode[] = [];
+  let audioEl: HTMLAudioElement | null = null;
 
   const stop = () => {
     if (timer !== null) {
       window.clearInterval(timer);
       timer = null;
     }
+    if (vibrateTimer !== null) {
+      window.clearInterval(vibrateTimer);
+      vibrateTimer = null;
+    }
+    try { navigator.vibrate?.(0); } catch {}
+
+    if (audioEl) {
+      try {
+        audioEl.pause();
+        audioEl.currentTime = 0;
+      } catch {}
+      audioEl = null;
+    }
+
     activeOscs.forEach((o) => {
       try { o.stop(); } catch {}
     });
@@ -86,51 +116,93 @@ function createTonePlayer() {
     }
   };
 
-  const playBurst = (freqs: number[], durationSec: number, gainVal: number) => {
+  const playTone = (freq: number, startOffset: number, durationSec: number, gainVal: number) => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
       if (!ctx || ctx.state === 'closed') ctx = new AudioCtx();
       if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
 
+      const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(gainVal, ctx.currentTime + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + durationSec);
-      gain.connect(ctx.destination);
+      osc.type = 'sine';
+      osc.frequency.value = freq;
 
-      const oscs = freqs.map((f) => {
-        const osc = ctx!.createOscillator();
-        osc.type = 'sine';
-        osc.frequency.value = f;
-        osc.connect(gain);
-        osc.start();
-        osc.stop(ctx!.currentTime + durationSec + 0.02);
-        return osc;
-      });
-      activeOscs = oscs;
+      const t0 = ctx.currentTime + startOffset;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durationSec);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + durationSec + 0.03);
+      activeOscs.push(osc);
     } catch {
-      // Autoplay blocked or AudioContext unavailable — silent graceful fallback
+      // Autoplay blocked or Web Audio unavailable — silent graceful fallback
+    }
+  };
+
+  const startWebAudioRingback = () => {
+    const cycle = () => playTone(425, 0, 1.0, 0.05);
+    cycle();
+    timer = window.setInterval(cycle, 4000); // 1s on / 3s off
+  };
+
+  const startWebAudioRingtone = () => {
+    const cycle = () => {
+      // Pleasant two-note mobile melody (E5 -> G5)
+      playTone(659.25, 0.0, 0.35, 0.14);
+      playTone(783.99, 0.38, 0.45, 0.14);
+      playTone(659.25, 0.95, 0.35, 0.12);
+      playTone(783.99, 1.33, 0.5, 0.12);
+    };
+    cycle();
+    timer = window.setInterval(cycle, 3000);
+  };
+
+  const startRingback = () => {
+    stop();
+    try {
+      const el = new Audio('/sounds/ringback.mp3');
+      el.loop = true;
+      el.volume = 0.35;
+      audioEl = el;
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          audioEl = null;
+          startWebAudioRingback();
+        });
+      }
+    } catch {
+      startWebAudioRingback();
     }
   };
 
   const startRingtone = () => {
     stop();
-    const cycle = () => {
-      playBurst([440, 480], 0.9, 0.14);
-      window.setTimeout(() => {
-        if (timer !== null) playBurst([440, 480], 0.55, 0.12);
-      }, 1050);
+    const triggerVibrate = () => {
+      try { navigator.vibrate?.([400, 200, 400]); } catch {}
     };
-    cycle();
-    timer = window.setInterval(cycle, 3200);
-  };
+    triggerVibrate();
+    vibrateTimer = window.setInterval(triggerVibrate, 2400);
 
-  const startRingback = () => {
-    stop();
-    const cycle = () => playBurst([425, 450], 0.75, 0.06);
-    cycle();
-    timer = window.setInterval(cycle, 3000);
+    try {
+      const el = new Audio('/sounds/ringtone.mp3');
+      el.loop = true;
+      el.volume = 0.85;
+      audioEl = el;
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          audioEl = null;
+          startWebAudioRingtone();
+        });
+      }
+    } catch {
+      startWebAudioRingtone();
+    }
   };
 
   return { startRingtone, startRingback, stop };
@@ -153,15 +225,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const callRef = useRef<ActiveCallState | null>(null);
+  const activeCallIdRef = useRef<string | null>(null);
   const incomingOfferRef = useRef<RTCSessionDescriptionInit | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const seenIceRef = useRef<number>(0);
   const toneRef = useRef(createTonePlayer());
   const missTimerRef = useRef<number | null>(null);
+  const signalChRef = useRef<any>(null);
 
-  useEffect(() => { callRef.current = call; }, [call]);
+  useEffect(() => {
+    callRef.current = call;
+    activeCallIdRef.current = call?.sessionId ?? null;
+  }, [call]);
 
-  // Clear stuck "Incoming call" notifications automatically
   const clearCallNotifications = useCallback(async () => {
     if (!user || isTableUnavailableForSession('notifications')) return;
     try {
@@ -182,7 +258,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Hide mobile floating sidebar trigger while call overlay is active & not minimized
   useEffect(() => {
     emitSmartChromeOverlay(Boolean(call && !minimized));
     return () => {
@@ -190,7 +265,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [call, minimized]);
 
-  // Call duration timer
   useEffect(() => {
     if (!call || call.status !== 'active') {
       setDuration(0);
@@ -205,12 +279,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
     stopTonesAndTimers();
     try { pcRef.current?.close(); } catch {}
     pcRef.current = null;
+
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
+    remoteStreamRef.current?.getTracks().forEach((t) => t.stop());
     remoteStreamRef.current = null;
+
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+
     incomingOfferRef.current = null;
     pendingIceRef.current = [];
     seenIceRef.current = 0;
+    activeCallIdRef.current = null;
     setMuted(false);
     setSpeakerMuted(false);
     setCamOff(false);
@@ -220,16 +302,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' = 'ended') => {
     const active = callRef.current;
+    const sid = active?.sessionId || activeCallIdRef.current;
     cleanupMedia();
     setCall(null);
     void clearCallNotifications();
-    if (!active || isTableUnavailableForSession('call_sessions')) return;
+
+    if (sid) {
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'call_ended',
+        payload: { sessionId: sid, reason },
+      });
+    }
+
+    if (!sid || isTableUnavailableForSession('call_sessions')) return;
     const { error } = await sb
       .from('call_sessions')
       .update({ status: reason, ended_at: new Date().toISOString() })
-      .eq('id', active.sessionId);
+      .eq('id', sid);
     if (error) markTableUnavailableIf404('call_sessions', error);
-    if (user) {
+    if (user && active) {
       void logUserActivity({
         userId: user.id,
         category: 'call',
@@ -239,17 +331,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, [cleanupMedia, clearCallNotifications, user]);
 
-  // Ringing / Ringback tones + 45s auto-miss timeout
   useEffect(() => {
     if (!call || call.status !== 'ringing') {
       stopTonesAndTimers();
       return;
     }
-    if (call.direction === 'incoming') {
-      toneRef.current.startRingtone();
-    } else {
-      toneRef.current.startRingback();
-    }
+    if (call.direction === 'incoming') toneRef.current.startRingtone();
+    else toneRef.current.startRingback();
+
     missTimerRef.current = window.setTimeout(() => {
       if (callRef.current?.status === 'ringing') {
         toast.info('Call missed');
@@ -261,14 +350,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [call?.sessionId, call?.status, call?.direction, endCall, stopTonesAndTimers]);
 
   const attachStreamsToElements = useCallback(() => {
-    if (localVideoRef.current && localStreamRef.current) {
-      localVideoRef.current.srcObject = localStreamRef.current;
+    // Local video is strictly muted to prevent mic echo / loud feedback
+    if (localVideoRef.current) {
+      localVideoRef.current.muted = true;
+      if (localStreamRef.current && localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
     }
-    if (remoteVideoRef.current && remoteStreamRef.current) {
+    // Only remoteStream attaches to unmuted audio/video outputs
+    if (remoteVideoRef.current && remoteStreamRef.current && remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
       remoteVideoRef.current.srcObject = remoteStreamRef.current;
     }
     if (remoteAudioRef.current && remoteStreamRef.current) {
-      remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+        remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      }
       remoteAudioRef.current.muted = speakerMuted;
     }
   }, [speakerMuted]);
@@ -282,11 +378,65 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const queued = [...pendingIceRef.current];
     pendingIceRef.current = [];
     for (const candidate of queued) {
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch {}
+      try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
     }
   }, []);
+
+  const resolveCallerProfile = useCallback(async (callerId: string): Promise<CallPeer> => {
+    let peer: CallPeer = { userId: callerId, name: 'Incoming Caller', avatar: null, averiaId: null };
+    try {
+      const rpc = await sb.rpc('get_public_profiles', { user_ids: [callerId] });
+      const p = !rpc.error && Array.isArray(rpc.data) ? rpc.data[0] : null;
+      if (p) {
+        return {
+          userId: callerId,
+          name: p.display_name || p.full_name || (p.username ? `@${p.username}` : 'Incoming Caller'),
+          username: p.username ?? null,
+          avatar: p.avatar_url ?? null,
+          averiaId: p.averia_id ?? null,
+        };
+      }
+      const { data: prof } = await sb
+        .from('profiles')
+        .select('display_name, full_name, username, avatar_url, averia_id')
+        .eq('user_id', callerId)
+        .maybeSingle();
+      if (prof) {
+        peer = {
+          userId: callerId,
+          name: prof.display_name || prof.full_name || (prof.username ? `@${prof.username}` : 'Incoming Caller'),
+          username: prof.username ?? null,
+          avatar: prof.avatar_url ?? null,
+          averiaId: prof.averia_id ?? null,
+        };
+      }
+    } catch {}
+    return peer;
+  }, []);
+
+  const handleIncomingCallPayload = useCallback(async (row: any) => {
+    if (!user || !row?.id || row.callee_id !== user.id || row.status !== 'ringing') return;
+    // Prevent duplicate ringing for the exact same session
+    if (activeCallIdRef.current === row.id) return;
+    // Busy on another call
+    if (activeCallIdRef.current && activeCallIdRef.current !== row.id) {
+      await sb.from('call_sessions').update({ status: 'declined', ended_at: new Date().toISOString() }).eq('id', row.id);
+      return;
+    }
+
+    activeCallIdRef.current = row.id;
+    incomingOfferRef.current = row.offer ?? null;
+    const peer = await resolveCallerProfile(row.caller_id);
+
+    setCall({
+      sessionId: row.id,
+      threadId: row.thread_id,
+      peer,
+      callType: row.call_type === 'video' ? 'video' : 'audio',
+      direction: 'incoming',
+      status: 'ringing',
+    });
+  }, [resolveCallerProfile, user]);
 
   const createPeerConnection = useCallback((sessionId: string) => {
     const pc = new RTCPeerConnection(ICE_SERVERS);
@@ -328,64 +478,31 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return pc;
   }, [attachStreamsToElements, endCall, stopTonesAndTimers, user?.id]);
 
-  // Listen for incoming calls and signaling updates via Supabase Realtime
+  // Listen for calls via BOTH postgres_changes AND instant Supabase Broadcast
   useEffect(() => {
     if (!user || isTableUnavailableForSession('call_sessions')) return;
 
-    const channel = supabase
+    const signalCh = supabase
+      .channel('averia-call-signal', { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'incoming_call' }, ({ payload }: any) => {
+        void handleIncomingCallPayload(payload);
+      })
+      .on('broadcast', { event: 'call_ended' }, ({ payload }: any) => {
+        if (!payload?.sessionId || payload.sessionId !== activeCallIdRef.current) return;
+        toast.info(payload.reason === 'declined' ? 'Call declined' : 'Call ended');
+        cleanupMedia();
+        setCall(null);
+        void clearCallNotifications();
+      })
+      .subscribe();
+    signalChRef.current = signalCh;
+
+    const dbCh = supabase
       .channel(`calls-${user.id}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'call_sessions', filter: `callee_id=eq.${user.id}` },
-        async (payload) => {
-          const row = payload.new as any;
-          if (!row || row.status !== 'ringing') return;
-          if (callRef.current) {
-            await sb.from('call_sessions').update({ status: 'declined', ended_at: new Date().toISOString() }).eq('id', row.id);
-            return;
-          }
-
-          // Fetch real caller profile via safe RPC (never leaks email)
-          let peer: CallPeer = { userId: row.caller_id, name: 'Incoming Caller', avatar: null, averiaId: null };
-          try {
-            const rpc = await sb.rpc('get_public_profiles', { user_ids: [row.caller_id] });
-            const p = !rpc.error && Array.isArray(rpc.data) ? rpc.data[0] : null;
-            if (p) {
-              peer = {
-                userId: row.caller_id,
-                name: p.display_name || p.full_name || (p.username ? `@${p.username}` : 'Incoming Caller'),
-                username: p.username ?? null,
-                avatar: p.avatar_url ?? null,
-                averiaId: p.averia_id ?? null,
-              };
-            } else {
-              const { data: prof } = await sb
-                .from('profiles')
-                .select('display_name, full_name, username, avatar_url, averia_id')
-                .eq('user_id', row.caller_id)
-                .maybeSingle();
-              if (prof) {
-                peer = {
-                  userId: row.caller_id,
-                  name: prof.display_name || prof.full_name || (prof.username ? `@${prof.username}` : 'Incoming Caller'),
-                  username: prof.username ?? null,
-                  avatar: prof.avatar_url ?? null,
-                  averiaId: prof.averia_id ?? null,
-                };
-              }
-            }
-          } catch {}
-
-          incomingOfferRef.current = row.offer ?? null;
-          setCall({
-            sessionId: row.id,
-            threadId: row.thread_id,
-            peer,
-            callType: row.call_type === 'video' ? 'video' : 'audio',
-            direction: 'incoming',
-            status: 'ringing',
-          });
-        }
+        (payload) => { void handleIncomingCallPayload(payload.new); }
       )
       .on(
         'postgres_changes',
@@ -425,9 +542,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             for (const entry of slice) {
               if (entry?.from === user.id || !entry?.candidate) continue;
               if (pc.remoteDescription) {
-                try {
-                  await pc.addIceCandidate(new RTCIceCandidate(entry.candidate));
-                } catch {}
+                try { await pc.addIceCandidate(new RTCIceCandidate(entry.candidate)); } catch {}
               } else {
                 pendingIceRef.current.push(entry.candidate);
               }
@@ -438,9 +553,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       .subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
+      signalChRef.current = null;
+      supabase.removeChannel(signalCh);
+      supabase.removeChannel(dbCh);
     };
-  }, [user?.id, cleanupMedia, clearCallNotifications, flushPendingIce, stopTonesAndTimers]);
+  }, [user?.id, cleanupMedia, clearCallNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers]);
 
   const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
     if (!user) return;
@@ -448,30 +565,33 @@ export function CallProvider({ children }: { children: ReactNode }) {
       toast.error('Calling backend requires applying the latest Supabase migration.');
       return;
     }
+    // Always start from a 100% clean state for repeat calls
+    cleanupMedia();
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: callType === 'video',
-      });
+      const stream = await navigator.mediaDevices.getUserMedia(getMediaConstraints(callType));
       localStreamRef.current = stream;
 
       const tempId = crypto.randomUUID();
+      activeCallIdRef.current = tempId;
       const pc = createPeerConnection(tempId);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
+      const payloadRow = {
+        id: tempId,
+        thread_id: threadId,
+        caller_id: user.id,
+        callee_id: peer.userId,
+        call_type: callType,
+        status: 'ringing',
+        offer: { type: offer.type, sdp: offer.sdp },
+      };
+
       const { data: sessionRow, error } = await sb
         .from('call_sessions')
-        .insert({
-          id: tempId,
-          thread_id: threadId,
-          caller_id: user.id,
-          callee_id: peer.userId,
-          call_type: callType,
-          status: 'ringing',
-          offer: { type: offer.type, sdp: offer.sdp },
-        })
+        .insert(payloadRow)
         .select()
         .single();
 
@@ -484,6 +604,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
         cleanupMedia();
         return;
       }
+
+      // Broadcast instantaneously so 2nd/3rd/10th repeat calls always ring immediately
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'incoming_call',
+        payload: sessionRow ?? payloadRow,
+      });
 
       setCall({
         sessionId: sessionRow.id,
@@ -520,7 +647,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     void clearCallNotifications();
 
     try {
-      // Ensure we have the latest SDP offer before creating answer
       let offer = incomingOfferRef.current;
       if (!offer) {
         const { data: latestRow } = await sb
@@ -544,10 +670,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: active.callType === 'video',
-      });
+      const stream = await navigator.mediaDevices.getUserMedia(getMediaConstraints(active.callType));
       localStreamRef.current = stream;
 
       const pc = createPeerConnection(active.sessionId);
@@ -621,6 +744,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   return (
     <CallContext.Provider value={{ activeCall: call, startCall, endCall }}>
       {children}
+      {/* Remote-only unmuted audio output (local mic is never looped back) */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       <AnimatePresence>
@@ -657,7 +781,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-[160] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-center p-4"
           >
-            {/* Top bar */}
             <div className="absolute top-4 left-4 right-4 flex items-center justify-between z-10">
               <div className="flex items-center gap-2 text-xs text-white/80 px-3 py-1.5 rounded-full bg-white/10 backdrop-blur">
                 <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -670,7 +793,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
               )}
             </div>
 
-            {/* Video Stage / Avatar Stage */}
             {call.callType === 'video' && call.status === 'active' ? (
               <div className="relative w-full max-w-5xl aspect-video rounded-3xl overflow-hidden bg-zinc-950 border border-white/10 shadow-2xl">
                 <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
@@ -713,7 +835,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </div>
             )}
 
-            {/* Controls */}
             {call.direction === 'incoming' && call.status === 'ringing' ? (
               <div className="mt-10 flex items-center gap-10">
                 <div className="flex flex-col items-center gap-2">
