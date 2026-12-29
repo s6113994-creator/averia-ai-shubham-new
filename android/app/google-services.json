@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "195152368703",
+    "project_id": "averia-ai",
+    "storage_bucket": "averia-ai.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:195152368703:android:08bc467a51c397d1e6d48a",
+        "android_client_info": {
+          "package_name": "com.averia.ai"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB-lwCVAf8OQplmjRcNsv3TFE7CB6ATCqI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

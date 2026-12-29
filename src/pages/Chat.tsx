@@ -147,6 +147,12 @@ export default function Chat() {
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [recording, setRecording] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    file: File;
+    kind: 'image' | 'video' | 'file' | 'voice';
+    previewUrl: string | null;
+    extra?: any;
+  } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [lightbox, setLightbox] = useState<ChatMsg | null>(null);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
@@ -567,11 +573,39 @@ export default function Chat() {
     }
   };
 
+  const clearPendingAttachment = useCallback(() => {
+    setPendingAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  }, []);
+
+  const stageAttachment = (file: File, kind: 'image' | 'video' | 'file' | 'voice', extra: any = {}) => {
+    clearPendingAttachment();
+    const previewUrl = kind === 'image' || kind === 'video' ? URL.createObjectURL(file) : null;
+    setPendingAttachment({ file, kind, previewUrl, extra });
+  };
+
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
   const send = async () => {
-    if (!text.trim()) return;
-    const body = text.trim();
-    setText(''); setQuickReplies([]);
-    await insertMsg({ content: body });
+    const caption = text.trim();
+    if (!caption && !pendingAttachment) return;
+    setText('');
+    setQuickReplies([]);
+
+    if (pendingAttachment) {
+      const staged = pendingAttachment;
+      clearPendingAttachment();
+      await upload(staged.file, staged.kind, staged.extra ?? {}, caption);
+      return;
+    }
+
+    await insertMsg({ content: caption });
   };
 
   const onType = (v: string) => {
@@ -579,7 +613,7 @@ export default function Chat() {
     typingCh.current?.send({ type: 'broadcast', event: 'typing', payload: { from: user?.id, to: active } });
   };
 
-  const upload = async (file: File, kind: 'image' | 'video' | 'file' | 'voice', extra: any = {}) => {
+  const upload = async (file: File, kind: 'image' | 'video' | 'file' | 'voice', extra: any = {}, caption = '') => {
     if (!user) return;
     setUploading(true);
     const toastId = toast.loading(`Uploading ${file.name}…`);
@@ -591,10 +625,16 @@ export default function Chat() {
       return;
     }
     toast.success('Attachment sent', { id: toastId });
-    await insertMsg({ kind, media_url: path, content: kind === 'file' ? file.name : '', metadata: { name: file.name, size: file.size, ...extra } });
+    await insertMsg({
+      kind,
+      media_url: path,
+      content: caption || (kind === 'file' ? file.name : ''),
+      metadata: { name: file.name, size: file.size, ...extra },
+    });
   };
 
-  const pickMedia = (f: File) => upload(f, f.type.startsWith('video') ? 'video' : f.type.startsWith('audio') ? 'voice' : 'image');
+  const pickMedia = (f: File) =>
+    stageAttachment(f, f.type.startsWith('video') ? 'video' : f.type.startsWith('audio') ? 'voice' : 'image');
 
   const toggleRecord = async () => {
     if (recording) { recorder.current?.stop(); setRecording(false); return; }
@@ -606,7 +646,7 @@ export default function Chat() {
       mr.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunks.current, { type: 'audio/webm' });
-        await upload(new File([blob], `voice-${Date.now()}.webm`, { type: 'audio/webm' }), 'voice');
+        stageAttachment(new File([blob], `voice-${Date.now()}.webm`, { type: 'audio/webm' }), 'voice');
       };
       recorder.current = mr; mr.start(); setRecording(true); setPlusOpen(false);
       toast.info('Recording — tap stop to send');
@@ -1402,6 +1442,48 @@ export default function Chat() {
 
                 {/* composer */}
                 <div className="shrink-0 border-t border-border/60 bg-card/40 backdrop-blur px-2 py-2">
+                  {pendingAttachment && (
+                    <div className="flex items-center gap-2.5 mb-2 p-2 rounded-xl border border-primary/30 bg-primary/5">
+                      {pendingAttachment.previewUrl && pendingAttachment.kind === 'image' ? (
+                        <img
+                          src={pendingAttachment.previewUrl}
+                          alt={pendingAttachment.file.name}
+                          className="h-12 w-12 rounded-lg object-cover shrink-0 border border-white/10"
+                        />
+                      ) : pendingAttachment.previewUrl && pendingAttachment.kind === 'video' ? (
+                        <video
+                          src={pendingAttachment.previewUrl}
+                          muted
+                          className="h-12 w-12 rounded-lg object-cover shrink-0 border border-white/10 bg-black"
+                        />
+                      ) : (
+                        <div className="h-11 w-11 rounded-lg bg-secondary/70 flex items-center justify-center shrink-0">
+                          {pendingAttachment.kind === 'voice' ? (
+                            <Mic className="h-5 w-5 text-cyan-300" />
+                          ) : (
+                            <FileText className="h-5 w-5 text-primary" />
+                          )}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-medium truncate">{pendingAttachment.file.name}</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {formatFileSize(pendingAttachment.file.size)} · Ready to send (add optional caption below)
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 rounded-full shrink-0"
+                        onClick={clearPendingAttachment}
+                        aria-label="Remove attachment"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  )}
+
                   {replyTo && (
                     <div className="flex items-center gap-2 mb-1.5 px-2 py-1 rounded-lg bg-secondary/50 text-[11px]">
                       <Reply className="h-3 w-3 text-primary" />
@@ -1476,14 +1558,19 @@ export default function Chat() {
                       )}
                     </div>
 
-                    <Button size="icon" className="h-9 w-9 shrink-0 rounded-full" onClick={send} disabled={!text.trim()}>
-                      <Send className="h-4 w-4" />
+                    <Button
+                      size="icon"
+                      className="h-9 w-9 shrink-0 rounded-full"
+                      onClick={() => void send()}
+                      disabled={uploading || (!text.trim() && !pendingAttachment)}
+                    >
+                      {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                     </Button>
                   </div>
                   <input ref={imgInput} type="file" accept="image/*,video/*" hidden
                     onChange={(e) => { const f = e.target.files?.[0]; if (f) pickMedia(f); e.target.value = ''; }} />
                   <input ref={fileInput} type="file" hidden
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f, 'file'); e.target.value = ''; }} />
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) stageAttachment(f, 'file'); e.target.value = ''; }} />
                 </div>
               </>
             )}

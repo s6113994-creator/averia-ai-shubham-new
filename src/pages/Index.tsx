@@ -13,6 +13,7 @@ import {
 import { AveriaLogo } from '@/components/AveriaLogo';
 import { Button } from '@/components/ui/button';
 import { Layout } from '@/components/layout/Layout';
+import { GetAndroidAppButton } from '@/components/GetAndroidAppButton';
 import { useAuth } from '@/hooks/useAuth';
 
 export default function Index() {
@@ -114,6 +115,7 @@ export default function Index() {
                   Explore News
                 </Link>
               </Button>
+              <GetAndroidAppButton variant="hero" />
             </div>
 
             {/* Trust Indicators */}

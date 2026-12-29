@@ -18,6 +18,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { WalletCard } from '@/components/WalletCard';
+import { GetAndroidAppButton } from '@/components/GetAndroidAppButton';
 import { ContactForm } from '@/components/ContactForm';
 import { useScope } from '@/lib/scope';
 import { lockPersonalVault } from '@/components/dashboard/TripleVault';
@@ -444,6 +445,7 @@ function ProfileSection() {
       </div>
 
       <WalletCard />
+      <GetAndroidAppButton variant="card" />
 
       {scope.isJoint && peer && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 p-4 flex items-center gap-3">

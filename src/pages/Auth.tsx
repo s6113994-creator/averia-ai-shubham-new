@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/hooks/useAuth';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -76,7 +78,19 @@ export default function Auth() {
       const isLovable = window.location.hostname.includes('lovableproject.com') || window.location.hostname.includes('lovable.app');
       let error = null;
 
-      if (isLovable) {
+      if (Capacitor.isNativePlatform()) {
+        const res = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: 'com.averia.ai://login-callback',
+            skipBrowserRedirect: true,
+          },
+        });
+        error = res.error;
+        if (!error && res.data?.url) {
+          await Browser.open({ url: res.data.url });
+        }
+      } else if (isLovable) {
         const { lovable } = await import('@/integrations/lovable');
         const res = await lovable.auth.signInWithOAuth('google', {
           redirect_uri: `${window.location.origin}/news`,

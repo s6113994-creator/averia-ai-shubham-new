@@ -1,5 +1,8 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { User, Session } from '@supabase/supabase-js';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { supabase } from '@/integrations/supabase/client';
 
 interface AuthContextType {
@@ -163,9 +166,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     })();
 
+    // Native Capacitor deep-link OAuth callback (com.averia.ai://login-callback)
+    let appUrlListener: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.addListener('appUrlOpen', async (event) => {
+        const rawUrl = event?.url || '';
+        if (!rawUrl.startsWith('com.averia.ai://login-callback')) return;
+
+        try {
+          await Browser.close();
+        } catch {
+          // ignore if browser already closed
+        }
+
+        try {
+          const parsed = new URL(rawUrl);
+          const hashStr = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';
+          const hashParams = new URLSearchParams(hashStr);
+          const accessToken = hashParams.get('access_token') || parsed.searchParams.get('access_token');
+          const refreshToken = hashParams.get('refresh_token') || parsed.searchParams.get('refresh_token');
+          const code = parsed.searchParams.get('code');
+
+          if (accessToken && refreshToken) {
+            const { data, error } = await supabase.auth.setSession({
+              access_token: accessToken,
+              refresh_token: refreshToken,
+            });
+            if (!error && data?.session && mounted) {
+              setSession(data.session);
+              setUser(data.session.user ?? null);
+              setLoading(false);
+            } else if (error) {
+              console.warn('[Auth] Native setSession error:', error.message);
+            }
+          } else if (code) {
+            const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+            if (!error && data?.session && mounted) {
+              setSession(data.session);
+              setUser(data.session.user ?? null);
+              setLoading(false);
+            } else if (error) {
+              console.warn('[Auth] Native PKCE exchange error:', error.message);
+            }
+          }
+        } catch (err) {
+          console.warn('[Auth] Native deep-link parse error:', err);
+        }
+      }).then((handle) => {
+        if (!mounted) {
+          void handle.remove();
+        } else {
+          appUrlListener = handle;
+        }
+      });
+    }
+
     return () => {
       mounted = false;
       subscription.unsubscribe();
+      if (appUrlListener) {
+        void appUrlListener.remove();
+      }
     };
   }, []);
 
