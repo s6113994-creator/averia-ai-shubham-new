@@ -35,6 +35,7 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
 
     private static Ringtone activeRingtone;
     private static Vibrator activeVibrator;
+    private static PowerManager.WakeLock activeWakeLock;
 
     public static synchronized void stopRingtoneAndVibration() {
         try {
@@ -50,6 +51,13 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
             }
         } catch (Exception ignored) {}
         activeVibrator = null;
+
+        try {
+            if (activeWakeLock != null && activeWakeLock.isHeld()) {
+                activeWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        activeWakeLock = null;
     }
 
     public static void cancelCallNotification(Context context) {
@@ -154,13 +162,17 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
+                if (activeWakeLock != null && activeWakeLock.isHeld()) {
+                    activeWakeLock.release();
+                }
                 PowerManager.WakeLock wl = pm.newWakeLock(
                     PowerManager.FULL_WAKE_LOCK
                         | PowerManager.ACQUIRE_CAUSES_WAKEUP
                         | PowerManager.ON_AFTER_RELEASE,
                     "averia:incoming_call_wakelock"
                 );
-                wl.acquire(10_000L);
+                wl.acquire(45_000L);
+                activeWakeLock = wl;
             }
         } catch (Exception ignored) {}
     }

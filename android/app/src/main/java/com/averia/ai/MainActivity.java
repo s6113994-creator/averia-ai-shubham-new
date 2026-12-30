@@ -162,6 +162,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void dismissIncomingCallNotification() {
+            AveriaCallMessagingService.cancelCallNotification(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void clearPendingCallAction() {
             pendingCallActionJson = null;
         }

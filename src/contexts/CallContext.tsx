@@ -256,14 +256,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const seenIceRef = useRef<number>(0);
   const toneRef = useRef(createTonePlayer());
   const missTimerRef = useRef<number | null>(null);
-  const failTimerRef = useRef<number | null>(null);
   const iceRestartedRef = useRef<boolean>(false);
   const signalChRef = useRef<any>(null);
+  const desktopNotifRef = useRef<Notification | null>(null);
+
+  const dismissNativeAndDesktopNotifications = useCallback(() => {
+    try {
+      (window as any)?.AveriaNativeCall?.dismissIncomingCallNotification?.();
+      (window as any)?.AveriaNativeCall?.cancelIncomingCallNotification?.();
+    } catch {}
+    if (desktopNotifRef.current) {
+      try { desktopNotifRef.current.close(); } catch {}
+      desktopNotifRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     callRef.current = call;
     activeCallIdRef.current = call?.sessionId ?? null;
-  }, [call]);
+    if (!call || call.status === 'active') {
+      dismissNativeAndDesktopNotifications();
+    }
+  }, [call, dismissNativeAndDesktopNotifications]);
 
   // Share Supabase creds with native Android bridge so background Decline button updates call_sessions
   useEffect(() => {
@@ -277,10 +291,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, [session?.access_token]);
 
-  // Register native Android FCM token when running inside Capacitor
+  // Register native Android FCM token when running inside Capacitor, or request desktop Notification permission
   useEffect(() => {
-    if (user?.id) {
-      void registerNativePushToken(user.id);
+    if (!user?.id) return;
+    void registerNativePushToken(user.id);
+    if (typeof window !== 'undefined' && !(window as any)?.Capacitor?.isNativePlatform?.()) {
+      if ('Notification' in window && Notification.permission === 'default') {
+        try { void Notification.requestPermission().catch(() => {}); } catch {}
+      }
     }
   }, [user?.id]);
 
@@ -301,10 +319,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (missTimerRef.current !== null) {
       window.clearTimeout(missTimerRef.current);
       missTimerRef.current = null;
-    }
-    if (failTimerRef.current !== null) {
-      window.clearTimeout(failTimerRef.current);
-      failTimerRef.current = null;
     }
   }, []);
 
@@ -350,8 +364,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setSharing(false);
     setMinimized(false);
     setRemoteStreamVersion(0);
-    try { (window as any)?.AveriaNativeCall?.cancelIncomingCallNotification?.(); } catch {}
-  }, [stopTonesAndTimers]);
+    dismissNativeAndDesktopNotifications();
+  }, [stopTonesAndTimers, dismissNativeAndDesktopNotifications]);
 
   const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' = 'ended') => {
     const active = callRef.current;
@@ -495,6 +509,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
       direction: 'incoming',
       status: 'ringing',
     });
+
+    // Desktop background tab / minimized window OS-level call notification
+    if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        if (desktopNotifRef.current) {
+          desktopNotifRef.current.close();
+          desktopNotifRef.current = null;
+        }
+        const n = new Notification(peer.name, {
+          body: `Incoming ${row.call_type === 'video' ? 'Video' : 'Voice'} Call…`,
+          tag: 'averia-call',
+          requireInteraction: true,
+          icon: peer.avatar || '/averia-logo.png',
+        });
+        n.onclick = () => {
+          try { window.focus(); } catch {}
+          try { n.close(); } catch {}
+          desktopNotifRef.current = null;
+        };
+        desktopNotifRef.current = n;
+      } catch {}
+    }
   }, [resolveCallerProfile, user]);
 
   const createPeerConnection = useCallback((sessionId: string) => {
@@ -532,57 +568,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
       } catch {}
     };
 
-    const handleIceFailure = () => {
-      if (failTimerRef.current !== null) return;
-      // Attempt ICE restart once before scheduling final disconnect
+    const attemptSoftIceRestart = () => {
       if (!iceRestartedRef.current && pc.signalingState === 'stable') {
         iceRestartedRef.current = true;
-        try {
-          pc.restartIce?.();
-        } catch {}
+        try { pc.restartIce?.(); } catch {}
       }
-      // Only end the call if state remains failed for >15 seconds
-      failTimerRef.current = window.setTimeout(() => {
-        failTimerRef.current = null;
-        if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
-          toast.info('Call connection lost');
-          void endCall('ended');
-        }
-      }, 15000);
     };
 
+    // Never auto-end voice or video calls on transient disconnected / checking / failed ICE states.
+    // Calls ONLY end when a user explicitly presses Decline or End Call (or Supabase signals ended/declined).
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
         stopTonesAndTimers();
+        dismissNativeAndDesktopNotifications();
         iceRestartedRef.current = false;
         setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
-      } else if (pc.connectionState === 'failed') {
-        handleIceFailure();
-      } else if (pc.connectionState === 'disconnected') {
-        // Do NOT auto-end immediately on brief disconnected state; try ICE restart softly
-        if (!iceRestartedRef.current && pc.signalingState === 'stable') {
-          iceRestartedRef.current = true;
-          try { pc.restartIce?.(); } catch {}
-        }
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        attemptSoftIceRestart();
       }
     };
 
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-        if (failTimerRef.current !== null) {
-          window.clearTimeout(failTimerRef.current);
-          failTimerRef.current = null;
-        }
         iceRestartedRef.current = false;
         stopTonesAndTimers();
-      } else if (pc.iceConnectionState === 'failed') {
-        handleIceFailure();
+        dismissNativeAndDesktopNotifications();
+      } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        attemptSoftIceRestart();
       }
     };
 
     pcRef.current = pc;
     return pc;
-  }, [attachStreamsToElements, endCall, stopTonesAndTimers, user?.id]);
+  }, [attachStreamsToElements, dismissNativeAndDesktopNotifications, stopTonesAndTimers, user?.id]);
 
   // Listen for calls via BOTH postgres_changes AND instant Supabase Broadcast
   useEffect(() => {
@@ -750,6 +768,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const active = callRef.current;
     if (!active || !user) return;
     stopTonesAndTimers();
+    dismissNativeAndDesktopNotifications();
     void clearCallNotifications();
 
     try {
@@ -805,7 +824,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       toast.error(err?.message || 'Could not establish call');
       await endCall('declined');
     }
-  }, [clearCallNotifications, createPeerConnection, endCall, flushPendingIce, stopTonesAndTimers, user]);
+  }, [clearCallNotifications, createPeerConnection, dismissNativeAndDesktopNotifications, endCall, flushPendingIce, stopTonesAndTimers, user]);
 
   // Handle native Android notification action intents (Accept / Decline / Open from locked screen)
   useEffect(() => {
@@ -914,13 +933,43 @@ export function CallProvider({ children }: { children: ReactNode }) {
       {/* Remote-only unmuted audio output (local mic is never looped back) */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
+      {/* Permanently mounted remote & local <video> elements so srcObject is never dropped on layout/PiP changes */}
+      <video
+        ref={remoteVideoRef}
+        autoPlay
+        playsInline
+        muted={false}
+        controls={false}
+        poster=""
+        {...({ 'webkit-playsinline': 'true' } as any)}
+        className={`fixed inset-0 w-screen h-[100dvh] object-cover bg-black transition-opacity duration-200 ${
+          call && !minimized && call.callType === 'video' && call.status === 'active'
+            ? 'opacity-100 z-[161]'
+            : 'opacity-0 pointer-events-none -z-10'
+        }`}
+      />
+      <video
+        ref={localVideoRef}
+        autoPlay
+        muted
+        playsInline
+        controls={false}
+        poster=""
+        {...({ 'webkit-playsinline': 'true' } as any)}
+        className={`fixed top-16 right-4 w-28 h-40 sm:w-44 sm:h-28 rounded-2xl object-cover shadow-2xl border border-white/25 bg-zinc-950 -scale-x-100 transition-opacity duration-200 ${
+          call && !minimized && call.callType === 'video' && call.status === 'active'
+            ? 'opacity-100 z-[163]'
+            : 'opacity-0 pointer-events-none -z-10'
+        }`}
+      />
+
       <AnimatePresence>
         {call && minimized && (
           <motion.div
             initial={{ opacity: 0, y: 24 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 24 }}
-            className="fixed bottom-4 right-4 z-[160] flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-[#16171d]/95 border border-white/15 backdrop-blur-xl shadow-2xl"
+            className="fixed bottom-4 right-4 z-[165] flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-[#16171d]/95 border border-white/15 backdrop-blur-xl shadow-2xl"
           >
             <UserAvatar url={call.peer.avatar} name={call.peer.name} size="sm" />
             <div className="min-w-0">
@@ -935,9 +984,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
             <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full" onClick={() => setMinimized(false)}>
               <Maximize2 className="h-3.5 w-3.5" />
             </Button>
-            <Button size="icon" className="h-8 w-8 rounded-full bg-red-500 hover:bg-red-600 text-white" onClick={() => void endCall('ended')}>
+            <button
+              type="button"
+              onClick={() => void endCall('ended')}
+              aria-label="End call"
+              style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
+              className="h-8 w-8 rounded-full flex items-center justify-center shadow-lg active:scale-95 transition"
+            >
               <PhoneOff className="h-3.5 w-3.5" />
-            </Button>
+            </button>
           </motion.div>
         )}
 
@@ -946,7 +1001,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 w-screen h-[100dvh] z-[160] bg-gradient-to-br from-[#0f0b1e] via-[#0b0d17] to-[#07080d] overflow-hidden flex flex-col items-center justify-center"
+            className={`fixed inset-0 w-screen h-[100dvh] overflow-hidden flex flex-col items-center justify-center ${
+              call.callType === 'video' && call.status === 'active'
+                ? 'z-[162] bg-transparent pointer-events-none'
+                : 'z-[162] bg-gradient-to-br from-[#0f0b1e] via-[#0b0d17] to-[#07080d]'
+            }`}
           >
             {/* Ambient Averia AI glow orbs behind audio/incoming call screens */}
             {!(call.callType === 'video' && call.status === 'active') && (
@@ -956,34 +1015,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </>
             )}
 
-            {/* Full-screen edge-to-edge remote video on active video call */}
+            {/* Overlay scrims & top pill bar on active video call */}
             {call.callType === 'video' && call.status === 'active' ? (
               <>
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  muted={false}
-                  poster=""
-                  {...({ 'webkit-playsinline': 'true' } as any)}
-                  className="absolute inset-0 w-full h-full object-cover bg-black"
-                />
-                {/* Subtle gradient scrims for crisp overlay controls */}
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/85 to-transparent" />
 
-                {/* Corner self-view preview (top-right) */}
-                <video
-                  ref={localVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  poster=""
-                  {...({ 'webkit-playsinline': 'true' } as any)}
-                  className="absolute top-16 right-4 z-20 w-28 h-40 sm:w-44 sm:h-28 rounded-2xl object-cover shadow-2xl border border-white/25 bg-zinc-950 -scale-x-100"
-                />
-
-                <div className="absolute top-4 left-4 z-20 px-3.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-2 border border-white/15 shadow-lg">
+                <div className="pointer-events-auto absolute top-4 left-4 z-20 px-3.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-2 border border-white/15 shadow-lg">
                   <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
                   <span className="max-w-[140px] truncate">{call.peer.name}</span>
                   <span className="font-mono text-emerald-400">{formatDuration(duration)}</span>
@@ -1040,7 +1078,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             )}
 
             {/* Top-right actions: Fullscreen toggle (laptop/desktop) & PiP */}
-            <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
+            <div className="pointer-events-auto absolute top-4 right-4 flex items-center gap-2 z-20">
               {call.status === 'active' && (
                 <>
                   <Button
@@ -1066,15 +1104,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
             </div>
 
             {call.direction === 'incoming' && call.status === 'ringing' ? (
-              <div className="absolute bottom-14 sm:bottom-16 z-20 flex items-center gap-14">
+              <div className="pointer-events-auto absolute bottom-14 sm:bottom-16 z-20 flex items-center gap-14">
                 <div className="flex flex-col items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => void endCall('declined')}
                     aria-label="Decline call"
-                    className="h-[72px] w-[72px] rounded-full bg-red-500 hover:bg-red-400 text-white shadow-xl shadow-red-500/40 flex items-center justify-center transition active:scale-95"
+                    style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
+                    className="h-[72px] w-[72px] rounded-full shadow-xl shadow-red-500/40 flex items-center justify-center transition hover:brightness-110 active:scale-95"
                   >
-                    <PhoneOff className="h-8 w-8" />
+                    <PhoneOff className="h-8 w-8 text-white" />
                   </button>
                   <span className="text-xs text-white/90 font-semibold tracking-wide">Decline</span>
                 </div>
@@ -1084,15 +1123,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
                     type="button"
                     onClick={() => void acceptCall()}
                     aria-label="Accept call"
-                    className="h-[72px] w-[72px] rounded-full bg-emerald-500 hover:bg-emerald-400 text-white shadow-xl shadow-emerald-500/45 animate-pulse flex items-center justify-center transition active:scale-95"
+                    style={{ backgroundColor: '#10b981', color: '#ffffff' }}
+                    className="h-[72px] w-[72px] rounded-full shadow-xl shadow-emerald-500/45 animate-pulse flex items-center justify-center transition hover:brightness-110 active:scale-95"
                   >
-                    <Phone className="h-8 w-8" />
+                    <Phone className="h-8 w-8 text-white" />
                   </button>
                   <span className="text-xs text-emerald-300 font-semibold tracking-wide">Accept</span>
                 </div>
               </div>
             ) : (
-              <div className="absolute bottom-8 sm:bottom-10 z-20 flex items-center gap-3 px-5 py-3 rounded-full bg-black/50 border border-white/15 backdrop-blur-2xl shadow-2xl">
+              <div className="pointer-events-auto absolute bottom-8 sm:bottom-10 z-20 flex items-center gap-3 px-5 py-3 rounded-full bg-black/50 border border-white/15 backdrop-blur-2xl shadow-2xl">
                 <button
                   type="button"
                   onClick={toggleMute}
@@ -1133,9 +1173,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
                   type="button"
                   onClick={() => void endCall('ended')}
                   aria-label="End call"
-                  className="h-12 w-12 rounded-full bg-red-500 hover:bg-red-400 text-white shadow-lg shadow-red-500/40 flex items-center justify-center transition active:scale-95"
+                  style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
+                  className="h-12 w-12 rounded-full shadow-lg shadow-red-500/40 flex items-center justify-center transition hover:brightness-110 active:scale-95"
                 >
-                  <PhoneOff className="h-5 w-5" />
+                  <PhoneOff className="h-5 w-5 text-white" />
                 </button>
               </div>
             )}
