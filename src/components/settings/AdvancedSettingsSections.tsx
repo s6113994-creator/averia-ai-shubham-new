@@ -12,6 +12,11 @@ import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
 import { logUserActivity } from '@/lib/activityLedger';
+import {
+  listCallRecordings,
+  deleteCallRecording,
+  type SavedCallRecording,
+} from '@/lib/callRecordingsDb';
 import { toast } from 'sonner';
 
 const sb = supabase as any;
@@ -420,11 +425,27 @@ export function AIPreferencesSection() {
   );
 }
 
-// 6. Calls & Media Quality
+// 6. Calls & Media Quality + Recording Vault
 export function CallsMediaSection() {
   const { user } = useAuth();
   const defaults = { hd_uploads: true, auto_download_media: 'wifi', default_mic: '', default_camera: '' };
   const [media, setMedia] = useState(defaults);
+  const [recordings, setRecordings] = useState<SavedCallRecording[]>([]);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [playingUrl, setPlayingUrl] = useState<string | null>(null);
+
+  const loadRecordings = async () => {
+    const rows = await listCallRecordings();
+    setRecordings(rows);
+  };
+
+  useEffect(() => {
+    void loadRecordings();
+    return () => {
+      if (playingUrl) URL.revokeObjectURL(playingUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -445,13 +466,48 @@ export function CallsMediaSection() {
     }
   };
 
+  const handlePlay = (rec: SavedCallRecording) => {
+    if (playingUrl) URL.revokeObjectURL(playingUrl);
+    if (playingId === rec.id) {
+      setPlayingId(null);
+      setPlayingUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(rec.blob);
+    setPlayingId(rec.id);
+    setPlayingUrl(url);
+  };
+
+  const handleDownload = (rec: SavedCallRecording) => {
+    const url = URL.createObjectURL(rec.blob);
+    const a = document.createElement('a');
+    const ext = rec.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    a.href = url;
+    a.download = `averia-call-${rec.peerName.replace(/[^\w\-]/g, '_')}-${rec.createdAt.slice(0, 10)}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDelete = async (id: string) => {
+    if (playingId === id && playingUrl) {
+      URL.revokeObjectURL(playingUrl);
+      setPlayingId(null);
+      setPlayingUrl(null);
+    }
+    await deleteCallRecording(id);
+    setRecordings((prev) => prev.filter((r) => r.id !== id));
+    toast.success('Recording deleted');
+  };
+
   return (
     <div className="space-y-6">
       <div>
         <h2 className="font-heading text-xl font-bold flex items-center gap-2">
           <Video className="h-5 w-5 text-primary" /> Calls &amp; Media Quality
         </h2>
-        <p className="text-muted-foreground text-sm">Configure WebRTC call defaults, HD attachments, and auto-downloads.</p>
+        <p className="text-muted-foreground text-sm">Configure WebRTC call defaults, HD attachments, and local call recordings.</p>
       </div>
       <div className="grid gap-4 max-w-lg">
         <div className="rounded-xl border border-border/50 bg-secondary/25 p-4 flex items-center justify-between gap-4">
@@ -472,6 +528,60 @@ export function CallsMediaSection() {
             </SelectContent>
           </Select>
         </div>
+      </div>
+
+      {/* Call & Video Call Recording Vault */}
+      <div className="border-t border-border/40 pt-5 space-y-3 max-w-2xl">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="font-heading font-semibold text-base">Recordings</h3>
+            <p className="text-xs text-muted-foreground">Saved privately on this device (IndexedDB).</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void loadRecordings()}>
+            <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> Refresh
+          </Button>
+        </div>
+
+        {recordings.length === 0 ? (
+          <div className="rounded-xl border border-border/50 bg-secondary/20 p-6 text-center text-xs text-muted-foreground">
+            No call recordings yet. Press <strong>REC</strong> during any active call to save one.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {recordings.map((rec) => (
+              <div key={rec.id} className="rounded-xl border border-border/50 bg-secondary/25 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate">
+                      {rec.peerName} · <span className="uppercase text-[10px] text-primary">{rec.callType}</span>
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {new Date(rec.createdAt).toLocaleString()} · {rec.durationSec}s · {Math.max(1, Math.round(rec.sizeBytes / 1024))} KB
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button size="sm" variant="outline" onClick={() => handlePlay(rec)}>
+                      {playingId === rec.id ? 'Stop' : 'Play'}
+                    </Button>
+                    <Button size="icon" variant="ghost" onClick={() => handleDownload(rec)} title="Download">
+                      <Download className="h-4 w-4" />
+                    </Button>
+                    <Button size="icon" variant="ghost" className="text-muted-foreground hover:text-destructive" onClick={() => void handleDelete(rec.id)} title="Delete">
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+                {playingId === rec.id && playingUrl && (
+                  rec.callType === 'video' ? (
+                    <video src={playingUrl} controls autoPlay className="w-full max-h-64 rounded-lg bg-black" />
+                  ) : (
+                    <audio src={playingUrl} controls autoPlay className="w-full" />
+                  )
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

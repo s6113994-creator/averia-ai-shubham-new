@@ -3,13 +3,15 @@ import {
 } from 'react';
 import {
   Phone, PhoneOff, Video, VideoOff, Mic, MicOff, MonitorUp, Minimize2, Maximize2,
-  Volume2, VolumeX, Pause, Play, UserPlus,
+  Volume2, VolumeX, Pause, Play, UserPlus, PenTool, Circle, Smile, Subtitles, Signal,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { UserAvatar } from '@/components/UserAvatar';
 import { AddParticipantModal } from '@/components/chat/AddParticipantModal';
+import { CallWhiteboardOverlay, type StrokeSegment } from '@/components/call/CallWhiteboardOverlay';
 import type { ChatProfile } from '@/components/chat/NewChatModal';
+import { saveCallRecording } from '@/lib/callRecordingsDb';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
@@ -319,8 +321,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [addParticipantOpen, setAddParticipantOpen] = useState(false);
   const [conferencePeers, setConferencePeers] = useState<ConferencePeer[]>([]);
 
+  // Phase 3 states
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [remoteStroke, setRemoteStroke] = useState<StrokeSegment | null>(null);
+  const [remoteClearTick, setRemoteClearTick] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [peerRecording, setPeerRecording] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [floatingReactions, setFloatingReactions] = useState<{ id: string; emoji: string; left: number }[]>([]);
+  const [callStats, setCallStats] = useState<{ rttMs: number | null; resolution: string | null; quality: 1 | 2 | 3 }>({
+    rttMs: null,
+    resolution: null,
+    quality: 3,
+  });
+  const [dataSaver, setDataSaver] = useState(false);
+  const [captionsOn, setCaptionsOn] = useState(false);
+  const [liveCaption, setLiveCaption] = useState('');
+
   // ---- All refs declared strictly before callbacks & effects ----
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<BlobPart[]>([]);
+  const recordingStartedAtRef = useRef<number>(0);
+  const recognitionRef = useRef<any>(null);
+  const transcriptLinesRef = useRef<string[]>([]);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -479,6 +503,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
     remoteStreamsRef.current.clear();
     setConferencePeers([]);
     setAddParticipantOpen(false);
+    setWhiteboardOpen(false);
+    setReactionsOpen(false);
+    setPeerRecording(false);
+    setDataSaver(false);
+    setCaptionsOn(false);
+    setLiveCaption('');
+    setCallStats({ rttMs: null, resolution: null, quality: 3 });
+
+    // Stop active MediaRecorder if running
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try { recorderRef.current.stop(); } catch {}
+    }
+    recorderRef.current = null;
+    setRecording(false);
+
+    // Stop live SpeechRecognition if running
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch {}
+      recognitionRef.current = null;
+    }
 
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
@@ -508,6 +552,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const active = callRef.current;
     const sid = active?.sessionId || activeCallIdRef.current;
     const playToneAfter = reason === 'busy' || reason === 'missed';
+
+    // Save optional live captions transcript note card into chat thread
+    const savedTranscript = transcriptLinesRef.current.join(' ').trim();
+    transcriptLinesRef.current = [];
+    if (savedTranscript && user && active?.peer.userId) {
+      try {
+        await sb.from('user_personal_chats').insert({
+          sender_id: user.id,
+          receiver_id: active.peer.userId,
+          content: `📝 Call Transcript (${active.peer.name}):\n${savedTranscript.slice(0, 1500)}`,
+          kind: 'text',
+        });
+        toast.success('Call transcript saved to chat');
+      } catch {}
+    }
 
     cleanupMedia(playToneAfter);
     setCall(null);
@@ -1103,6 +1162,32 @@ export function CallProvider({ children }: { children: ReactNode }) {
           lastPeerHeartbeatRef.current = Date.now();
         }
       })
+      .on('broadcast', { event: 'whiteboard_stroke' }, ({ payload }: any) => {
+        if (payload?.sessionId === activeCallIdRef.current && payload?.segment) {
+          setWhiteboardOpen(true);
+          setRemoteStroke(payload.segment as StrokeSegment);
+        }
+      })
+      .on('broadcast', { event: 'whiteboard_clear' }, ({ payload }: any) => {
+        if (payload?.sessionId === activeCallIdRef.current) {
+          setRemoteClearTick((t) => t + 1);
+        }
+      })
+      .on('broadcast', { event: 'rec_status' }, ({ payload }: any) => {
+        if (payload?.sessionId === activeCallIdRef.current) {
+          setPeerRecording(Boolean(payload.recording));
+        }
+      })
+      .on('broadcast', { event: 'call_reaction' }, ({ payload }: any) => {
+        if (payload?.sessionId === activeCallIdRef.current && payload?.emoji) {
+          const rid = `${Date.now()}-${Math.random()}`;
+          const left = 18 + Math.floor(Math.random() * 64);
+          setFloatingReactions((prev) => [...prev, { id: rid, emoji: String(payload.emoji), left }]);
+          window.setTimeout(() => {
+            setFloatingReactions((prev) => prev.filter((r) => r.id !== rid));
+          }, 2200);
+        }
+      })
       .on('broadcast', { event: 'call_ended' }, ({ payload }: any) => {
         if (!payload?.sessionId || payload.sessionId !== activeCallIdRef.current) return;
         const reason = payload.reason || 'ended';
@@ -1266,6 +1351,173 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [user, endCall, resolveCallerProfile, acceptCall, dismissNativeAndDesktopNotifications]);
 
+  // Poll pc.getStats() every 3s for real-time ping ms, resolution & signal bars
+  useEffect(() => {
+    if (!call || call.status !== 'active') return;
+    const id = window.setInterval(async () => {
+      const pc = pcRef.current;
+      if (!pc || typeof pc.getStats !== 'function') return;
+      try {
+        const stats = await pc.getStats();
+        let rttMs: number | null = null;
+        let resolution: string | null = null;
+        stats.forEach((report: any) => {
+          if (report.type === 'candidate-pair' && report.state === 'succeeded' && typeof report.currentRoundTripTime === 'number') {
+            rttMs = Math.round(report.currentRoundTripTime * 1000);
+          }
+          if (report.type === 'inbound-rtp' && report.kind === 'video' && report.frameHeight) {
+            resolution = `${report.frameHeight}p`;
+          }
+        });
+        const quality: 1 | 2 | 3 = rttMs === null ? 3 : rttMs < 120 ? 3 : rttMs < 280 ? 2 : 1;
+        setCallStats({ rttMs, resolution, quality });
+      } catch {}
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [call?.sessionId, call?.status]);
+
+  // Optional live captions via Web Speech API (OFF by default)
+  useEffect(() => {
+    if (!captionsOn || !call || call.status !== 'active') {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop(); } catch {}
+        recognitionRef.current = null;
+      }
+      return;
+    }
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      toast.info('Live captions not supported on this browser');
+      setCaptionsOn(false);
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+      rec.onresult = (event: any) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const textChunk = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            transcriptLinesRef.current.push(textChunk.trim());
+          } else {
+            interim += textChunk;
+          }
+        }
+        setLiveCaption(interim || transcriptLinesRef.current[transcriptLinesRef.current.length - 1] || '');
+      };
+      rec.start();
+      recognitionRef.current = rec;
+    } catch {
+      setCaptionsOn(false);
+    }
+    return () => {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop(); } catch {}
+        recognitionRef.current = null;
+      }
+    };
+  }, [captionsOn, call?.sessionId, call?.status]);
+
+  const sendReaction = (emoji: string) => {
+    setReactionsOpen(false);
+    const rid = `${Date.now()}-${Math.random()}`;
+    const left = 18 + Math.floor(Math.random() * 64);
+    setFloatingReactions((prev) => [...prev, { id: rid, emoji, left }]);
+    window.setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== rid));
+    }, 2200);
+    if (activeCallIdRef.current) {
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'call_reaction',
+        payload: { sessionId: activeCallIdRef.current, emoji },
+      });
+    }
+  };
+
+  const toggleRecording = () => {
+    const active = callRef.current;
+    if (!active) return;
+
+    if (recording) {
+      try { recorderRef.current?.stop(); } catch {}
+      setRecording(false);
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'rec_status',
+        payload: { sessionId: active.sessionId, recording: false },
+      });
+      return;
+    }
+
+    const stream = remoteStreamRef.current?.getTracks().length
+      ? remoteStreamRef.current
+      : localStreamRef.current;
+    if (!stream || typeof MediaRecorder === 'undefined') {
+      toast.error('Recording unavailable on this device');
+      return;
+    }
+    try {
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? 'video/webm;codecs=vp8,opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recordedChunksRef.current = [];
+      recordingStartedAtRef.current = Date.now();
+      mr.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordedChunksRef.current.push(e.data);
+      };
+      mr.onstop = async () => {
+        const type = mr.mimeType || 'audio/webm';
+        const blob = new Blob(recordedChunksRef.current, { type });
+        const durationSec = Math.max(1, Math.round((Date.now() - recordingStartedAtRef.current) / 1000));
+        if (blob.size > 0) {
+          try {
+            await saveCallRecording({
+              id: crypto.randomUUID(),
+              peerName: active.peer.name,
+              callType: active.callType,
+              durationSec,
+              createdAt: new Date().toISOString(),
+              mimeType: type,
+              sizeBytes: blob.size,
+              blob,
+            });
+            toast.success('Recording saved to Settings → Calls & Media Quality');
+          } catch {
+            toast.error('Could not save recording locally');
+          }
+        }
+      };
+      mr.start(1000);
+      recorderRef.current = mr;
+      setRecording(true);
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'rec_status',
+        payload: { sessionId: active.sessionId, recording: true },
+      });
+      toast.info('Recording started');
+    } catch {
+      toast.error('Failed to start recording');
+    }
+  };
+
+  const toggleDataSaver = async () => {
+    const next = !dataSaver;
+    setDataSaver(next);
+    localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = !next && !camOff; });
+    if (pcRef.current) {
+      await applyVideoBitrateCap(pcRef.current, next ? 120_000 : 1_500_000);
+    }
+    toast.info(next ? 'Data Saver Audio enabled' : 'HD Video restored');
+  };
+
   const toggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
@@ -1334,6 +1586,48 @@ export function CallProvider({ children }: { children: ReactNode }) {
         excludeIds={activeExcludeIds}
         onInvite={inviteParticipant}
       />
+
+      {/* In-Call Collaborative Live Sketch / Whiteboard Overlay */}
+      <CallWhiteboardOverlay
+        open={whiteboardOpen && Boolean(call && call.status === 'active')}
+        onClose={() => setWhiteboardOpen(false)}
+        remoteStroke={remoteStroke}
+        remoteClearTick={remoteClearTick}
+        onStroke={(segment) => {
+          if (activeCallIdRef.current) {
+            signalChRef.current?.send({
+              type: 'broadcast',
+              event: 'whiteboard_stroke',
+              payload: { sessionId: activeCallIdRef.current, segment },
+            });
+          }
+        }}
+        onClear={() => {
+          if (activeCallIdRef.current) {
+            signalChRef.current?.send({
+              type: 'broadcast',
+              event: 'whiteboard_clear',
+              payload: { sessionId: activeCallIdRef.current },
+            });
+          }
+        }}
+      />
+
+      {/* Floating Emoji Reaction Bursts */}
+      <div className="pointer-events-none fixed inset-0 z-[170] overflow-hidden">
+        {floatingReactions.map((r) => (
+          <motion.div
+            key={r.id}
+            initial={{ opacity: 1, y: '78vh', scale: 0.9 }}
+            animate={{ opacity: 0, y: '18vh', scale: 1.5 }}
+            transition={{ duration: 2.0, ease: 'easeOut' }}
+            style={{ left: `${r.left}%` }}
+            className="absolute text-4xl drop-shadow-lg"
+          >
+            {r.emoji}
+          </motion.div>
+        ))}
+      </div>
 
       {/* Dedicated permanently mounted remote-only audio element for crystal clear voice */}
       <audio ref={remoteAudioRef} autoPlay playsInline muted={false} className="hidden" />
@@ -1464,11 +1758,38 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/85 to-transparent" />
 
-                <div className="pointer-events-auto absolute top-4 left-4 z-20 px-3.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-2 border border-white/15 shadow-lg">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="max-w-[140px] truncate">{call.peer.name}</span>
-                  <span className="font-mono text-emerald-400">{formatDuration(duration)}</span>
+                <div className="pointer-events-auto absolute top-4 left-4 z-20 flex flex-wrap items-center gap-2">
+                  <div className="px-3.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-2 border border-white/15 shadow-lg">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="max-w-[130px] truncate">{call.peer.name}</span>
+                    <span className="font-mono text-emerald-400">{formatDuration(duration)}</span>
+                  </div>
+                  {(recording || peerRecording) && (
+                    <div className="px-2.5 py-1 rounded-full bg-red-600/85 text-white text-[10px] font-bold flex items-center gap-1.5 animate-pulse">
+                      <Circle className="h-2.5 w-2.5 fill-white" /> REC
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void toggleDataSaver()}
+                    title="Toggle Data Saver Audio"
+                    className={`px-2.5 py-1 rounded-full backdrop-blur-md text-[10px] font-mono border flex items-center gap-1 transition ${
+                      dataSaver ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'bg-black/50 border-white/15 text-white/85'
+                    }`}
+                  >
+                    <Signal className={`h-3 w-3 ${callStats.quality === 3 ? 'text-emerald-400' : callStats.quality === 2 ? 'text-amber-400' : 'text-red-400'}`} />
+                    {callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'Live'}
+                    {callStats.resolution && !dataSaver ? ` · ${callStats.resolution}` : ''}
+                    {dataSaver ? ' · Audio Saver' : ''}
+                  </button>
                 </div>
+
+                {/* Live Captions Bar (only when toggled ON) */}
+                {captionsOn && liveCaption && (
+                  <div className="pointer-events-none absolute bottom-28 left-1/2 -translate-x-1/2 z-20 max-w-[85vw] sm:max-w-lg px-4 py-2 rounded-xl bg-black/70 backdrop-blur-md text-xs text-white text-center border border-white/10">
+                    {liveCaption}
+                  </div>
+                )}
               </>
             ) : (
               <div className="relative z-10 flex flex-col items-center text-center space-y-5 px-6">
@@ -1629,6 +1950,58 @@ export function CallProvider({ children }: { children: ReactNode }) {
                   >
                     <MonitorUp className="h-5 w-5" />
                   </button>
+                )}
+                {call.status === 'active' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setWhiteboardOpen((v) => !v)}
+                      title="Live Sketch Whiteboard"
+                      className={`h-10 w-10 rounded-full flex items-center justify-center transition ${whiteboardOpen ? 'bg-cyan-400 text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                    >
+                      <PenTool className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleRecording}
+                      title={recording ? 'Stop Recording' : 'Record Call'}
+                      className={`h-10 w-10 rounded-full flex items-center justify-center transition ${recording ? 'bg-red-600 text-white animate-pulse' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                    >
+                      <Circle className={`h-4 w-4 ${recording ? 'fill-white' : 'text-red-400'}`} />
+                    </button>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setReactionsOpen((v) => !v)}
+                        title="Send Live Reaction"
+                        className="h-10 w-10 rounded-full flex items-center justify-center bg-white/15 hover:bg-white/25 text-white transition"
+                      >
+                        <Smile className="h-4 w-4" />
+                      </button>
+                      {reactionsOpen && (
+                        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/85 border border-white/15 backdrop-blur-xl shadow-2xl">
+                          {['👍', '❤️', '😂', '🔥'].map((emoji) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => sendReaction(emoji)}
+                              className="text-xl hover:scale-125 transition px-1"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCaptionsOn((v) => !v)}
+                      title={captionsOn ? 'Disable Live Captions' : 'Enable Live Captions'}
+                      className={`h-10 w-10 rounded-full flex items-center justify-center transition ${captionsOn ? 'bg-primary text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                    >
+                      <Subtitles className="h-4 w-4" />
+                    </button>
+                  </>
                 )}
                 {call.status !== 'ringing' && (
                   <button
