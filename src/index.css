@@ -10,6 +10,18 @@ html { font-size: 15.5px; height: 100%; background: hsl(var(--background)); }
 body, #root { min-height: 100%; }
 body { line-height: 1.55; -webkit-font-smoothing: antialiased; }
 
+/* Hide Android WebView default video play overlay triangle on WebRTC call videos */
+video::-webkit-media-controls,
+video::-webkit-media-controls-enclosure,
+video::-webkit-media-controls-panel,
+video::-webkit-media-controls-play-button,
+video::-webkit-media-controls-start-playback-button {
+  display: none !important;
+  -webkit-appearance: none;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 /* Global tactile depth: consistent press feedback without changing the palette. */
 button, a[href], [role="button"], [role="tab"], .glass-card {
   transition-property: transform, box-shadow, opacity, background-color, border-color, color;

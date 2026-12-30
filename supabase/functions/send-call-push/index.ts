@@ -157,10 +157,9 @@ Deno.serve(async (req) => {
     const fcmPayload = {
       message: {
         token: fcmToken,
-        notification: {
-          title: callerName,
-          body: `Incoming ${callType === 'video' ? 'video' : 'voice'} call…`,
-        },
+        // Data-only high-priority payload ensures AveriaCallMessagingService.onMessageReceived()
+        // always runs on Android (app closed, background, or locked) to show the custom
+        // Accept / Decline call notification with fullScreenIntent.
         data: {
           type: 'incoming_call',
           session_id: String(sessionId),
@@ -176,16 +175,6 @@ Deno.serve(async (req) => {
           priority: 'high',
           ttl: '45s',
           direct_boot_ok: true,
-          notification: {
-            channel_id: 'incoming_calls',
-            sound: 'default',
-            default_vibrate_timings: false,
-            vibrate_timings: ['0s', '0.6s', '0.25s', '0.6s'],
-            notification_priority: 'PRIORITY_MAX',
-            visibility: 'PUBLIC',
-            click_action: 'android.intent.action.MAIN',
-            tag: `call-${sessionId}`,
-          },
         },
       },
     };

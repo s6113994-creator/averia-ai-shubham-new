@@ -35,6 +35,25 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Native high-priority FCM service for incoming call popups & full-screen wake-up -->
+        <service
+            android:name=".AveriaCallMessagingService"
+            android:exported="false">
+            <intent-filter android:priority="1000">
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Handles Red Decline & Silence notification actions -->
+        <receiver
+            android:name=".CallActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.averia.ai.ACTION_CALL_DECLINE" />
+                <action android:name="com.averia.ai.ACTION_CALL_SILENCE" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Permissions -->

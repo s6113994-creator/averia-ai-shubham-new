@@ -16,20 +16,27 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import java.util.ArrayList;
 import java.util.List;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
     public static final String INCOMING_CALL_CHANNEL_ID = "incoming_calls";
+    public static final String PREFS_NAME = "averia_prefs";
     private static final int REQUEST_CALL_PERMISSIONS = 1042;
-    private static final String PREFS_NAME = "averia_prefs";
     private static final String KEY_BATTERY_PROMPTED = "battery_opt_prompted";
+
+    private JSONObject pendingCallActionJson = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -48,9 +55,116 @@ public class MainActivity extends BridgeActivity {
             );
         }
 
+        configureWebView();
         createIncomingCallsChannel();
         requestEssentialPermissions();
         requestIgnoreBatteryOptimizationsOnce();
+        handleCallIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleCallIntent(intent);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        configureWebView();
+        flushPendingCallAction();
+    }
+
+    /**
+     * Pressing hardware Volume Up/Down ONLY silences ringtone/vibration
+     * and NEVER cancels or ends the active/incoming call.
+     */
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            AveriaCallMessagingService.stopRingtoneAndVibration();
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView() {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                WebSettings settings = webView.getSettings();
+                settings.setMediaPlaybackRequiresUserGesture(false);
+                webView.addJavascriptInterface(new NativeCallBridge(), "AveriaNativeCall");
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void handleCallIntent(Intent intent) {
+        if (intent == null) return;
+        String callAction = intent.getStringExtra("call_action");
+        if (callAction == null || callAction.isEmpty()) return;
+
+        // Always silence native ringtone when opening or accepting from notification
+        if ("accept".equals(callAction) || "decline".equals(callAction)) {
+            AveriaCallMessagingService.cancelCallNotification(this);
+        } else {
+            AveriaCallMessagingService.stopRingtoneAndVibration();
+        }
+
+        try {
+            JSONObject json = new JSONObject();
+            json.put("action", callAction);
+            json.put("session_id", intent.getStringExtra("session_id"));
+            json.put("thread_id", intent.getStringExtra("thread_id"));
+            json.put("caller_id", intent.getStringExtra("caller_id"));
+            json.put("caller_name", intent.getStringExtra("caller_name"));
+            json.put("caller_averia_id", intent.getStringExtra("caller_averia_id"));
+            json.put("call_type", intent.getStringExtra("call_type"));
+            pendingCallActionJson = json;
+            flushPendingCallAction();
+        } catch (Exception ignored) {}
+    }
+
+    private void flushPendingCallAction() {
+        if (pendingCallActionJson == null) return;
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                final String payload = pendingCallActionJson.toString();
+                WebView webView = getBridge().getWebView();
+                webView.post(() -> {
+                    String js = "window.__AVERIA_PENDING_CALL_ACTION__ = " + payload + ";"
+                        + "window.dispatchEvent(new CustomEvent('averia:native-call-action', { detail: " + payload + " }));";
+                    webView.evaluateJavascript(js, null);
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * JS bridge so the web app can cache Supabase credentials for background Decline PATCH requests
+     * and consume/cancel pending call notifications cleanly.
+     */
+    private class NativeCallBridge {
+        @JavascriptInterface
+        public void setSupabaseCredentials(String url, String anonKey, String accessToken) {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            prefs.edit()
+                .putString("supabase_url", url != null ? url : "")
+                .putString("supabase_anon_key", anonKey != null ? anonKey : "")
+                .putString("supabase_access_token", accessToken != null ? accessToken : "")
+                .apply();
+        }
+
+        @JavascriptInterface
+        public void cancelIncomingCallNotification() {
+            AveriaCallMessagingService.cancelCallNotification(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void clearPendingCallAction() {
+            pendingCallActionJson = null;
+        }
     }
 
     private void createIncomingCallsChannel() {
