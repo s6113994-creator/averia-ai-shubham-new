@@ -3,7 +3,7 @@ import {
 } from 'react';
 import {
   Phone, PhoneOff, Video, VideoOff, Mic, MicOff, MonitorUp, Minimize2, Maximize2,
-  Volume2, VolumeX,
+  Volume2, VolumeX, Pause, Play,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from '@/components/ui/button';
@@ -22,8 +22,24 @@ const ICE_SERVERS: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:global.stun.twilio.com:3478' },
+    // Public TURN relay servers for reliable 4G mobile <-> Wi-Fi laptop NAT traversal
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
-  iceCandidatePoolSize: 4,
+  iceCandidatePoolSize: 6,
 };
 
 function getMediaConstraints(callType: 'audio' | 'video'): MediaStreamConstraints {
@@ -33,8 +49,31 @@ function getMediaConstraints(callType: 'audio' | 'video'): MediaStreamConstraint
       noiseSuppression: true,
       autoGainControl: true,
     },
-    video: callType === 'video' ? { facingMode: 'user' } : false,
+    video:
+      callType === 'video'
+        ? {
+            facingMode: 'user',
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30 },
+          }
+        : false,
   };
+}
+
+async function applyVideoBitrateCap(pc: RTCPeerConnection, maxBitrate = 1_500_000) {
+  try {
+    const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+    if (!sender || typeof sender.getParameters !== 'function') return;
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    params.encodings[0].maxBitrate = maxBitrate;
+    await sender.setParameters(params);
+  } catch {
+    // Browser may restrict setParameters until negotiation finishes
+  }
 }
 
 export interface CallPeer {
@@ -51,13 +90,13 @@ interface ActiveCallState {
   peer: CallPeer;
   callType: 'audio' | 'video';
   direction: 'outgoing' | 'incoming';
-  status: 'ringing' | 'active';
+  status: 'ringing' | 'active' | 'on_hold';
 }
 
 interface CallContextValue {
   activeCall: ActiveCallState | null;
   startCall: (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => Promise<void>;
-  endCall: (reason?: 'ended' | 'declined' | 'missed') => Promise<void>;
+  endCall: (reason?: 'ended' | 'declined' | 'missed' | 'busy') => Promise<void>;
 }
 
 const CallContext = createContext<CallContextValue>({
@@ -77,11 +116,11 @@ const formatDuration = (sec: number) => {
 };
 
 /**
- * Distinct Caller vs Callee tone controller:
- * - Tries real MP3 (`/sounds/ringback.mp3` & `/sounds/ringtone.mp3`) first.
- * - Falls back cleanly to Web Audio API telecom ringback (425 Hz, 1s on / 3s off)
- *   or pleasant two-note mobile ringtone melody (E5 -> G5).
- * - Triggers vibration pattern on mobile for incoming calls.
+ * Singleton tone controller (guarantees ONLY ONE ringtone/tone instance plays at a time):
+ * - Outgoing Caller: soft `/sounds/ringback.mp3` or Web Audio 425 Hz telecom ringback
+ * - Incoming Callee: loud `/sounds/ringtone.mp3` (vol 1.0) or crisp harmonic bell melody + vibrate
+ * - Busy tone: short rapid 480/620 Hz beeps
+ * - Unavailable tone: subtle descending 3-tone chime
  */
 function createTonePlayer() {
   let ctx: AudioContext | null = null;
@@ -89,8 +128,10 @@ function createTonePlayer() {
   let vibrateTimer: number | null = null;
   let activeOscs: OscillatorNode[] = [];
   let audioEl: HTMLAudioElement | null = null;
+  let activeMode: 'none' | 'ringtone' | 'ringback' | 'busy' | 'unavailable' = 'none';
 
   const stop = () => {
+    activeMode = 'none';
     if (timer !== null) {
       window.clearInterval(timer);
       timer = null;
@@ -105,6 +146,7 @@ function createTonePlayer() {
       try {
         audioEl.pause();
         audioEl.currentTime = 0;
+        audioEl.src = '';
       } catch {}
       audioEl = null;
     }
@@ -113,6 +155,7 @@ function createTonePlayer() {
       try { o.stop(); } catch {}
     });
     activeOscs = [];
+
     if (ctx) {
       try { void ctx.close(); } catch {}
       ctx = null;
@@ -142,19 +185,20 @@ function createTonePlayer() {
       osc.stop(t0 + durationSec + 0.03);
       activeOscs.push(osc);
     } catch {
-      // Autoplay blocked or Web Audio unavailable — silent graceful fallback
+      // Autoplay blocked or Web Audio unavailable
     }
   };
 
   const startWebAudioRingback = () => {
+    if (activeMode !== 'ringback') return;
     const cycle = () => playTone(425, 0, 1.0, 0.04);
     cycle();
-    timer = window.setInterval(cycle, 4000); // 1s on / 3s off
+    timer = window.setInterval(cycle, 4000);
   };
 
   const startWebAudioRingtone = () => {
+    if (activeMode !== 'ringtone') return;
     const cycle = () => {
-      // Crisp high-volume harmonic bell melody audible from across the room
       playTone(880, 0.0, 0.35, 1.0);
       playTone(1174.66, 0.0, 0.35, 0.5);
       playTone(1046.5, 0.38, 0.4, 1.0);
@@ -167,7 +211,9 @@ function createTonePlayer() {
   };
 
   const startRingback = () => {
+    if (activeMode === 'ringback') return;
     stop();
+    activeMode = 'ringback';
     try {
       const el = new Audio('/sounds/ringback.mp3');
       el.loop = true;
@@ -176,8 +222,10 @@ function createTonePlayer() {
       const p = el.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
-          audioEl = null;
-          startWebAudioRingback();
+          if (activeMode === 'ringback') {
+            audioEl = null;
+            startWebAudioRingback();
+          }
         });
       }
     } catch {
@@ -186,7 +234,9 @@ function createTonePlayer() {
   };
 
   const startRingtone = () => {
+    if (activeMode === 'ringtone') return;
     stop();
+    activeMode = 'ringtone';
     const triggerVibrate = () => {
       try { navigator.vibrate?.([600, 250, 600]); } catch {}
     };
@@ -201,8 +251,10 @@ function createTonePlayer() {
       const p = el.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
-          audioEl = null;
-          startWebAudioRingtone();
+          if (activeMode === 'ringtone') {
+            audioEl = null;
+            startWebAudioRingtone();
+          }
         });
       }
     } catch {
@@ -210,7 +262,31 @@ function createTonePlayer() {
     }
   };
 
-  return { startRingtone, startRingback, stop };
+  const playBusyTone = () => {
+    stop();
+    activeMode = 'busy';
+    for (let i = 0; i < 3; i++) {
+      const off = i * 0.7;
+      playTone(480, off, 0.35, 0.14);
+      playTone(620, off, 0.35, 0.14);
+    }
+    window.setTimeout(() => {
+      if (activeMode === 'busy') stop();
+    }, 2300);
+  };
+
+  const playUnavailableTone = () => {
+    stop();
+    activeMode = 'unavailable';
+    playTone(587.33, 0.0, 0.25, 0.1);
+    playTone(440.0, 0.26, 0.25, 0.1);
+    playTone(329.63, 0.52, 0.38, 0.1);
+    window.setTimeout(() => {
+      if (activeMode === 'unavailable') stop();
+    }, 1100);
+  };
+
+  return { startRingtone, startRingback, playBusyTone, playUnavailableTone, stop };
 }
 
 export function CallProvider({ children }: { children: ReactNode }) {
@@ -224,25 +300,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [duration, setDuration] = useState(0);
   const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
+  const [hasRemoteVideoFrame, setHasRemoteVideoFrame] = useState(false);
 
-  useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
-  }, []);
-
-  const toggleFullscreen = async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
-      }
-    } catch {
-      // Fullscreen unsupported or blocked
-    }
-  };
-
+  // ---- All refs declared strictly before callbacks & effects ----
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
@@ -256,10 +316,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const seenIceRef = useRef<number>(0);
   const toneRef = useRef(createTonePlayer());
   const missTimerRef = useRef<number | null>(null);
+  const heartbeatSendTimerRef = useRef<number | null>(null);
+  const heartbeatCheckTimerRef = useRef<number | null>(null);
+  const lastPeerHeartbeatRef = useRef<number>(Date.now());
   const iceRestartedRef = useRef<boolean>(false);
   const signalChRef = useRef<any>(null);
   const desktopNotifRef = useRef<Notification | null>(null);
+  const accessTokenRef = useRef<string>('');
+  const pendingNativeConsumedRef = useRef<boolean>(false);
 
+  useEffect(() => {
+    accessTokenRef.current = session?.access_token || '';
+  }, [session?.access_token]);
+
+  // ---- Leaf callbacks (zero forward references) ----
   const dismissNativeAndDesktopNotifications = useCallback(() => {
     try {
       (window as any)?.AveriaNativeCall?.dismissIncomingCallNotification?.();
@@ -271,36 +341,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  useEffect(() => {
-    callRef.current = call;
-    activeCallIdRef.current = call?.sessionId ?? null;
-    if (!call || call.status === 'active') {
-      dismissNativeAndDesktopNotifications();
+  const stopTonesAndTimers = useCallback(() => {
+    toneRef.current.stop();
+    if (missTimerRef.current !== null) {
+      window.clearTimeout(missTimerRef.current);
+      missTimerRef.current = null;
     }
-  }, [call, dismissNativeAndDesktopNotifications]);
-
-  // Share Supabase creds with native Android bridge so background Decline button updates call_sessions
-  useEffect(() => {
-    const bridge = (window as any)?.AveriaNativeCall;
-    if (bridge?.setSupabaseCredentials) {
-      try {
-        const url = import.meta.env.VITE_SUPABASE_URL || '';
-        const anonKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY || '';
-        bridge.setSupabaseCredentials(url, anonKey, session?.access_token || '');
-      } catch {}
+    if (heartbeatSendTimerRef.current !== null) {
+      window.clearInterval(heartbeatSendTimerRef.current);
+      heartbeatSendTimerRef.current = null;
     }
-  }, [session?.access_token]);
-
-  // Register native Android FCM token when running inside Capacitor, or request desktop Notification permission
-  useEffect(() => {
-    if (!user?.id) return;
-    void registerNativePushToken(user.id);
-    if (typeof window !== 'undefined' && !(window as any)?.Capacitor?.isNativePlatform?.()) {
-      if ('Notification' in window && Notification.permission === 'default') {
-        try { void Notification.requestPermission().catch(() => {}); } catch {}
-      }
+    if (heartbeatCheckTimerRef.current !== null) {
+      window.clearInterval(heartbeatCheckTimerRef.current);
+      heartbeatCheckTimerRef.current = null;
     }
-  }, [user?.id]);
+  }, []);
 
   const clearCallNotifications = useCallback(async () => {
     if (!user || isTableUnavailableForSession('notifications')) return;
@@ -314,110 +369,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     } catch {}
   }, [user]);
 
-  const stopTonesAndTimers = useCallback(() => {
-    toneRef.current.stop();
-    if (missTimerRef.current !== null) {
-      window.clearTimeout(missTimerRef.current);
-      missTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    emitSmartChromeOverlay(Boolean(call && !minimized));
-    return () => {
-      if (call) emitSmartChromeOverlay(false);
-    };
-  }, [call, minimized]);
-
-  useEffect(() => {
-    if (!call || call.status !== 'active') {
-      setDuration(0);
-      return;
-    }
-    stopTonesAndTimers();
-    const id = window.setInterval(() => setDuration((d) => d + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [call, stopTonesAndTimers]);
-
-  const cleanupMedia = useCallback(() => {
-    stopTonesAndTimers();
-    try { pcRef.current?.close(); } catch {}
-    pcRef.current = null;
-
-    localStreamRef.current?.getTracks().forEach((t) => t.stop());
-    localStreamRef.current = null;
-    remoteStreamRef.current?.getTracks().forEach((t) => t.stop());
-    remoteStreamRef.current = null;
-
-    if (localVideoRef.current) localVideoRef.current.srcObject = null;
-    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
-
-    incomingOfferRef.current = null;
-    pendingIceRef.current = [];
-    seenIceRef.current = 0;
-    iceRestartedRef.current = false;
-    activeCallIdRef.current = null;
-    setMuted(false);
-    setSpeakerMuted(false);
-    setCamOff(false);
-    setSharing(false);
-    setMinimized(false);
-    setRemoteStreamVersion(0);
-    dismissNativeAndDesktopNotifications();
-  }, [stopTonesAndTimers, dismissNativeAndDesktopNotifications]);
-
-  const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' = 'ended') => {
-    const active = callRef.current;
-    const sid = active?.sessionId || activeCallIdRef.current;
-    cleanupMedia();
-    setCall(null);
-    void clearCallNotifications();
-
-    if (sid) {
-      signalChRef.current?.send({
-        type: 'broadcast',
-        event: 'call_ended',
-        payload: { sessionId: sid, reason },
-      });
-    }
-
-    if (!sid || isTableUnavailableForSession('call_sessions')) return;
-    const { error } = await sb
-      .from('call_sessions')
-      .update({ status: reason, ended_at: new Date().toISOString() })
-      .eq('id', sid);
-    if (error) markTableUnavailableIf404('call_sessions', error);
-    if (user && active) {
-      void logUserActivity({
-        userId: user.id,
-        category: 'call',
-        action: `call_${reason}`,
-        summary: `${active.callType === 'video' ? 'Video' : 'Audio'} call with ${active.peer.name} (${reason})`,
-      });
-    }
-  }, [cleanupMedia, clearCallNotifications, user]);
-
-  useEffect(() => {
-    if (!call || call.status !== 'ringing') {
-      stopTonesAndTimers();
-      return;
-    }
-    if (call.direction === 'incoming') toneRef.current.startRingtone();
-    else toneRef.current.startRingback();
-
-    missTimerRef.current = window.setTimeout(() => {
-      if (callRef.current?.status === 'ringing') {
-        toast.info('Call missed');
-        void endCall('missed');
-      }
-    }, 45000);
-
-    return () => stopTonesAndTimers();
-  }, [call?.sessionId, call?.status, call?.direction, endCall, stopTonesAndTimers]);
-
   const attachStreamsToElements = useCallback(() => {
-    // Local video is strictly muted to prevent mic echo / loud feedback
     if (localVideoRef.current) {
       localVideoRef.current.muted = true;
       if (localStreamRef.current && localVideoRef.current.srcObject !== localStreamRef.current) {
@@ -425,7 +377,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
       localVideoRef.current.play?.().catch(() => {});
     }
-    // Only remoteStream attaches to unmuted audio/video outputs
     if (remoteVideoRef.current && remoteStreamRef.current) {
       if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
@@ -441,10 +392,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       remoteAudioRef.current.play?.().catch(() => {});
     }
   }, [speakerMuted]);
-
-  useEffect(() => {
-    attachStreamsToElements();
-  }, [call, minimized, speakerMuted, remoteStreamVersion, attachStreamsToElements]);
 
   const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
     if (!pc.remoteDescription || pendingIceRef.current.length === 0) return;
@@ -487,13 +434,99 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return peer;
   }, []);
 
+  const cleanupMedia = useCallback((preserveTone = false) => {
+    if (!preserveTone) {
+      stopTonesAndTimers();
+    } else {
+      if (missTimerRef.current !== null) {
+        window.clearTimeout(missTimerRef.current);
+        missTimerRef.current = null;
+      }
+      if (heartbeatSendTimerRef.current !== null) {
+        window.clearInterval(heartbeatSendTimerRef.current);
+        heartbeatSendTimerRef.current = null;
+      }
+      if (heartbeatCheckTimerRef.current !== null) {
+        window.clearInterval(heartbeatCheckTimerRef.current);
+        heartbeatCheckTimerRef.current = null;
+      }
+    }
+    try { (window as any)?.AveriaNativeCall?.abandonCallAudioFocus?.(); } catch {}
+    try { pcRef.current?.close(); } catch {}
+    pcRef.current = null;
+
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
+    remoteStreamRef.current?.getTracks().forEach((t) => t.stop());
+    remoteStreamRef.current = null;
+
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+
+    incomingOfferRef.current = null;
+    pendingIceRef.current = [];
+    seenIceRef.current = 0;
+    iceRestartedRef.current = false;
+    activeCallIdRef.current = null;
+    setMuted(false);
+    setSpeakerMuted(false);
+    setCamOff(false);
+    setSharing(false);
+    setMinimized(false);
+    setRemoteStreamVersion(0);
+    setHasRemoteVideoFrame(false);
+    dismissNativeAndDesktopNotifications();
+  }, [stopTonesAndTimers, dismissNativeAndDesktopNotifications]);
+
+  const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' | 'busy' = 'ended') => {
+    const active = callRef.current;
+    const sid = active?.sessionId || activeCallIdRef.current;
+    const playToneAfter = reason === 'busy' || reason === 'missed';
+
+    cleanupMedia(playToneAfter);
+    setCall(null);
+    void clearCallNotifications();
+
+    if (reason === 'busy') toneRef.current.playBusyTone();
+    else if (reason === 'missed') toneRef.current.playUnavailableTone();
+
+    if (sid) {
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'call_ended',
+        payload: { sessionId: sid, reason },
+      });
+    }
+
+    if (!sid || isTableUnavailableForSession('call_sessions')) return;
+    const { error } = await sb
+      .from('call_sessions')
+      .update({ status: reason, ended_at: new Date().toISOString() })
+      .eq('id', sid);
+    if (error) markTableUnavailableIf404('call_sessions', error);
+    if (user && active) {
+      void logUserActivity({
+        userId: user.id,
+        category: 'call',
+        action: `call_${reason}`,
+        summary: `${active.callType === 'video' ? 'Video' : 'Audio'} call with ${active.peer.name} (${reason})`,
+      });
+    }
+  }, [cleanupMedia, clearCallNotifications, user]);
+
   const handleIncomingCallPayload = useCallback(async (row: any) => {
     if (!user || !row?.id || row.callee_id !== user.id || row.status !== 'ringing') return;
-    // Prevent duplicate ringing for the exact same session
+    // Deduplicate same session
     if (activeCallIdRef.current === row.id) return;
-    // Busy on another call
+    // Busy on another call -> notify caller with status = 'busy'
     if (activeCallIdRef.current && activeCallIdRef.current !== row.id) {
-      await sb.from('call_sessions').update({ status: 'declined', ended_at: new Date().toISOString() }).eq('id', row.id);
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'call_ended',
+        payload: { sessionId: row.id, reason: 'busy' },
+      });
+      await sb.from('call_sessions').update({ status: 'busy', ended_at: new Date().toISOString() }).eq('id', row.id);
       return;
     }
 
@@ -510,7 +543,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       status: 'ringing',
     });
 
-    // Desktop background tab / minimized window OS-level call notification
     if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
       try {
         if (desktopNotifRef.current) {
@@ -544,12 +576,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
           if (!remote.getTracks().some((t) => t.id === track.id)) {
             remote.addTrack(track);
           }
+          if (track.kind === 'video') {
+            setHasRemoteVideoFrame(true);
+          }
         });
       } else if (event.track && !remote.getTracks().some((t) => t.id === event.track.id)) {
         remote.addTrack(event.track);
+        if (event.track.kind === 'video') {
+          setHasRemoteVideoFrame(true);
+        }
       }
       setRemoteStreamVersion((v) => v + 1);
       attachStreamsToElements();
+      remoteAudioRef.current?.play?.().catch(() => {});
+      remoteVideoRef.current?.play?.().catch(() => {});
     };
 
     pc.onicecandidate = async (event) => {
@@ -575,8 +615,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    // Never auto-end voice or video calls on transient disconnected / checking / failed ICE states.
-    // Calls ONLY end when a user explicitly presses Decline or End Call (or Supabase signals ended/declined).
+    // Never auto-end voice/video calls on transient ICE states; only end via hangup or heartbeat loss
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
         stopTonesAndTimers();
@@ -602,94 +641,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return pc;
   }, [attachStreamsToElements, dismissNativeAndDesktopNotifications, stopTonesAndTimers, user?.id]);
 
-  // Listen for calls via BOTH postgres_changes AND instant Supabase Broadcast
-  useEffect(() => {
-    if (!user || isTableUnavailableForSession('call_sessions')) return;
-
-    const signalCh = supabase
-      .channel('averia-call-signal', { config: { broadcast: { self: false } } })
-      .on('broadcast', { event: 'incoming_call' }, ({ payload }: any) => {
-        void handleIncomingCallPayload(payload);
-      })
-      .on('broadcast', { event: 'call_ended' }, ({ payload }: any) => {
-        if (!payload?.sessionId || payload.sessionId !== activeCallIdRef.current) return;
-        toast.info(payload.reason === 'declined' ? 'Call declined' : 'Call ended');
-        cleanupMedia();
-        setCall(null);
-        void clearCallNotifications();
-      })
-      .subscribe();
-    signalChRef.current = signalCh;
-
-    const dbCh = supabase
-      .channel(`calls-${user.id}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'call_sessions', filter: `callee_id=eq.${user.id}` },
-        (payload) => { void handleIncomingCallPayload(payload.new); }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'call_sessions' },
-        async (payload) => {
-          const row = payload.new as any;
-          const active = callRef.current;
-          if (!active || !row || row.id !== active.sessionId) return;
-
-          if (row.offer && !incomingOfferRef.current && active.direction === 'incoming') {
-            incomingOfferRef.current = row.offer;
-          }
-
-          if (['ended', 'declined', 'missed'].includes(row.status)) {
-            toast.info(row.status === 'declined' ? 'Call declined' : 'Call ended');
-            cleanupMedia();
-            setCall(null);
-            void clearCallNotifications();
-            return;
-          }
-
-          const pc = pcRef.current;
-          if (!pc) return;
-
-          if (active.direction === 'outgoing' && row.answer && !pc.currentRemoteDescription) {
-            try {
-              await pc.setRemoteDescription(new RTCSessionDescription(row.answer));
-              await flushPendingIce(pc);
-              stopTonesAndTimers();
-              setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
-            } catch {}
-          }
-
-          if (Array.isArray(row.ice_candidates) && row.ice_candidates.length > seenIceRef.current) {
-            const slice = row.ice_candidates.slice(seenIceRef.current);
-            seenIceRef.current = row.ice_candidates.length;
-            for (const entry of slice) {
-              if (entry?.from === user.id || !entry?.candidate) continue;
-              if (pc.remoteDescription) {
-                try { await pc.addIceCandidate(new RTCIceCandidate(entry.candidate)); } catch {}
-              } else {
-                pendingIceRef.current.push(entry.candidate);
-              }
-            }
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      signalChRef.current = null;
-      supabase.removeChannel(signalCh);
-      supabase.removeChannel(dbCh);
-    };
-  }, [user?.id, cleanupMedia, clearCallNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers]);
-
   const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
     if (!user) return;
     if (isTableUnavailableForSession('call_sessions')) {
       toast.error('Calling backend requires applying the latest Supabase migration.');
       return;
     }
-    // Always start from a 100% clean state for repeat calls
     cleanupMedia();
 
     try {
@@ -700,8 +657,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       activeCallIdRef.current = tempId;
       const pc = createPeerConnection(tempId);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      await applyVideoBitrateCap(pc, 1_500_000);
+
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+
+      try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
 
       const payloadRow = {
         id: tempId,
@@ -729,7 +690,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // Broadcast instantaneously so 2nd/3rd/10th repeat calls always ring immediately
       signalChRef.current?.send({
         type: 'broadcast',
         event: 'incoming_call',
@@ -800,6 +760,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const pc = createPeerConnection(active.sessionId);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      await applyVideoBitrateCap(pc, 1_500_000);
 
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
       await flushPendingIce(pc);
@@ -811,6 +772,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
 
+      try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
+
       await sb
         .from('call_sessions')
         .update({
@@ -819,14 +782,299 @@ export function CallProvider({ children }: { children: ReactNode }) {
         })
         .eq('id', active.sessionId);
 
+      lastPeerHeartbeatRef.current = Date.now();
       setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
+      remoteAudioRef.current?.play?.().catch(() => {});
+      remoteVideoRef.current?.play?.().catch(() => {});
     } catch (err: any) {
       toast.error(err?.message || 'Could not establish call');
       await endCall('declined');
     }
   }, [clearCallNotifications, createPeerConnection, dismissNativeAndDesktopNotifications, endCall, flushPendingIce, stopTonesAndTimers, user]);
 
-  // Handle native Android notification action intents (Accept / Decline / Open from locked screen)
+  const resumeFromHold = useCallback(() => {
+    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+    localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = !camOff; });
+    try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
+    lastPeerHeartbeatRef.current = Date.now();
+    setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
+  }, [muted, camOff]);
+
+  // ---- Effects (all callbacks already declared above -> ZERO TDZ risk) ----
+  useEffect(() => {
+    callRef.current = call;
+    activeCallIdRef.current = call?.sessionId ?? null;
+    if (!call || call.status === 'active') {
+      dismissNativeAndDesktopNotifications();
+    }
+  }, [call, dismissNativeAndDesktopNotifications]);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  useEffect(() => {
+    const bridge = (window as any)?.AveriaNativeCall;
+    if (bridge?.setSupabaseCredentials) {
+      try {
+        const url = import.meta.env.VITE_SUPABASE_URL || '';
+        const anonKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+        bridge.setSupabaseCredentials(url, anonKey, session?.access_token || '');
+      } catch {}
+    }
+  }, [session?.access_token]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void registerNativePushToken(user.id);
+    if (typeof window !== 'undefined' && !(window as any)?.Capacitor?.isNativePlatform?.()) {
+      if ('Notification' in window && Notification.permission === 'default') {
+        try { void Notification.requestPermission().catch(() => {}); } catch {}
+      }
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    emitSmartChromeOverlay(Boolean(call && !minimized));
+    return () => {
+      if (call) emitSmartChromeOverlay(false);
+    };
+  }, [call, minimized]);
+
+  // Call duration timer + 4s heartbeat ping (auto-end if peer misses heartbeats >12s)
+  useEffect(() => {
+    if (!call || call.status !== 'active') {
+      if (!call) setDuration(0);
+      return;
+    }
+    stopTonesAndTimers();
+    lastPeerHeartbeatRef.current = Date.now();
+
+    const durationId = window.setInterval(() => setDuration((d) => d + 1), 1000);
+
+    heartbeatSendTimerRef.current = window.setInterval(() => {
+      if (activeCallIdRef.current) {
+        signalChRef.current?.send({
+          type: 'broadcast',
+          event: 'heartbeat',
+          payload: { sessionId: activeCallIdRef.current, from: user?.id, ts: Date.now() },
+        });
+      }
+    }, 4000);
+
+    heartbeatCheckTimerRef.current = window.setInterval(() => {
+      if (callRef.current?.status === 'active' && Date.now() - lastPeerHeartbeatRef.current > 12000) {
+        toast.info('Call Ended');
+        void endCall('ended');
+      }
+    }, 4000);
+
+    return () => {
+      window.clearInterval(durationId);
+      if (heartbeatSendTimerRef.current !== null) {
+        window.clearInterval(heartbeatSendTimerRef.current);
+        heartbeatSendTimerRef.current = null;
+      }
+      if (heartbeatCheckTimerRef.current !== null) {
+        window.clearInterval(heartbeatCheckTimerRef.current);
+        heartbeatCheckTimerRef.current = null;
+      }
+    };
+  }, [call?.sessionId, call?.status, user?.id, stopTonesAndTimers, endCall]);
+
+  // Ringing / Ringback tones + 45s auto-miss timeout (ONLY while ringing)
+  useEffect(() => {
+    if (!call || call.status !== 'ringing') {
+      toneRef.current.stop();
+      if (missTimerRef.current !== null) {
+        window.clearTimeout(missTimerRef.current);
+        missTimerRef.current = null;
+      }
+      return;
+    }
+    if (call.direction === 'incoming') toneRef.current.startRingtone();
+    else toneRef.current.startRingback();
+
+    missTimerRef.current = window.setTimeout(() => {
+      if (callRef.current?.status === 'ringing') {
+        toast.info('No answer — Call unavailable');
+        void endCall('missed');
+      }
+    }, 45000);
+
+    return () => {
+      toneRef.current.stop();
+      if (missTimerRef.current !== null) {
+        window.clearTimeout(missTimerRef.current);
+        missTimerRef.current = null;
+      }
+    };
+  }, [call?.sessionId, call?.status, call?.direction, endCall]);
+
+  useEffect(() => {
+    attachStreamsToElements();
+  }, [call, minimized, speakerMuted, remoteStreamVersion, attachStreamsToElements]);
+
+  // Mark call_sessions.status = 'ended' on tab close / refresh using keepalive fetch / sendBeacon
+  useEffect(() => {
+    const notifyUnload = () => {
+      const sid = activeCallIdRef.current;
+      if (!sid) return;
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'call_ended',
+        payload: { sessionId: sid, reason: 'ended' },
+      });
+      const url = import.meta.env.VITE_SUPABASE_URL;
+      const anonKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
+      if (!url || !anonKey) return;
+      try {
+        void fetch(`${url.replace(/\/+$/, '')}/rest/v1/call_sessions?id=eq.${sid}`, {
+          method: 'PATCH',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: anonKey,
+            Authorization: `Bearer ${accessTokenRef.current || anonKey}`,
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify({ status: 'ended', ended_at: new Date().toISOString() }),
+        });
+      } catch {}
+    };
+    window.addEventListener('beforeunload', notifyUnload);
+    window.addEventListener('pagehide', notifyUnload);
+    return () => {
+      window.removeEventListener('beforeunload', notifyUnload);
+      window.removeEventListener('pagehide', notifyUnload);
+    };
+  }, []);
+
+  // Native Android AudioFocus coexistence (cellular / WhatsApp call interrupts active Averia call)
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const state = (e as CustomEvent)?.detail?.state;
+      if (!callRef.current || callRef.current.status === 'ringing') return;
+      if (state === 'lost') {
+        localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
+        localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = false; });
+        setCall((prev) => (prev ? { ...prev, status: 'on_hold' } : prev));
+        toast.info('Call on Hold (another call active)');
+      }
+    };
+    window.addEventListener('averia:audio-focus', onFocus);
+    return () => window.removeEventListener('averia:audio-focus', onFocus);
+  }, []);
+
+  // Realtime signaling: Broadcast + postgres_changes
+  useEffect(() => {
+    if (!user || isTableUnavailableForSession('call_sessions')) return;
+
+    const signalCh = supabase
+      .channel('averia-call-signal', { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'incoming_call' }, ({ payload }: any) => {
+        void handleIncomingCallPayload(payload);
+      })
+      .on('broadcast', { event: 'heartbeat' }, ({ payload }: any) => {
+        if (payload?.sessionId && payload.sessionId === activeCallIdRef.current && payload.from !== user.id) {
+          lastPeerHeartbeatRef.current = Date.now();
+        }
+      })
+      .on('broadcast', { event: 'call_ended' }, ({ payload }: any) => {
+        if (!payload?.sessionId || payload.sessionId !== activeCallIdRef.current) return;
+        const reason = payload.reason || 'ended';
+        cleanupMedia(reason === 'busy' || reason === 'missed');
+        setCall(null);
+        void clearCallNotifications();
+        if (reason === 'busy') {
+          toneRef.current.playBusyTone();
+          toast.info('User is busy on another call');
+        } else if (reason === 'declined') {
+          toast.info('Call declined');
+        } else if (reason === 'missed') {
+          toneRef.current.playUnavailableTone();
+          toast.info('Call unavailable');
+        } else {
+          toast.info('Call Ended');
+        }
+      })
+      .subscribe();
+    signalChRef.current = signalCh;
+
+    const dbCh = supabase
+      .channel(`calls-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'call_sessions', filter: `callee_id=eq.${user.id}` },
+        (payload) => { void handleIncomingCallPayload(payload.new); }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'call_sessions' },
+        async (payload) => {
+          const row = payload.new as any;
+          const active = callRef.current;
+          if (!active || !row || row.id !== active.sessionId) return;
+
+          if (row.offer && !incomingOfferRef.current && active.direction === 'incoming') {
+            incomingOfferRef.current = row.offer;
+          }
+
+          if (['ended', 'declined', 'missed', 'busy'].includes(row.status)) {
+            cleanupMedia(row.status === 'busy' || row.status === 'missed');
+            setCall(null);
+            void clearCallNotifications();
+            if (row.status === 'busy') {
+              toneRef.current.playBusyTone();
+              toast.info('User is busy on another call');
+            } else if (row.status === 'declined') {
+              toast.info('Call declined');
+            } else {
+              toast.info('Call Ended');
+            }
+            return;
+          }
+
+          const pc = pcRef.current;
+          if (!pc) return;
+
+          if (active.direction === 'outgoing' && row.answer && !pc.currentRemoteDescription) {
+            try {
+              await pc.setRemoteDescription(new RTCSessionDescription(row.answer));
+              await flushPendingIce(pc);
+              stopTonesAndTimers();
+              dismissNativeAndDesktopNotifications();
+              lastPeerHeartbeatRef.current = Date.now();
+              setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
+            } catch {}
+          }
+
+          if (Array.isArray(row.ice_candidates) && row.ice_candidates.length > seenIceRef.current) {
+            const slice = row.ice_candidates.slice(seenIceRef.current);
+            seenIceRef.current = row.ice_candidates.length;
+            for (const entry of slice) {
+              if (entry?.from === user.id || !entry?.candidate) continue;
+              if (pc.remoteDescription) {
+                try { await pc.addIceCandidate(new RTCIceCandidate(entry.candidate)); } catch {}
+              } else {
+                pendingIceRef.current.push(entry.candidate);
+              }
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      signalChRef.current = null;
+      supabase.removeChannel(signalCh);
+      supabase.removeChannel(dbCh);
+    };
+  }, [user?.id, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers]);
+
+  // Consume persisted native Android Green ANSWER / Open intent reliably after auth is ready
   useEffect(() => {
     if (!user) return;
     const processNativeAction = async (detail: any) => {
@@ -848,7 +1096,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         .eq('id', sessionId)
         .maybeSingle();
 
-      if (!sessionRow || ['ended', 'declined', 'missed'].includes(sessionRow.status)) {
+      if (!sessionRow || ['ended', 'declined', 'missed', 'busy'].includes(sessionRow.status)) {
+        dismissNativeAndDesktopNotifications();
         return;
       }
 
@@ -878,14 +1127,33 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
 
     window.addEventListener('averia:native-call-action', onNative);
-    const pending = (window as any).__AVERIA_PENDING_CALL_ACTION__;
-    if (pending) {
-      void processNativeAction(pending);
+
+    if (!pendingNativeConsumedRef.current) {
+      pendingNativeConsumedRef.current = true;
+      try {
+        const raw = (window as any)?.AveriaNativeCall?.consumePendingCallAction?.();
+        if (raw && typeof raw === 'string') {
+          void processNativeAction(JSON.parse(raw));
+        } else if ((window as any).__AVERIA_PENDING_CALL_ACTION__) {
+          void processNativeAction((window as any).__AVERIA_PENDING_CALL_ACTION__);
+        }
+      } catch {}
     }
+
     return () => {
       window.removeEventListener('averia:native-call-action', onNative);
     };
-  }, [user, endCall, resolveCallerProfile, acceptCall]);
+  }, [user, endCall, resolveCallerProfile, acceptCall, dismissNativeAndDesktopNotifications]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {}
+  };
 
   const toggleMute = () => {
     const next = !muted;
@@ -927,27 +1195,48 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const showActiveVideo = Boolean(call && !minimized && call.callType === 'video' && call.status === 'active');
+
   return (
     <CallContext.Provider value={{ activeCall: call, startCall, endCall }}>
       {children}
-      {/* Remote-only unmuted audio output (local mic is never looped back) */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      {/* Permanently mounted remote & local <video> elements so srcObject is never dropped on layout/PiP changes */}
-      <video
-        ref={remoteVideoRef}
-        autoPlay
-        playsInline
-        muted={false}
-        controls={false}
-        poster=""
-        {...({ 'webkit-playsinline': 'true' } as any)}
-        className={`fixed inset-0 w-screen h-[100dvh] object-cover bg-black transition-opacity duration-200 ${
-          call && !minimized && call.callType === 'video' && call.status === 'active'
-            ? 'opacity-100 z-[161]'
-            : 'opacity-0 pointer-events-none -z-10'
+      {/* Dedicated permanently mounted remote-only audio element for crystal clear voice */}
+      <audio ref={remoteAudioRef} autoPlay playsInline muted={false} className="hidden" />
+
+      {/* Permanently mounted remote & local <video> elements inside HD Desktop Theater / Mobile Fullscreen wrapper */}
+      <div
+        className={`fixed inset-0 w-screen h-[100dvh] flex items-center justify-center bg-[#07080d] transition-opacity duration-200 ${
+          showActiveVideo ? 'opacity-100 z-[161]' : 'opacity-0 pointer-events-none -z-10'
         }`}
-      />
+      >
+        <div className="relative w-full h-full md:max-w-[960px] md:max-h-[70vh] md:rounded-2xl overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-black flex items-center justify-center">
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            muted={false}
+            controls={false}
+            poster=""
+            onLoadedMetadata={() => {
+              setHasRemoteVideoFrame(true);
+              remoteVideoRef.current?.play?.().catch(() => {});
+            }}
+            onPlaying={() => setHasRemoteVideoFrame(true)}
+            {...({ 'webkit-playsinline': 'true' } as any)}
+            className={`w-full h-full object-cover md:object-contain bg-black transition-opacity duration-200 ${
+              hasRemoteVideoFrame ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+          {!hasRemoteVideoFrame && showActiveVideo && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-white/75 pointer-events-none">
+              <UserAvatar url={call?.peer.avatar} name={call?.peer.name || 'Caller'} size="lg" />
+              <p className="text-xs font-medium">Connecting video…</p>
+            </div>
+          )}
+        </div>
+      </div>
+
       <video
         ref={localVideoRef}
         autoPlay
@@ -956,10 +1245,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         controls={false}
         poster=""
         {...({ 'webkit-playsinline': 'true' } as any)}
-        className={`fixed top-16 right-4 w-28 h-40 sm:w-44 sm:h-28 rounded-2xl object-cover shadow-2xl border border-white/25 bg-zinc-950 -scale-x-100 transition-opacity duration-200 ${
-          call && !minimized && call.callType === 'video' && call.status === 'active'
-            ? 'opacity-100 z-[163]'
-            : 'opacity-0 pointer-events-none -z-10'
+        className={`fixed top-16 right-4 md:top-20 md:right-8 w-28 h-40 sm:w-44 sm:h-28 rounded-2xl object-cover shadow-2xl border border-white/25 bg-zinc-950 -scale-x-100 transition-opacity duration-200 ${
+          showActiveVideo ? 'opacity-100 z-[163]' : 'opacity-0 pointer-events-none -z-10'
         }`}
       />
 
@@ -975,7 +1262,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             <div className="min-w-0">
               <p className="text-xs font-semibold truncate max-w-[120px]">{call.peer.name}</p>
               <p className="text-[10px] text-emerald-400 font-mono">
-                {call.status === 'active' ? formatDuration(duration) : 'Ringing…'}
+                {call.status === 'on_hold' ? 'On Hold' : call.status === 'active' ? formatDuration(duration) : 'Ringing…'}
               </p>
             </div>
             <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full" onClick={toggleMute}>
@@ -991,7 +1278,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
               style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
               className="h-8 w-8 rounded-full flex items-center justify-center shadow-lg active:scale-95 transition"
             >
-              <PhoneOff className="h-3.5 w-3.5" />
+              <PhoneOff className="h-3.5 w-3.5 text-white" />
             </button>
           </motion.div>
         )}
@@ -1002,21 +1289,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className={`fixed inset-0 w-screen h-[100dvh] overflow-hidden flex flex-col items-center justify-center ${
-              call.callType === 'video' && call.status === 'active'
+              showActiveVideo
                 ? 'z-[162] bg-transparent pointer-events-none'
                 : 'z-[162] bg-gradient-to-br from-[#0f0b1e] via-[#0b0d17] to-[#07080d]'
             }`}
           >
-            {/* Ambient Averia AI glow orbs behind audio/incoming call screens */}
-            {!(call.callType === 'video' && call.status === 'active') && (
+            {!showActiveVideo && (
               <>
                 <div className="pointer-events-none absolute top-1/4 left-1/4 h-72 w-72 rounded-full bg-purple-600/20 blur-3xl" />
                 <div className="pointer-events-none absolute bottom-1/4 right-1/4 h-72 w-72 rounded-full bg-emerald-500/15 blur-3xl" />
               </>
             )}
 
-            {/* Overlay scrims & top pill bar on active video call */}
-            {call.callType === 'video' && call.status === 'active' ? (
+            {showActiveVideo ? (
               <>
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/85 to-transparent" />
@@ -1030,13 +1315,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
             ) : (
               <div className="relative z-10 flex flex-col items-center text-center space-y-5 px-6">
                 <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/10 border border-white/15 backdrop-blur-md text-[11px] font-medium text-purple-200 tracking-wide uppercase">
-                  {call.callType === 'video' ? <Video className="h-3.5 w-3.5" /> : <Phone className="h-3.5 w-3.5" />}
+                  {call.status === 'on_hold' ? (
+                    <Pause className="h-3.5 w-3.5 text-amber-300" />
+                  ) : call.callType === 'video' ? (
+                    <Video className="h-3.5 w-3.5" />
+                  ) : (
+                    <Phone className="h-3.5 w-3.5" />
+                  )}
                   <span>
-                    {call.direction === 'incoming' && call.status === 'ringing'
-                      ? `Incoming ${call.callType === 'video' ? 'Video' : 'Voice'} Call`
-                      : call.status === 'ringing'
-                        ? `Calling (${call.callType === 'video' ? 'Video' : 'Voice'})`
-                        : `${call.callType === 'video' ? 'Video' : 'Voice'} Call Active`}
+                    {call.status === 'on_hold'
+                      ? 'Call on Hold'
+                      : call.direction === 'incoming' && call.status === 'ringing'
+                        ? `Incoming ${call.callType === 'video' ? 'Video' : 'Voice'} Call`
+                        : call.status === 'ringing'
+                          ? `Calling (${call.callType === 'video' ? 'Video' : 'Voice'})`
+                          : `${call.callType === 'video' ? 'Video' : 'Voice'} Call Active`}
                   </span>
                 </div>
 
@@ -1067,19 +1360,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
                     </p>
                   )}
                   <p className="text-sm text-white/75 mt-2 font-medium">
-                    {call.direction === 'incoming' && call.status === 'ringing'
-                      ? 'Ringing…'
-                      : call.status === 'ringing'
-                        ? 'Connecting…'
-                        : formatDuration(duration)}
+                    {call.status === 'on_hold'
+                      ? 'Paused due to another call'
+                      : call.direction === 'incoming' && call.status === 'ringing'
+                        ? 'Ringing…'
+                        : call.status === 'ringing'
+                          ? 'Calling…'
+                          : formatDuration(duration)}
                   </p>
+                  {call.status === 'on_hold' && (
+                    <Button
+                      size="sm"
+                      onClick={resumeFromHold}
+                      className="mt-4 gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black font-semibold pointer-events-auto"
+                    >
+                      <Play className="h-3.5 w-3.5" /> Resume Call
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
 
-            {/* Top-right actions: Fullscreen toggle (laptop/desktop) & PiP */}
             <div className="pointer-events-auto absolute top-4 right-4 flex items-center gap-2 z-20">
-              {call.status === 'active' && (
+              {call.status !== 'ringing' && (
                 <>
                   <Button
                     size="icon"

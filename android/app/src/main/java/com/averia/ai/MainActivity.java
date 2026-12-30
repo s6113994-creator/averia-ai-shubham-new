@@ -10,6 +10,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
@@ -37,6 +39,63 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_BATTERY_PROMPTED = "battery_opt_prompted";
 
     private JSONObject pendingCallActionJson = null;
+    private AudioManager audioManager = null;
+    private AudioFocusRequest audioFocusRequest = null;
+    private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+            emitAudioFocusEvent("lost");
+        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            emitAudioFocusEvent("gain");
+        }
+    };
+
+    private void emitAudioFocusEvent(String state) {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                final String js = "window.dispatchEvent(new CustomEvent('averia:audio-focus', { detail: { state: '" + state + "' } }));";
+                webView.post(() -> webView.evaluateJavascript(js, null));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void requestCallAudioFocusInternal() {
+        try {
+            if (audioManager == null) {
+                audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build();
+                audioManager.requestAudioFocus(audioFocusRequest);
+            } else {
+                audioManager.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                );
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void abandonCallAudioFocusInternal() {
+        try {
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+                audioFocusRequest = null;
+            } else {
+                audioManager.abandonAudioFocus(audioFocusChangeListener);
+            }
+        } catch (Exception ignored) {}
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -169,6 +228,24 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void clearPendingCallAction() {
             pendingCallActionJson = null;
+        }
+
+        @JavascriptInterface
+        public String consumePendingCallAction() {
+            if (pendingCallActionJson == null) return "";
+            String out = pendingCallActionJson.toString();
+            pendingCallActionJson = null;
+            return out;
+        }
+
+        @JavascriptInterface
+        public void requestCallAudioFocus() {
+            requestCallAudioFocusInternal();
+        }
+
+        @JavascriptInterface
+        public void abandonCallAudioFocus() {
+            abandonCallAudioFocusInternal();
         }
     }
 
