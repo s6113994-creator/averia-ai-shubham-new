@@ -2,6 +2,7 @@ package com.averia.ai;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,6 +14,8 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.RingtoneManager;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,6 +27,8 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
@@ -41,6 +46,9 @@ public class MainActivity extends BridgeActivity {
     private JSONObject pendingCallActionJson = null;
     private AudioManager audioManager = null;
     private AudioFocusRequest audioFocusRequest = null;
+    private MediaProjectionManager mediaProjectionManager = null;
+    private MediaProjection mediaProjection = null;
+    private ActivityResultLauncher<Intent> screenCaptureLauncher = null;
     private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || focusChange == AudioManager.AUDIOFOCUS_LOSS) {
             emitAudioFocusEvent("lost");
@@ -48,6 +56,49 @@ public class MainActivity extends BridgeActivity {
             emitAudioFocusEvent("gain");
         }
     };
+
+    private void emitScreenShareEvent(String status) {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                final String js = "window.dispatchEvent(new CustomEvent('averia:native-screen-share', { detail: { status: '" + status + "' } }));";
+                webView.post(() -> webView.evaluateJavascript(js, null));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void startScreenShareInternal() {
+        runOnUiThread(() -> {
+            try {
+                if (mediaProjectionManager == null) {
+                    mediaProjectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                }
+                if (mediaProjectionManager == null || screenCaptureLauncher == null) {
+                    emitScreenShareEvent("cancelled");
+                    return;
+                }
+                Intent captureIntent = mediaProjectionManager.createScreenCaptureIntent();
+                screenCaptureLauncher.launch(captureIntent);
+            } catch (Exception ignored) {
+                emitScreenShareEvent("cancelled");
+            }
+        });
+    }
+
+    private void stopScreenShareInternal() {
+        runOnUiThread(() -> {
+            try {
+                if (mediaProjection != null) {
+                    mediaProjection.stop();
+                    mediaProjection = null;
+                }
+            } catch (Exception ignored) {}
+            try {
+                stopService(new Intent(this, ScreenCaptureService.class));
+            } catch (Exception ignored) {}
+            emitScreenShareEvent("stopped");
+        });
+    }
 
     private void emitAudioFocusEvent(String state) {
         try {
@@ -102,6 +153,45 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 
+        // Register MediaProjection screen-capture result launcher
+        mediaProjectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        screenCaptureLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && mediaProjectionManager != null) {
+                    try {
+                        Intent svcIntent = new Intent(this, ScreenCaptureService.class);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(svcIntent);
+                        } else {
+                            startService(svcIntent);
+                        }
+                        mediaProjection = mediaProjectionManager.getMediaProjection(result.getResultCode(), result.getData());
+                        if (mediaProjection != null) {
+                            mediaProjection.registerCallback(new MediaProjection.Callback() {
+                                @Override
+                                public void onStop() {
+                                    mediaProjection = null;
+                                    try {
+                                        stopService(new Intent(MainActivity.this, ScreenCaptureService.class));
+                                    } catch (Exception ignored) {}
+                                    emitScreenShareEvent("stopped");
+                                }
+                            }, null);
+                            emitScreenShareEvent("started");
+                        } else {
+                            stopService(svcIntent);
+                            emitScreenShareEvent("cancelled");
+                        }
+                    } catch (Exception ignored) {
+                        emitScreenShareEvent("cancelled");
+                    }
+                } else {
+                    emitScreenShareEvent("cancelled");
+                }
+            }
+        );
+
         // Allow incoming call screens to wake & display over the lock screen
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
@@ -133,6 +223,12 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         configureWebView();
         flushPendingCallAction();
+    }
+
+    @Override
+    public void onDestroy() {
+        stopScreenShareInternal();
+        super.onDestroy();
     }
 
     /**
@@ -246,6 +342,16 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void abandonCallAudioFocus() {
             abandonCallAudioFocusInternal();
+        }
+
+        @JavascriptInterface
+        public void startScreenShare() {
+            startScreenShareInternal();
+        }
+
+        @JavascriptInterface
+        public void stopScreenShare() {
+            stopScreenShareInternal();
         }
     }
 

@@ -349,6 +349,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const isScreenSharingRef = useRef<boolean>(false);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -373,7 +375,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [session?.access_token]);
 
   // ---- Leaf callbacks (zero forward references) ----
+  const stopScreenShareStreams = useCallback(() => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => {
+        try { t.stop(); } catch {}
+      });
+      screenStreamRef.current = null;
+    }
+    isScreenSharingRef.current = false;
+    setSharing(false);
+    try { (window as any)?.AveriaNativeCall?.stopScreenShare?.(); } catch {}
+  }, []);
+
   const dismissNativeAndDesktopNotifications = useCallback(() => {
+    try {
+      toneRef.current.stop();
+    } catch {}
     try {
       (window as any)?.AveriaNativeCall?.dismissIncomingCallNotification?.();
       (window as any)?.AveriaNativeCall?.cancelIncomingCallNotification?.();
@@ -381,6 +398,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (desktopNotifRef.current) {
       try { desktopNotifRef.current.close(); } catch {}
       desktopNotifRef.current = null;
+    }
+    const globalNotif = (window as any)?.__AVERIA_DESKTOP_NOTIF__ as Notification | null | undefined;
+    if (globalNotif) {
+      try { globalNotif.close(); } catch {}
+      (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
+    }
+  }, []);
+
+  const syncRemoteVideoLive = useCallback((remote: MediaStream | null) => {
+    if (remote && remote.getVideoTracks().some((t) => t.readyState === 'live')) {
+      setHasRemoteVideoFrame(true);
+      remoteVideoRef.current?.play?.().catch(() => {});
     }
   }, []);
 
@@ -528,6 +557,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     localStreamRef.current = null;
     remoteStreamRef.current?.getTracks().forEach((t) => t.stop());
     remoteStreamRef.current = null;
+    stopScreenShareStreams();
 
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
@@ -541,12 +571,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setMuted(false);
     setSpeakerMuted(false);
     setCamOff(false);
-    setSharing(false);
     setMinimized(false);
     setRemoteStreamVersion(0);
     setHasRemoteVideoFrame(false);
     dismissNativeAndDesktopNotifications();
-  }, [stopTonesAndTimers, dismissNativeAndDesktopNotifications]);
+  }, [stopTonesAndTimers, stopScreenShareStreams, dismissNativeAndDesktopNotifications]);
 
   const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' | 'busy' = 'ended') => {
     const active = callRef.current;
@@ -568,6 +597,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       } catch {}
     }
 
+    stopScreenShareStreams();
+    dismissNativeAndDesktopNotifications();
     cleanupMedia(playToneAfter);
     setCall(null);
     void clearCallNotifications();
@@ -597,7 +628,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         summary: `${active.callType === 'video' ? 'Video' : 'Audio'} call with ${active.peer.name} (${reason})`,
       });
     }
-  }, [cleanupMedia, clearCallNotifications, user]);
+  }, [cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, stopScreenShareStreams, user]);
 
   const handleIncomingCallPayload = useCallback(async (row: any) => {
     if (!user || !row?.id || row.callee_id !== user.id || row.status !== 'ringing') return;
@@ -630,8 +661,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
       try {
         if (desktopNotifRef.current) {
-          desktopNotifRef.current.close();
+          try { desktopNotifRef.current.close(); } catch {}
           desktopNotifRef.current = null;
+        }
+        const prevGlobal = (window as any).__AVERIA_DESKTOP_NOTIF__ as Notification | null | undefined;
+        if (prevGlobal) {
+          try { prevGlobal.close(); } catch {}
+          (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
         }
         const n = new Notification(peer.name, {
           body: `Incoming ${row.call_type === 'video' ? 'Video' : 'Voice'} Call…`,
@@ -643,8 +679,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
           try { window.focus(); } catch {}
           try { n.close(); } catch {}
           desktopNotifRef.current = null;
+          (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
         };
         desktopNotifRef.current = n;
+        (window as any).__AVERIA_DESKTOP_NOTIF__ = n;
       } catch {}
     }
   }, [resolveCallerProfile, user]);
@@ -672,6 +710,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
       setRemoteStreamVersion((v) => v + 1);
       attachStreamsToElements();
+      syncRemoteVideoLive(remote);
       remoteAudioRef.current?.play?.().catch(() => {});
       remoteVideoRef.current?.play?.().catch(() => {});
     };
@@ -723,7 +762,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
     pcRef.current = pc;
     return pc;
-  }, [attachStreamsToElements, dismissNativeAndDesktopNotifications, stopTonesAndTimers, user?.id]);
+  }, [attachStreamsToElements, dismissNativeAndDesktopNotifications, stopTonesAndTimers, syncRemoteVideoLive, user?.id]);
 
   const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
     if (!user) return;
@@ -848,6 +887,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
       await flushPendingIce(pc);
+      syncRemoteVideoLive(remoteStreamRef.current);
 
       if (pc.signalingState !== 'have-remote-offer') {
         throw new Error(`Unexpected signaling state: ${pc.signalingState}`);
@@ -855,6 +895,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      syncRemoteVideoLive(remoteStreamRef.current);
 
       try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
 
@@ -874,7 +915,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       toast.error(err?.message || 'Could not establish call');
       await endCall('declined');
     }
-  }, [clearCallNotifications, createPeerConnection, dismissNativeAndDesktopNotifications, endCall, flushPendingIce, stopTonesAndTimers, user]);
+  }, [clearCallNotifications, createPeerConnection, dismissNativeAndDesktopNotifications, endCall, flushPendingIce, stopTonesAndTimers, syncRemoteVideoLive, user]);
 
   const inviteParticipant = useCallback(async (profile: ChatProfile) => {
     const active = callRef.current;
@@ -982,12 +1023,42 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   // ---- Effects (all callbacks already declared above -> ZERO TDZ risk) ----
   useEffect(() => {
+    isScreenSharingRef.current = sharing;
+    if (!sharing) {
+      lastPeerHeartbeatRef.current = Date.now();
+    }
+  }, [sharing]);
+
+  useEffect(() => {
     callRef.current = call;
     activeCallIdRef.current = call?.sessionId ?? null;
-    if (!call || call.status === 'active') {
+    if (!call) {
+      stopScreenShareStreams();
+      dismissNativeAndDesktopNotifications();
+    } else if (call.status === 'active') {
       dismissNativeAndDesktopNotifications();
     }
-  }, [call, dismissNativeAndDesktopNotifications]);
+  }, [call, dismissNativeAndDesktopNotifications, stopScreenShareStreams]);
+
+  useEffect(() => {
+    const onNativeScreenShare = (e: Event) => {
+      const status = (e as CustomEvent)?.detail?.status;
+      if (status === 'started') {
+        isScreenSharingRef.current = true;
+        setSharing(true);
+        toast.success('Screen sharing started');
+      } else if (status === 'cancelled') {
+        isScreenSharingRef.current = false;
+        setSharing(false);
+        toast.info('Screen share cancelled');
+      } else if (status === 'stopped') {
+        isScreenSharingRef.current = false;
+        setSharing(false);
+      }
+    };
+    window.addEventListener('averia:native-screen-share', onNativeScreenShare);
+    return () => window.removeEventListener('averia:native-screen-share', onNativeScreenShare);
+  }, []);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -1045,13 +1116,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }, 4000);
 
     heartbeatCheckTimerRef.current = window.setInterval(() => {
-      if (callRef.current?.status === 'active' && Date.now() - lastPeerHeartbeatRef.current > 12000) {
+      if (document.hidden || isScreenSharingRef.current) {
+        lastPeerHeartbeatRef.current = Date.now();
+        return;
+      }
+      if (callRef.current?.status === 'active' && Date.now() - lastPeerHeartbeatRef.current > 35000) {
         toast.info('Call Ended');
         void endCall('ended');
       }
     }, 4000);
 
+    const onVisibility = () => {
+      if (!document.hidden) {
+        lastPeerHeartbeatRef.current = Date.now();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(durationId);
       if (heartbeatSendTimerRef.current !== null) {
         window.clearInterval(heartbeatSendTimerRef.current);
@@ -1250,6 +1333,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             try {
               await pc.setRemoteDescription(new RTCSessionDescription(row.answer));
               await flushPendingIce(pc);
+              syncRemoteVideoLive(remoteStreamRef.current);
               stopTonesAndTimers();
               dismissNativeAndDesktopNotifications();
               lastPeerHeartbeatRef.current = Date.now();
@@ -1278,7 +1362,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       supabase.removeChannel(signalCh);
       supabase.removeChannel(dbCh);
     };
-  }, [user?.id, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers]);
+  }, [user?.id, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers, syncRemoteVideoLive]);
 
   // Consume persisted native Android Green ANSWER / Open intent reliably after auth is ready
   useEffect(() => {
@@ -1549,22 +1633,52 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const toggleScreenShare = async () => {
     const pc = pcRef.current;
     if (!pc) return;
-    if (sharing) {
+    if (sharing || isScreenSharingRef.current) {
       const camTrack = localStreamRef.current?.getVideoTracks()[0];
       const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && camTrack) await sender.replaceTrack(camTrack);
-      setSharing(false);
+      if (sender && camTrack) {
+        try { await sender.replaceTrack(camTrack); } catch {}
+      }
+      stopScreenShareStreams();
       return;
     }
+
+    const canGetDisplayMedia = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+    if (!canGetDisplayMedia) {
+      const nativeBridge = (window as any)?.AveriaNativeCall;
+      if (nativeBridge?.startScreenShare) {
+        try {
+          nativeBridge.startScreenShare();
+        } catch {
+          toast.error('Screen share cancelled');
+        }
+      } else {
+        toast.info('Screen sharing is not supported on this device');
+      }
+      return;
+    }
+
     try {
       const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      screenStreamRef.current = screen;
       const track = screen.getVideoTracks()[0];
       const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) await sender.replaceTrack(track);
-      track.onended = () => setSharing(false);
+      if (sender && track) await sender.replaceTrack(track);
+      if (track) {
+        track.onended = () => {
+          const camTrack = localStreamRef.current?.getVideoTracks()[0];
+          const videoSender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
+          if (videoSender && camTrack) {
+            void videoSender.replaceTrack(camTrack).catch(() => {});
+          }
+          stopScreenShareStreams();
+        };
+      }
+      isScreenSharingRef.current = true;
       setSharing(true);
     } catch {
-      toast.error('Screen share cancelled');
+      stopScreenShareStreams();
+      toast.info('Screen share cancelled');
     }
   };
 
@@ -1756,37 +1870,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
             ) : showActiveVideo ? (
               <>
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/85 to-transparent" />
-
-                <div className="pointer-events-auto absolute top-4 left-4 z-20 flex flex-wrap items-center gap-2">
-                  <div className="px-3.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-2 border border-white/15 shadow-lg">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="max-w-[130px] truncate">{call.peer.name}</span>
-                    <span className="font-mono text-emerald-400">{formatDuration(duration)}</span>
-                  </div>
-                  {(recording || peerRecording) && (
-                    <div className="px-2.5 py-1 rounded-full bg-red-600/85 text-white text-[10px] font-bold flex items-center gap-1.5 animate-pulse">
-                      <Circle className="h-2.5 w-2.5 fill-white" /> REC
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void toggleDataSaver()}
-                    title="Toggle Data Saver Audio"
-                    className={`px-2.5 py-1 rounded-full backdrop-blur-md text-[10px] font-mono border flex items-center gap-1 transition ${
-                      dataSaver ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'bg-black/50 border-white/15 text-white/85'
-                    }`}
-                  >
-                    <Signal className={`h-3 w-3 ${callStats.quality === 3 ? 'text-emerald-400' : callStats.quality === 2 ? 'text-amber-400' : 'text-red-400'}`} />
-                    {callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'Live'}
-                    {callStats.resolution && !dataSaver ? ` · ${callStats.resolution}` : ''}
-                    {dataSaver ? ' · Audio Saver' : ''}
-                  </button>
-                </div>
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/85 to-transparent" />
 
                 {/* Live Captions Bar (only when toggled ON) */}
                 {captionsOn && liveCaption && (
-                  <div className="pointer-events-none absolute bottom-28 left-1/2 -translate-x-1/2 z-20 max-w-[85vw] sm:max-w-lg px-4 py-2 rounded-xl bg-black/70 backdrop-blur-md text-xs text-white text-center border border-white/10">
+                  <div className="pointer-events-none absolute bottom-40 md:bottom-28 left-1/2 -translate-x-1/2 z-20 max-w-[85vw] sm:max-w-lg px-4 py-2 rounded-xl bg-black/70 backdrop-blur-md text-xs text-white text-center border border-white/10">
                     {liveCaption}
                   </div>
                 )}
@@ -1860,29 +1948,63 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </div>
             )}
 
-            <div className="pointer-events-auto absolute top-4 right-4 flex items-center gap-2 z-20">
-              {call.status !== 'ringing' && (
-                <>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="hidden sm:inline-flex h-9 w-9 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
-                    onClick={() => void toggleFullscreen()}
-                    title={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
-                    aria-label={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
-                  >
-                    {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
-                    onClick={() => setMinimized(true)}
-                  >
-                    <Minimize2 className="h-4 w-4 mr-1.5" /> PiP
-                  </Button>
-                </>
-              )}
+            <div className="pointer-events-auto absolute top-3 inset-x-0 z-20 flex items-center justify-between gap-2 px-3 w-full">
+              <div className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
+                {showActiveVideo && (
+                  <>
+                    <div className="min-w-0 px-2.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-1.5 border border-white/15 shadow-lg">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                      <span className="max-w-[92px] sm:max-w-[140px] truncate">{call.peer.name}</span>
+                      <span className="font-mono text-emerald-400 shrink-0">{formatDuration(duration)}</span>
+                    </div>
+                    {(recording || peerRecording) && (
+                      <div className="shrink-0 px-2 py-1 rounded-full bg-red-600/85 text-white text-[10px] font-bold flex items-center gap-1 animate-pulse">
+                        <Circle className="h-2 w-2 fill-white" /> REC
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void toggleDataSaver()}
+                      title="Toggle Data Saver Audio"
+                      className={`shrink-0 px-2 py-1 rounded-full backdrop-blur-md text-[10px] font-mono border flex items-center gap-1 transition ${
+                        dataSaver ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'bg-black/50 border-white/15 text-white/85'
+                      }`}
+                    >
+                      <Signal className={`h-3 w-3 shrink-0 ${callStats.quality === 3 ? 'text-emerald-400' : callStats.quality === 2 ? 'text-amber-400' : 'text-red-400'}`} />
+                      <span>{callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'Live'}</span>
+                      <span className="hidden sm:inline">
+                        {callStats.resolution && !dataSaver ? ` · ${callStats.resolution}` : ''}
+                        {dataSaver ? ' · Audio Saver' : ''}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="shrink-0 flex items-center gap-1.5">
+                {call.status !== 'ringing' && (
+                  <>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="hidden sm:inline-flex h-9 w-9 shrink-0 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
+                      onClick={() => void toggleFullscreen()}
+                      title={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
+                      aria-label={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
+                    >
+                      {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="shrink-0 h-8 px-2.5 sm:h-9 sm:px-3 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
+                      onClick={() => setMinimized(true)}
+                    >
+                      <Minimize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 mr-1" /> PiP
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
 
             {call.direction === 'incoming' && call.status === 'ringing' ? (
@@ -1914,7 +2036,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 </div>
               </div>
             ) : (
-              <div className="pointer-events-auto absolute bottom-8 sm:bottom-10 z-20 flex items-center gap-3 px-5 py-3 rounded-full bg-black/50 border border-white/15 backdrop-blur-2xl shadow-2xl">
+              <div className="pointer-events-auto absolute bottom-6 sm:bottom-10 inset-x-0 z-20 px-3 flex justify-center">
+                <div className="grid grid-cols-5 gap-2.5 max-w-[340px] w-full mx-auto place-items-center md:flex md:flex-row md:max-w-none md:w-auto md:gap-3 px-3.5 py-3 md:px-5 md:py-3 rounded-3xl md:rounded-full bg-black/55 border border-white/15 backdrop-blur-2xl shadow-2xl">
                 <button
                   type="button"
                   onClick={toggleMute}
@@ -2019,10 +2142,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
                   onClick={() => void endCall('ended')}
                   aria-label="End call"
                   style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
-                  className="h-12 w-12 rounded-full shadow-lg shadow-red-500/40 flex items-center justify-center transition hover:brightness-110 active:scale-95"
+                  className="h-11 w-11 md:h-12 md:w-12 rounded-full shadow-lg shadow-red-500/40 flex items-center justify-center transition hover:brightness-110 active:scale-95"
                 >
                   <PhoneOff className="h-5 w-5 text-white" />
                 </button>
+                </div>
               </div>
             )}
           </motion.div>
