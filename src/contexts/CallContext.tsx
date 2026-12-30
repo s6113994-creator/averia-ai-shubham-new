@@ -3,11 +3,13 @@ import {
 } from 'react';
 import {
   Phone, PhoneOff, Video, VideoOff, Mic, MicOff, MonitorUp, Minimize2, Maximize2,
-  Volume2, VolumeX, Pause, Play,
+  Volume2, VolumeX, Pause, Play, UserPlus,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { UserAvatar } from '@/components/UserAvatar';
+import { AddParticipantModal } from '@/components/chat/AddParticipantModal';
+import type { ChatProfile } from '@/components/chat/NewChatModal';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { isTableUnavailableForSession, markTableUnavailableIf404 } from '@/lib/supabaseTableGuard';
@@ -93,15 +95,28 @@ interface ActiveCallState {
   status: 'ringing' | 'active' | 'on_hold';
 }
 
+interface ConferencePeer {
+  userId: string;
+  name: string;
+  avatar: string | null;
+  muted: boolean;
+  speaking: boolean;
+  stream: MediaStream | null;
+}
+
 interface CallContextValue {
   activeCall: ActiveCallState | null;
   startCall: (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => Promise<void>;
+  startGroupCall: (peers: CallPeer[], callType: 'audio' | 'video', threadId: string, groupName: string) => Promise<void>;
+  inviteParticipant: (profile: ChatProfile) => Promise<void>;
   endCall: (reason?: 'ended' | 'declined' | 'missed' | 'busy') => Promise<void>;
 }
 
 const CallContext = createContext<CallContextValue>({
   activeCall: null,
   startCall: async () => {},
+  startGroupCall: async () => {},
+  inviteParticipant: async () => {},
   endCall: async () => {},
 });
 
@@ -301,9 +316,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [duration, setDuration] = useState(0);
   const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
   const [hasRemoteVideoFrame, setHasRemoteVideoFrame] = useState(false);
+  const [addParticipantOpen, setAddParticipantOpen] = useState(false);
+  const [conferencePeers, setConferencePeers] = useState<ConferencePeer[]>([]);
 
   // ---- All refs declared strictly before callbacks & effects ----
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -454,6 +473,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
     try { (window as any)?.AveriaNativeCall?.abandonCallAudioFocus?.(); } catch {}
     try { pcRef.current?.close(); } catch {}
     pcRef.current = null;
+    peersRef.current.forEach((p) => { try { p.close(); } catch {} });
+    peersRef.current.clear();
+    remoteStreamsRef.current.forEach((s) => { s.getTracks().forEach((t) => t.stop()); });
+    remoteStreamsRef.current.clear();
+    setConferencePeers([]);
+    setAddParticipantOpen(false);
 
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
@@ -791,6 +816,102 @@ export function CallProvider({ children }: { children: ReactNode }) {
       await endCall('declined');
     }
   }, [clearCallNotifications, createPeerConnection, dismissNativeAndDesktopNotifications, endCall, flushPendingIce, stopTonesAndTimers, user]);
+
+  const inviteParticipant = useCallback(async (profile: ChatProfile) => {
+    const active = callRef.current;
+    if (!active || !user || !profile.user_id) return;
+    const peerName = profile.display_name || profile.full_name || 'Averia User';
+
+    // Track in conference state immediately
+    setConferencePeers((prev) =>
+      prev.some((p) => p.userId === profile.user_id)
+        ? prev
+        : [...prev, { userId: profile.user_id, name: peerName, avatar: profile.avatar_url ?? null, muted: false, speaking: false, stream: null }]
+    );
+
+    // Record in call_participants if migration is applied
+    if (!isTableUnavailableForSession('call_participants')) {
+      const { error } = await sb.from('call_participants').upsert({
+        session_id: active.sessionId,
+        user_id: profile.user_id,
+        status: 'ringing',
+      });
+      if (error) markTableUnavailableIf404('call_participants', error);
+    }
+
+    // Ring the invited user via instant broadcast
+    signalChRef.current?.send({
+      type: 'broadcast',
+      event: 'incoming_call',
+      payload: {
+        id: crypto.randomUUID(),
+        session_id: active.sessionId,
+        thread_id: active.threadId,
+        caller_id: user.id,
+        callee_id: profile.user_id,
+        call_type: active.callType,
+        status: 'ringing',
+        offer: incomingOfferRef.current,
+        is_group: true,
+      },
+    });
+
+    void pushUserNotification({
+      userId: profile.user_id,
+      type: 'call',
+      title: `Conference ${active.callType} call`,
+      body: `You were invited to join ${active.peer.name}`,
+      actionUrl: '/chat',
+    });
+
+    toast.success(`Invited ${peerName} to the call`);
+  }, [user]);
+
+  const startGroupCall = useCallback(async (peers: CallPeer[], callType: 'audio' | 'video', threadId: string, groupName: string) => {
+    if (!user || peers.length === 0) return;
+    const primary = peers[0];
+    await startCall(
+      { userId: primary.userId, name: groupName, avatar: primary.avatar, averiaId: `${peers.length + 1} members` },
+      callType,
+      threadId
+    );
+
+    // Ring all remaining group members simultaneously
+    const others = peers.slice(1);
+    setConferencePeers(
+      peers.map((p) => ({
+        userId: p.userId,
+        name: p.name,
+        avatar: p.avatar ?? null,
+        muted: false,
+        speaking: false,
+        stream: null,
+      }))
+    );
+
+    for (const p of others) {
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'incoming_call',
+        payload: {
+          id: crypto.randomUUID(),
+          thread_id: threadId,
+          caller_id: user.id,
+          callee_id: p.userId,
+          call_type: callType,
+          status: 'ringing',
+          is_group: true,
+        },
+      });
+      void pushUserNotification({
+        userId: p.userId,
+        type: 'call',
+        title: `Group ${callType} call: ${groupName}`,
+        body: 'Tap to join the call.',
+        actionUrl: '/chat',
+      });
+    }
+  }, [startCall, user]);
 
   const resumeFromHold = useCallback(() => {
     localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
@@ -1196,10 +1317,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
   };
 
   const showActiveVideo = Boolean(call && !minimized && call.callType === 'video' && call.status === 'active');
+  const isConferenceGrid = Boolean(call && !minimized && call.status === 'active' && conferencePeers.length >= 2);
+  const activeExcludeIds = [
+    ...(user?.id ? [user.id] : []),
+    ...(call?.peer.userId ? [call.peer.userId] : []),
+    ...conferencePeers.map((p) => p.userId),
+  ];
 
   return (
-    <CallContext.Provider value={{ activeCall: call, startCall, endCall }}>
+    <CallContext.Provider value={{ activeCall: call, startCall, startGroupCall, inviteParticipant, endCall }}>
       {children}
+
+      <AddParticipantModal
+        open={addParticipantOpen}
+        onOpenChange={setAddParticipantOpen}
+        excludeIds={activeExcludeIds}
+        onInvite={inviteParticipant}
+      />
 
       {/* Dedicated permanently mounted remote-only audio element for crystal clear voice */}
       <audio ref={remoteAudioRef} autoPlay playsInline muted={false} className="hidden" />
@@ -1301,7 +1435,31 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </>
             )}
 
-            {showActiveVideo ? (
+            {isConferenceGrid ? (
+              <div className="pointer-events-auto relative z-10 w-full max-w-[1040px] max-h-[72vh] px-4 grid grid-cols-2 md:grid-cols-3 gap-3 overflow-y-auto">
+                {/* Local tile */}
+                <div className="relative aspect-video rounded-2xl bg-zinc-900 border-2 border-emerald-400/60 overflow-hidden flex flex-col items-center justify-center shadow-xl">
+                  <UserAvatar name="You" size="md" />
+                  <span className="absolute bottom-2 left-2.5 text-[11px] font-medium text-white bg-black/55 px-2 py-0.5 rounded-full flex items-center gap-1">
+                    You {muted && <MicOff className="h-3 w-3 text-red-400" />}
+                  </span>
+                </div>
+                {/* Remote conference participants */}
+                {conferencePeers.map((cp) => (
+                  <div
+                    key={cp.userId}
+                    className={`relative aspect-video rounded-2xl bg-zinc-900 overflow-hidden flex flex-col items-center justify-center shadow-xl border-2 transition ${
+                      cp.speaking ? 'border-emerald-400 shadow-emerald-500/20' : 'border-white/10'
+                    }`}
+                  >
+                    <UserAvatar url={cp.avatar} name={cp.name} size="md" />
+                    <span className="absolute bottom-2 left-2.5 text-[11px] font-medium text-white bg-black/55 px-2 py-0.5 rounded-full flex items-center gap-1 max-w-[85%] truncate">
+                      {cp.name} {cp.muted && <MicOff className="h-3 w-3 text-red-400 shrink-0" />}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : showActiveVideo ? (
               <>
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/85 to-transparent" />
@@ -1470,6 +1628,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
                     className={`h-11 w-11 rounded-full flex items-center justify-center transition ${sharing ? 'bg-primary text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
                   >
                     <MonitorUp className="h-5 w-5" />
+                  </button>
+                )}
+                {call.status !== 'ringing' && (
+                  <button
+                    type="button"
+                    onClick={() => setAddParticipantOpen(true)}
+                    title="Add Participant"
+                    aria-label="Add Participant"
+                    className="h-11 w-11 rounded-full flex items-center justify-center bg-white/15 hover:bg-white/25 text-white transition"
+                  >
+                    <UserPlus className="h-5 w-5" />
                   </button>
                 )}
                 <button
