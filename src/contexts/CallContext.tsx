@@ -665,67 +665,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [user?.id, cleanupMedia, clearCallNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers]);
 
-  // Handle native Android notification action intents (Accept / Decline / Open from locked screen)
-  useEffect(() => {
-    if (!user) return;
-    const processNativeAction = async (detail: any) => {
-      if (!detail || !detail.session_id) return;
-      try { (window as any)?.AveriaNativeCall?.clearPendingCallAction?.(); } catch {}
-      (window as any).__AVERIA_PENDING_CALL_ACTION__ = null;
-
-      const sessionId = String(detail.session_id);
-      if (detail.action === 'decline') {
-        if (activeCallIdRef.current === sessionId) {
-          await endCall('declined');
-        }
-        return;
-      }
-
-      const { data: sessionRow } = await sb
-        .from('call_sessions')
-        .select('*')
-        .eq('id', sessionId)
-        .maybeSingle();
-
-      if (!sessionRow || ['ended', 'declined', 'missed'].includes(sessionRow.status)) {
-        return;
-      }
-
-      activeCallIdRef.current = sessionRow.id;
-      incomingOfferRef.current = sessionRow.offer ?? null;
-      const peer = await resolveCallerProfile(sessionRow.caller_id || detail.caller_id || '');
-      const nextState: ActiveCallState = {
-        sessionId: sessionRow.id,
-        threadId: sessionRow.thread_id || detail.thread_id || '',
-        peer,
-        callType: sessionRow.call_type === 'video' ? 'video' : 'audio',
-        direction: 'incoming',
-        status: 'ringing',
-      };
-      callRef.current = nextState;
-      setCall(nextState);
-
-      if (detail.action === 'accept') {
-        setTimeout(() => {
-          void acceptCall();
-        }, 120);
-      }
-    };
-
-    const onNative = (e: Event) => {
-      void processNativeAction((e as CustomEvent).detail);
-    };
-
-    window.addEventListener('averia:native-call-action', onNative);
-    const pending = (window as any).__AVERIA_PENDING_CALL_ACTION__;
-    if (pending) {
-      void processNativeAction(pending);
-    }
-    return () => {
-      window.removeEventListener('averia:native-call-action', onNative);
-    };
-  }, [user, endCall, resolveCallerProfile, acceptCall]);
-
   const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
     if (!user) return;
     if (isTableUnavailableForSession('call_sessions')) {
@@ -867,6 +806,67 @@ export function CallProvider({ children }: { children: ReactNode }) {
       await endCall('declined');
     }
   }, [clearCallNotifications, createPeerConnection, endCall, flushPendingIce, stopTonesAndTimers, user]);
+
+  // Handle native Android notification action intents (Accept / Decline / Open from locked screen)
+  useEffect(() => {
+    if (!user) return;
+    const processNativeAction = async (detail: any) => {
+      if (!detail || !detail.session_id) return;
+      try { (window as any)?.AveriaNativeCall?.clearPendingCallAction?.(); } catch {}
+      (window as any).__AVERIA_PENDING_CALL_ACTION__ = null;
+
+      const sessionId = String(detail.session_id);
+      if (detail.action === 'decline') {
+        if (activeCallIdRef.current === sessionId) {
+          await endCall('declined');
+        }
+        return;
+      }
+
+      const { data: sessionRow } = await sb
+        .from('call_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+
+      if (!sessionRow || ['ended', 'declined', 'missed'].includes(sessionRow.status)) {
+        return;
+      }
+
+      activeCallIdRef.current = sessionRow.id;
+      incomingOfferRef.current = sessionRow.offer ?? null;
+      const peer = await resolveCallerProfile(sessionRow.caller_id || detail.caller_id || '');
+      const nextState: ActiveCallState = {
+        sessionId: sessionRow.id,
+        threadId: sessionRow.thread_id || detail.thread_id || '',
+        peer,
+        callType: sessionRow.call_type === 'video' ? 'video' : 'audio',
+        direction: 'incoming',
+        status: 'ringing',
+      };
+      callRef.current = nextState;
+      setCall(nextState);
+
+      if (detail.action === 'accept') {
+        setTimeout(() => {
+          void acceptCall();
+        }, 120);
+      }
+    };
+
+    const onNative = (e: Event) => {
+      void processNativeAction((e as CustomEvent).detail);
+    };
+
+    window.addEventListener('averia:native-call-action', onNative);
+    const pending = (window as any).__AVERIA_PENDING_CALL_ACTION__;
+    if (pending) {
+      void processNativeAction(pending);
+    }
+    return () => {
+      window.removeEventListener('averia:native-call-action', onNative);
+    };
+  }, [user, endCall, resolveCallerProfile, acceptCall]);
 
   const toggleMute = () => {
     const next = !muted;
