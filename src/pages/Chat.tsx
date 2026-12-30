@@ -27,6 +27,7 @@ import { ChatMedia, MediaLightbox, AudioWave } from '@/components/chat/ChatMedia
 import { ChatAIAssistant } from '@/components/chat/ChatAIAssistant';
 import { ChatCanvas } from '@/components/chat/ChatCanvas';
 import { EscrowDialog } from '@/components/chat/EscrowDialog';
+import { CallHistoryList } from '@/components/chat/CallHistoryList';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/contexts/CallContext';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -126,7 +127,7 @@ export default function Chat() {
   const [listQuery, setListQuery] = useState('');
   const [threadQuery, setThreadQuery] = useState('');
   const [showThreadSearch, setShowThreadSearch] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'unread' | 'requests' | 'vault' | 'pinned' | 'work' | 'personal'>('all');
+  const [filter, setFilter] = useState<'all' | 'unread' | 'calls' | 'requests' | 'vault' | 'pinned' | 'work' | 'personal'>('all');
   const [panicBlur, setPanicBlur] = useState(false);
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const [vaultPinOpen, setVaultPinOpen] = useState(false);
@@ -958,7 +959,7 @@ export default function Chat() {
     toast.success(`Reminder saved for ${due.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
   };
 
-  const handleSelectFilter = (k: 'all' | 'unread' | 'requests' | 'vault' | 'pinned' | 'work' | 'personal') => {
+  const handleSelectFilter = (k: 'all' | 'unread' | 'calls' | 'requests' | 'vault' | 'pinned' | 'work' | 'personal') => {
     if (k === 'vault' && !vaultUnlocked) {
       setVaultPinInput('');
       setVaultPinOpen(true);
@@ -1037,7 +1038,7 @@ export default function Chat() {
                 placeholder="Search threads or Averia ID..." className="pl-8 h-9 text-xs rounded-xl bg-white/[0.05] border-white/[0.08]" />
             </div>
             <div className="flex w-full gap-1.5 overflow-x-auto scrollbar-hide">
-              {([['all', 'All'], ['unread', 'Unread'], ['requests', 'Requests'], ['pinned', 'Pinned'], ['vault', 'Vault'], ['work', 'Work'], ['personal', 'Personal']] as const).map(([k, label]) => {
+              {([['all', 'All'], ['unread', 'Unread'], ['calls', 'Calls'], ['requests', 'Requests'], ['pinned', 'Pinned'], ['vault', 'Vault'], ['work', 'Work'], ['personal', 'Personal']] as const).map(([k, label]) => {
                 const activeFilter = filter === k;
                 return (
                   <button
@@ -1054,6 +1055,7 @@ export default function Chat() {
                     }`}
                   >
                     {k === 'vault' && <Lock className="h-2.5 w-2.5" />}
+                    {k === 'calls' && <Phone className="h-2.5 w-2.5" />}
                     {label}
                   </button>
                 );
@@ -1073,7 +1075,14 @@ export default function Chat() {
           )}
 
           <ScrollArea className="flex-1 min-h-0 thin-scroll">
-            {loading ? (
+            {filter === 'calls' ? (
+              <CallHistoryList
+                userId={user.id}
+                knownProfiles={profiles}
+                onStartCall={startCall}
+                searchQuery={listQuery}
+              />
+            ) : loading ? (
               <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
             ) : contacts.length === 0 ? (
               <div className="text-center py-14 px-6">
