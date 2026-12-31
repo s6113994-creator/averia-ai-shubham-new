@@ -2,6 +2,17 @@ import {
   createContext, useContext, useState, useRef, useEffect, useCallback, ReactNode,
 } from 'react';
 import {
+  Room,
+  RoomEvent,
+  Track,
+  VideoPresets,
+  ConnectionQuality,
+  type RemoteTrack,
+  type RemoteTrackPublication,
+  type RemoteParticipant,
+  type LocalTrackPublication,
+} from 'livekit-client';
+import {
   Phone, PhoneOff, Video, VideoOff, Mic, MicOff, MonitorUp, Minimize2, Maximize2,
   Volume2, VolumeX, Pause, Play, UserPlus, PenTool, Circle, Smile, Subtitles, Signal,
 } from 'lucide-react';
@@ -20,66 +31,9 @@ import { registerNativePushToken } from '@/lib/nativePush';
 import { toast } from 'sonner';
 
 const sb = supabase as any;
-
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-    // Public TURN relay servers for reliable 4G mobile <-> Wi-Fi laptop NAT traversal
-    {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-  ],
-  iceCandidatePoolSize: 6,
-};
-
-function getMediaConstraints(callType: 'audio' | 'video'): MediaStreamConstraints {
-  return {
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-    },
-    video:
-      callType === 'video'
-        ? {
-            facingMode: 'user',
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            frameRate: { ideal: 30 },
-          }
-        : false,
-  };
-}
-
-async function applyVideoBitrateCap(pc: RTCPeerConnection, maxBitrate = 1_500_000) {
-  try {
-    const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-    if (!sender || typeof sender.getParameters !== 'function') return;
-    const params = sender.getParameters();
-    if (!params.encodings || params.encodings.length === 0) {
-      params.encodings = [{}];
-    }
-    params.encodings[0].maxBitrate = maxBitrate;
-    await sender.setParameters(params);
-  } catch {
-    // Browser may restrict setParameters until negotiation finishes
-  }
-}
+const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 export interface CallPeer {
   userId: string;
@@ -137,12 +91,56 @@ const formatDuration = (sec: number) => {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 };
 
+async function fetchLiveKitToken(opts: {
+  roomName: string;
+  participantIdentity: string;
+  participantName: string;
+}): Promise<{ token: string; url: string }> {
+  const envUrl = (import.meta.env.VITE_LIVEKIT_URL as string | undefined) || '';
+
+  // 1) Prefer Vercel Edge endpoint /api/livekit-token
+  try {
+    const res = await fetch('/api/livekit-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.token) {
+        return { token: data.token, url: envUrl || data.url || '' };
+      }
+    }
+  } catch {
+    // Fall through to Supabase Edge Function
+  }
+
+  // 2) Fallback to Supabase Edge Function livekit-token
+  const { data, error } = await supabase.functions.invoke('livekit-token', { body: opts });
+  if (error || !data?.token) {
+    throw new Error(error?.message || data?.error || 'Could not obtain LiveKit access token');
+  }
+  return { token: data.token, url: envUrl || data.url || '' };
+}
+
+async function closeAllServiceWorkerCallNotifications() {
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const reg of regs) {
+        const list = await reg.getNotifications({ tag: 'averia-call' }).catch(() => []);
+        list.forEach((n) => { try { n.close(); } catch {} });
+      }
+    }
+  } catch {}
+}
+
 /**
  * Singleton tone controller (guarantees ONLY ONE ringtone/tone instance plays at a time):
- * - Outgoing Caller: soft `/sounds/ringback.mp3` or Web Audio 425 Hz telecom ringback
- * - Incoming Callee: loud `/sounds/ringtone.mp3` (vol 1.0) or crisp harmonic bell melody + vibrate
- * - Busy tone: short rapid 480/620 Hz beeps
- * - Unavailable tone: subtle descending 3-tone chime
+ * - Native Android: silenced so Android's default system ringtone plays exclusively.
+ * - Outgoing Caller: soft `/sounds/ringback.mp3` or Web Audio 425 Hz telecom ringback.
+ * - Incoming Callee (Desktop/Web): loud `/sounds/ringtone.mp3` or crisp bell melody + vibrate.
+ * - Busy / Unavailable tones for call feedback.
  */
 function createTonePlayer() {
   let ctx: AudioContext | null = null;
@@ -206,9 +204,7 @@ function createTonePlayer() {
       osc.start(t0);
       osc.stop(t0 + durationSec + 0.03);
       activeOscs.push(osc);
-    } catch {
-      // Autoplay blocked or Web Audio unavailable
-    }
+    } catch {}
   };
 
   const startWebAudioRingback = () => {
@@ -328,7 +324,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [videoFitMode, setVideoFitMode] = useState<'auto' | 'contain' | 'cover'>('auto');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [duration, setDuration] = useState(0);
-  const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
   const [hasRemoteVideoFrame, setHasRemoteVideoFrame] = useState(false);
   const [isDirectCallPending, setIsDirectCallPending] = useState<boolean>(() =>
     typeof window !== 'undefined' ? Boolean((window as any).__AVERIA_DIRECT_CALL__) : false
@@ -353,35 +348,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [captionsOn, setCaptionsOn] = useState(false);
   const [liveCaption, setLiveCaption] = useState('');
 
-  // ---- All refs declared strictly before callbacks & effects ----
-  const pcRef = useRef<RTCPeerConnection | null>(null);
+  // ---- All refs declared strictly before callbacks & effects (zero TDZ risk) ----
+  const roomRef = useRef<Room | null>(null);
+  const connectedRoomIdRef = useRef<string | null>(null);
+  const connectingRoomIdRef = useRef<string | null>(null);
+  const tabChannelRef = useRef<BroadcastChannel | null>(null);
+  const ringLeaderSessionRef = useRef<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<BlobPart[]>([]);
   const recordingStartedAtRef = useRef<number>(0);
   const recognitionRef = useRef<any>(null);
   const transcriptLinesRef = useRef<string[]>([]);
-  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const isScreenSharingRef = useRef<boolean>(false);
   const mutedRef = useRef<boolean>(false);
+  const speakerMutedRef = useRef<boolean>(false);
+  const camOffRef = useRef<boolean>(false);
+  const isScreenSharingRef = useRef<boolean>(false);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const callRef = useRef<ActiveCallState | null>(null);
   const activeCallIdRef = useRef<string | null>(null);
-  const incomingOfferRef = useRef<RTCSessionDescriptionInit | null>(null);
-  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const seenIceRef = useRef<number>(0);
   const toneRef = useRef(createTonePlayer());
   const missTimerRef = useRef<number | null>(null);
-  const disconnectRestartTimerRef = useRef<number | null>(null);
-  const heartbeatSendTimerRef = useRef<number | null>(null);
-  const heartbeatCheckTimerRef = useRef<number | null>(null);
-  const lastPeerHeartbeatRef = useRef<number>(Date.now());
-  const iceRestartedRef = useRef<boolean>(false);
   const signalChRef = useRef<any>(null);
   const desktopNotifRef = useRef<Notification | null>(null);
   const accessTokenRef = useRef<string>('');
@@ -391,31 +379,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
     accessTokenRef.current = session?.access_token || '';
   }, [session?.access_token]);
 
-  // ---- Leaf callbacks (zero forward references) ----
-  const stopScreenShareStreams = useCallback(() => {
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => {
-        try { t.stop(); } catch {}
-      });
-      screenStreamRef.current = null;
-    }
-    const wasSharing = isScreenSharingRef.current;
-    isScreenSharingRef.current = false;
-    setSharing(false);
-    try { (window as any)?.AveriaNativeCall?.stopScreenShare?.(); } catch {}
-    if (wasSharing && activeCallIdRef.current) {
-      signalChRef.current?.send({
-        type: 'broadcast',
-        event: 'screen_share_state',
-        payload: { sessionId: activeCallIdRef.current, sharing: false },
-      });
-    }
-  }, []);
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
+  useEffect(() => {
+    speakerMutedRef.current = speakerMuted;
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = speakerMuted;
+    }
+  }, [speakerMuted]);
+
+  useEffect(() => {
+    camOffRef.current = camOff;
+  }, [camOff]);
+
+  // ---- Leaf callbacks (zero forward references) ----
   const dismissNativeAndDesktopNotifications = useCallback(() => {
-    try {
-      toneRef.current.stop();
-    } catch {}
+    try { toneRef.current.stop(); } catch {}
     try {
       (window as any)?.AveriaNativeCall?.dismissIncomingCallNotification?.();
       (window as any)?.AveriaNativeCall?.cancelIncomingCallNotification?.();
@@ -429,17 +410,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       try { globalNotif.close(); } catch {}
       (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
     }
+    void closeAllServiceWorkerCallNotifications();
   }, []);
 
-  const syncRemoteVideoLive = useCallback((remote: MediaStream | null) => {
-    const vid = remoteVideoRef.current;
-    if (!vid) return;
-    if (remote && remote.getVideoTracks().some((t) => t.readyState === 'live')) {
-      vid.play?.().catch(() => {});
-      if (vid.videoWidth > 0) {
-        setHasRemoteVideoFrame(true);
-      }
-    }
+  const broadcastTabSync = useCallback((action: 'claim_ring' | 'accepted' | 'declined' | 'ended', sessionId: string) => {
+    try {
+      tabChannelRef.current?.postMessage({ action, sessionId, tabId: TAB_ID, ts: Date.now() });
+    } catch {}
   }, []);
 
   const stopTonesAndTimers = useCallback(() => {
@@ -447,14 +424,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (missTimerRef.current !== null) {
       window.clearTimeout(missTimerRef.current);
       missTimerRef.current = null;
-    }
-    if (heartbeatSendTimerRef.current !== null) {
-      window.clearInterval(heartbeatSendTimerRef.current);
-      heartbeatSendTimerRef.current = null;
-    }
-    if (heartbeatCheckTimerRef.current !== null) {
-      window.clearInterval(heartbeatCheckTimerRef.current);
-      heartbeatCheckTimerRef.current = null;
     }
   }, []);
 
@@ -469,41 +438,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         .eq('read', false);
     } catch {}
   }, [user]);
-
-  const attachStreamsToElements = useCallback(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.muted = true;
-      if (localStreamRef.current && localVideoRef.current.srcObject !== localStreamRef.current) {
-        localVideoRef.current.srcObject = localStreamRef.current;
-      }
-      localVideoRef.current.play?.().catch(() => {});
-    }
-    if (remoteVideoRef.current && remoteStreamRef.current) {
-      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
-        remoteVideoRef.current.srcObject = remoteStreamRef.current;
-      }
-      remoteVideoRef.current.muted = false;
-      remoteVideoRef.current.play?.().catch(() => {});
-    }
-    if (remoteAudioRef.current && remoteStreamRef.current) {
-      const audioTracks = remoteStreamRef.current.getAudioTracks();
-      if (audioTracks.length > 0) {
-        const audioStream = new MediaStream(audioTracks);
-        remoteAudioRef.current.srcObject = audioStream;
-      }
-      remoteAudioRef.current.muted = speakerMuted;
-      remoteAudioRef.current.play?.().catch(() => {});
-    }
-  }, [speakerMuted]);
-
-  const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
-    if (!pc.remoteDescription || pendingIceRef.current.length === 0) return;
-    const queued = [...pendingIceRef.current];
-    pendingIceRef.current = [];
-    for (const candidate of queued) {
-      try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
-    }
-  }, []);
 
   const resolveCallerProfile = useCallback(async (callerId: string): Promise<CallPeer> => {
     let peer: CallPeer = { userId: callerId, name: 'Incoming Caller', avatar: null, averiaId: null };
@@ -537,30 +471,32 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return peer;
   }, []);
 
+  const disconnectLiveKitRoom = useCallback(() => {
+    const room = roomRef.current;
+    roomRef.current = null;
+    connectedRoomIdRef.current = null;
+    connectingRoomIdRef.current = null;
+    if (room) {
+      try {
+        void room.disconnect(true);
+      } catch {}
+    }
+    try { (window as any)?.AveriaNativeCall?.stopScreenShare?.(); } catch {}
+    isScreenSharingRef.current = false;
+    setSharing(false);
+    setIsRemoteScreenSharing(false);
+  }, []);
+
   const cleanupMedia = useCallback((preserveTone = false) => {
     if (!preserveTone) {
       stopTonesAndTimers();
-    } else {
-      if (missTimerRef.current !== null) {
-        window.clearTimeout(missTimerRef.current);
-        missTimerRef.current = null;
-      }
-      if (heartbeatSendTimerRef.current !== null) {
-        window.clearInterval(heartbeatSendTimerRef.current);
-        heartbeatSendTimerRef.current = null;
-      }
-      if (heartbeatCheckTimerRef.current !== null) {
-        window.clearInterval(heartbeatCheckTimerRef.current);
-        heartbeatCheckTimerRef.current = null;
-      }
+    } else if (missTimerRef.current !== null) {
+      window.clearTimeout(missTimerRef.current);
+      missTimerRef.current = null;
     }
     try { (window as any)?.AveriaNativeCall?.abandonCallAudioFocus?.(); } catch {}
-    try { pcRef.current?.close(); } catch {}
-    pcRef.current = null;
-    peersRef.current.forEach((p) => { try { p.close(); } catch {} });
-    peersRef.current.clear();
-    remoteStreamsRef.current.forEach((s) => { s.getTracks().forEach((t) => t.stop()); });
-    remoteStreamsRef.current.clear();
+
+    disconnectLiveKitRoom();
     setConferencePeers([]);
     setAddParticipantOpen(false);
     setWhiteboardOpen(false);
@@ -571,58 +507,201 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setLiveCaption('');
     setCallStats({ rttMs: null, resolution: null, quality: 3 });
 
-    // Stop active MediaRecorder if running
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       try { recorderRef.current.stop(); } catch {}
     }
     recorderRef.current = null;
     setRecording(false);
 
-    // Stop live SpeechRecognition if running
     if (recognitionRef.current) {
       try { recognitionRef.current.stop(); } catch {}
       recognitionRef.current = null;
     }
 
-    localStreamRef.current?.getTracks().forEach((t) => t.stop());
-    localStreamRef.current = null;
-    remoteStreamRef.current?.getTracks().forEach((t) => t.stop());
-    remoteStreamRef.current = null;
-    stopScreenShareStreams();
-
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
 
-    incomingOfferRef.current = null;
-    pendingIceRef.current = [];
-    seenIceRef.current = 0;
-    iceRestartedRef.current = false;
     activeCallIdRef.current = null;
+    ringLeaderSessionRef.current = null;
     setMuted(false);
     mutedRef.current = false;
     setSpeakerMuted(false);
+    speakerMutedRef.current = false;
     setCamOff(false);
-    setIsRemoteScreenSharing(false);
+    camOffRef.current = false;
     setVideoFitMode('auto');
     setMinimized(false);
-    setRemoteStreamVersion(0);
     setHasRemoteVideoFrame(false);
     setIsDirectCallPending(false);
     try { (window as any).__AVERIA_DIRECT_CALL__ = null; } catch {}
-    if (disconnectRestartTimerRef.current !== null) {
-      window.clearTimeout(disconnectRestartTimerRef.current);
-      disconnectRestartTimerRef.current = null;
-    }
     dismissNativeAndDesktopNotifications();
-  }, [stopTonesAndTimers, stopScreenShareStreams, dismissNativeAndDesktopNotifications]);
+  }, [stopTonesAndTimers, disconnectLiveKitRoom, dismissNativeAndDesktopNotifications]);
+
+  // ---- Connect to LiveKit Room (adaptiveStream + dynacast + AEC/NS/AGC) ----
+  const connectLiveKitRoom = useCallback(async (sessionId: string, callType: 'audio' | 'video') => {
+    if (!user) return;
+    if (connectedRoomIdRef.current === sessionId || connectingRoomIdRef.current === sessionId) return;
+    connectingRoomIdRef.current = sessionId;
+
+    try {
+      const displayName =
+        (user.user_metadata?.display_name as string) ||
+        (user.user_metadata?.full_name as string) ||
+        user.email?.split('@')[0] ||
+        'Averia User';
+
+      const { token, url } = await fetchLiveKitToken({
+        roomName: sessionId,
+        participantIdentity: user.id,
+        participantName: displayName,
+      });
+
+      if (!url) {
+        throw new Error('VITE_LIVEKIT_URL is not configured.');
+      }
+
+      // Abort if user hung up while fetching token
+      if (activeCallIdRef.current !== sessionId) {
+        connectingRoomIdRef.current = null;
+        return;
+      }
+
+      const room = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+        audioCaptureDefaults: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+        videoCaptureDefaults: {
+          facingMode: 'user',
+          resolution: VideoPresets.h720.resolution,
+        },
+      });
+
+      const attachRemoteTrack = (track: RemoteTrack, pub: RemoteTrackPublication) => {
+        if (track.kind === Track.Kind.Video && remoteVideoRef.current) {
+          track.attach(remoteVideoRef.current);
+          remoteVideoRef.current.muted = false;
+          remoteVideoRef.current.play?.().catch(() => {});
+          setHasRemoteVideoFrame(true);
+          if (pub.source === Track.Source.ScreenShare) {
+            setIsRemoteScreenSharing(true);
+          }
+          const h = pub.dimensions?.height;
+          if (h) {
+            setCallStats((prev) => ({ ...prev, resolution: `${h}p` }));
+          }
+        } else if (track.kind === Track.Kind.Audio && remoteAudioRef.current) {
+          track.attach(remoteAudioRef.current);
+          remoteAudioRef.current.muted = speakerMutedRef.current;
+          remoteAudioRef.current.play?.().catch(() => {});
+        }
+      };
+
+      room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication) => {
+        attachRemoteTrack(track, pub);
+      });
+
+      room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, pub: RemoteTrackPublication) => {
+        try { track.detach(); } catch {}
+        if (pub.source === Track.Source.ScreenShare) {
+          setIsRemoteScreenSharing(false);
+        }
+      });
+
+      room.on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
+        if (
+          (pub.source === Track.Source.Camera || pub.source === Track.Source.ScreenShare) &&
+          pub.track &&
+          localVideoRef.current
+        ) {
+          pub.track.attach(localVideoRef.current);
+          localVideoRef.current.muted = true;
+          localVideoRef.current.play?.().catch(() => {});
+        }
+      });
+
+      room.on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, participant) => {
+        if (participant.identity === user.id || participant instanceof Object) {
+          const bars: 1 | 2 | 3 =
+            quality === ConnectionQuality.Excellent
+              ? 3
+              : quality === ConnectionQuality.Good
+                ? 2
+                : 1;
+          setCallStats((prev) => ({ ...prev, quality: bars }));
+        }
+      });
+
+      const syncConferenceParticipants = () => {
+        const remotes: ConferencePeer[] = Array.from(room.remoteParticipants.values()).map((p: RemoteParticipant) => ({
+          userId: p.identity,
+          name: p.name || 'Participant',
+          avatar: null,
+          muted: !p.isMicrophoneEnabled,
+          speaking: p.isSpeaking,
+          stream: null,
+        }));
+        if (remotes.length >= 2) {
+          setConferencePeers(remotes);
+        }
+      };
+
+      room.on(RoomEvent.ParticipantConnected, syncConferenceParticipants);
+      room.on(RoomEvent.ParticipantDisconnected, syncConferenceParticipants);
+      room.on(RoomEvent.ActiveSpeakersChanged, syncConferenceParticipants);
+
+      await room.connect(url, token);
+
+      // Re-check if call ended during connect handshake
+      if (activeCallIdRef.current !== sessionId) {
+        void room.disconnect(true);
+        connectingRoomIdRef.current = null;
+        return;
+      }
+
+      roomRef.current = room;
+      connectedRoomIdRef.current = sessionId;
+      connectingRoomIdRef.current = null;
+
+      // Enable mic & camera cleanly via LiveKit
+      await room.localParticipant.setMicrophoneEnabled(!mutedRef.current);
+      if (callType === 'video') {
+        await room.localParticipant.setCameraEnabled(!camOffRef.current);
+        const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+        if (camPub?.track && localVideoRef.current) {
+          camPub.track.attach(localVideoRef.current);
+          localVideoRef.current.muted = true;
+          localVideoRef.current.play?.().catch(() => {});
+        }
+      }
+
+      // Attach any tracks that were already published before we joined
+      room.remoteParticipants.forEach((participant) => {
+        participant.trackPublications.forEach((pub) => {
+          if (pub.isSubscribed && pub.track) {
+            attachRemoteTrack(pub.track as RemoteTrack, pub);
+          }
+        });
+      });
+
+      syncConferenceParticipants();
+      try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
+    } catch (err: any) {
+      connectingRoomIdRef.current = null;
+      toast.error(err?.message || 'Failed to connect call audio/video');
+    }
+  }, [user]);
 
   const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' | 'busy' = 'ended') => {
     const active = callRef.current;
     const sid = active?.sessionId || activeCallIdRef.current;
     const playToneAfter = reason === 'busy' || reason === 'missed';
 
-    // Save optional live captions transcript note card into chat thread
     const savedTranscript = transcriptLinesRef.current.join(' ').trim();
     transcriptLinesRef.current = [];
     if (savedTranscript && user && active?.peer.userId) {
@@ -637,7 +716,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       } catch {}
     }
 
-    stopScreenShareStreams();
+    if (sid) {
+      broadcastTabSync(reason === 'declined' ? 'declined' : 'ended', sid);
+    }
+
     dismissNativeAndDesktopNotifications();
     cleanupMedia(playToneAfter);
     setCall(null);
@@ -668,13 +750,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         summary: `${active.callType === 'video' ? 'Video' : 'Audio'} call with ${active.peer.name} (${reason})`,
       });
     }
-  }, [cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, stopScreenShareStreams, user]);
+  }, [broadcastTabSync, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, user]);
 
   const handleIncomingCallPayload = useCallback(async (row: any) => {
     if (!user || !row?.id || row.callee_id !== user.id || row.status !== 'ringing') return;
-    // Deduplicate same session
     if (activeCallIdRef.current === row.id) return;
-    // Busy on another call -> notify caller with status = 'busy'
+
     if (activeCallIdRef.current && activeCallIdRef.current !== row.id) {
       signalChRef.current?.send({
         type: 'broadcast',
@@ -686,7 +767,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
 
     activeCallIdRef.current = row.id;
-    incomingOfferRef.current = row.offer ?? null;
     const peer = await resolveCallerProfile(row.caller_id);
 
     setCall({
@@ -698,138 +778,41 @@ export function CallProvider({ children }: { children: ReactNode }) {
       status: 'ringing',
     });
 
-    if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-      try {
-        if (desktopNotifRef.current) {
-          try { desktopNotifRef.current.close(); } catch {}
-          desktopNotifRef.current = null;
-        }
-        const prevGlobal = (window as any).__AVERIA_DESKTOP_NOTIF__ as Notification | null | undefined;
-        if (prevGlobal) {
-          try { prevGlobal.close(); } catch {}
-          (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
-        }
-        const n = new Notification(peer.name, {
-          body: `Incoming ${row.call_type === 'video' ? 'Video' : 'Voice'} Call…`,
-          tag: 'averia-call',
-          requireInteraction: true,
-          icon: peer.avatar || '/averia-logo.png',
-        });
-        n.onclick = () => {
-          try { window.focus(); } catch {}
-          try { n.close(); } catch {}
-          desktopNotifRef.current = null;
-          (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
-        };
-        desktopNotifRef.current = n;
-        (window as any).__AVERIA_DESKTOP_NOTIF__ = n;
-      } catch {}
+    // Single-tab ring/notification lock: only the first tab to claim plays ringtone & shows popup
+    const alreadyClaimedByOther = ringLeaderSessionRef.current === row.id;
+    if (!alreadyClaimedByOther) {
+      ringLeaderSessionRef.current = row.id;
+      broadcastTabSync('claim_ring', row.id);
+
+      if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          if (desktopNotifRef.current) {
+            try { desktopNotifRef.current.close(); } catch {}
+            desktopNotifRef.current = null;
+          }
+          const prevGlobal = (window as any).__AVERIA_DESKTOP_NOTIF__ as Notification | null | undefined;
+          if (prevGlobal) {
+            try { prevGlobal.close(); } catch {}
+            (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
+          }
+          const n = new Notification(peer.name, {
+            body: `Incoming ${row.call_type === 'video' ? 'Video' : 'Voice'} Call…`,
+            tag: 'averia-call',
+            requireInteraction: true,
+            icon: peer.avatar || '/averia-logo.png',
+          });
+          n.onclick = () => {
+            try { window.focus(); } catch {}
+            try { n.close(); } catch {}
+            desktopNotifRef.current = null;
+            (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
+          };
+          desktopNotifRef.current = n;
+          (window as any).__AVERIA_DESKTOP_NOTIF__ = n;
+        } catch {}
+      }
     }
-  }, [resolveCallerProfile, user]);
-
-  const createPeerConnection = useCallback((sessionId: string) => {
-    const pc = new RTCPeerConnection(ICE_SERVERS);
-    const remote = new MediaStream();
-    remoteStreamRef.current = remote;
-
-    pc.ontrack = (event) => {
-      const bindTrackHandlers = (track: MediaStreamTrack) => {
-        track.onunmute = () => {
-          attachStreamsToElements();
-          remoteAudioRef.current?.play?.().catch(() => {});
-          remoteVideoRef.current?.play?.().catch(() => {});
-          if (track.kind === 'video') {
-            syncRemoteVideoLive(remote);
-          }
-        };
-      };
-
-      if (event.streams && event.streams[0]) {
-        event.streams[0].getTracks().forEach((track) => {
-          if (!remote.getTracks().some((t) => t.id === track.id)) {
-            remote.addTrack(track);
-            bindTrackHandlers(track);
-          }
-        });
-      } else if (event.track && !remote.getTracks().some((t) => t.id === event.track.id)) {
-        remote.addTrack(event.track);
-        bindTrackHandlers(event.track);
-      }
-      setRemoteStreamVersion((v) => v + 1);
-      attachStreamsToElements();
-      syncRemoteVideoLive(remote);
-      remoteAudioRef.current?.play?.().catch(() => {});
-      remoteVideoRef.current?.play?.().catch(() => {});
-    };
-
-    pc.onicecandidate = async (event) => {
-      if (!event.candidate || isTableUnavailableForSession('call_sessions')) return;
-      try {
-        const { data: row } = await sb
-          .from('call_sessions')
-          .select('ice_candidates')
-          .eq('id', sessionId)
-          .maybeSingle();
-        const prev = Array.isArray(row?.ice_candidates) ? row.ice_candidates : [];
-        await sb
-          .from('call_sessions')
-          .update({ ice_candidates: [...prev, { from: user?.id, candidate: event.candidate.toJSON() }] })
-          .eq('id', sessionId);
-      } catch {}
-    };
-
-    const attemptSoftIceRestart = () => {
-      if (!iceRestartedRef.current) {
-        iceRestartedRef.current = true;
-        try { pc.restartIce?.(); } catch {}
-      }
-    };
-
-    // Never auto-end voice/video calls on transient ICE states; only end via hangup or heartbeat loss
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') {
-        if (disconnectRestartTimerRef.current !== null) {
-          window.clearTimeout(disconnectRestartTimerRef.current);
-          disconnectRestartTimerRef.current = null;
-        }
-        stopTonesAndTimers();
-        dismissNativeAndDesktopNotifications();
-        iceRestartedRef.current = false;
-        localStreamRef.current?.getAudioTracks().forEach((t) => {
-          if (!mutedRef.current) t.enabled = true;
-        });
-        setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
-      } else if (pc.connectionState === 'failed') {
-        attemptSoftIceRestart();
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-        if (disconnectRestartTimerRef.current !== null) {
-          window.clearTimeout(disconnectRestartTimerRef.current);
-          disconnectRestartTimerRef.current = null;
-        }
-        iceRestartedRef.current = false;
-        stopTonesAndTimers();
-        dismissNativeAndDesktopNotifications();
-      } else if (pc.iceConnectionState === 'failed') {
-        attemptSoftIceRestart();
-      } else if (pc.iceConnectionState === 'disconnected') {
-        if (disconnectRestartTimerRef.current !== null) {
-          window.clearTimeout(disconnectRestartTimerRef.current);
-        }
-        disconnectRestartTimerRef.current = window.setTimeout(() => {
-          if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
-            attemptSoftIceRestart();
-          }
-        }, 4000);
-      }
-    };
-
-    pcRef.current = pc;
-    return pc;
-  }, [attachStreamsToElements, dismissNativeAndDesktopNotifications, stopTonesAndTimers, syncRemoteVideoLive, user?.id]);
+  }, [broadcastTabSync, resolveCallerProfile, user]);
 
   const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
     if (!user) return;
@@ -840,18 +823,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     cleanupMedia();
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia(getMediaConstraints(callType));
-      localStreamRef.current = stream;
-
       const tempId = crypto.randomUUID();
       activeCallIdRef.current = tempId;
-      const pc = createPeerConnection(tempId);
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      await applyVideoBitrateCap(pc, 1_500_000);
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
       try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
 
       const payloadRow = {
@@ -861,7 +834,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         callee_id: peer.userId,
         call_type: callType,
         status: 'ringing',
-        offer: { type: offer.type, sdp: offer.sdp },
       };
 
       const { data: sessionRow, error } = await sb
@@ -910,93 +882,49 @@ export function CallProvider({ children }: { children: ReactNode }) {
       });
     } catch (err: any) {
       cleanupMedia();
-      toast.error(err?.message || 'Microphone/camera access denied');
+      toast.error(err?.message || 'Could not start call');
     }
-  }, [cleanupMedia, createPeerConnection, user]);
+  }, [cleanupMedia, user]);
 
   const acceptCall = useCallback(async () => {
     const active = callRef.current;
     if (!active || !user) return;
     stopTonesAndTimers();
     dismissNativeAndDesktopNotifications();
+    broadcastTabSync('accepted', active.sessionId);
     void clearCallNotifications();
 
     try {
-      let offer = incomingOfferRef.current;
-      if (!offer) {
-        const { data: latestRow } = await sb
-          .from('call_sessions')
-          .select('offer, ice_candidates')
-          .eq('id', active.sessionId)
-          .maybeSingle();
-        offer = latestRow?.offer ?? null;
-        if (Array.isArray(latestRow?.ice_candidates)) {
-          for (const entry of latestRow.ice_candidates) {
-            if (entry?.from !== user.id && entry?.candidate) {
-              pendingIceRef.current.push(entry.candidate);
-            }
-          }
-          seenIceRef.current = latestRow.ice_candidates.length;
-        }
-      }
-
-      if (!offer) {
-        toast.error('Waiting for caller signal — please try again.');
-        return;
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia(getMediaConstraints(active.callType));
-      localStreamRef.current = stream;
-
-      const pc = createPeerConnection(active.sessionId);
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      await applyVideoBitrateCap(pc, 1_500_000);
-
-      await pc.setRemoteDescription(new RTCSessionDescription(offer));
-      await flushPendingIce(pc);
-      syncRemoteVideoLive(remoteStreamRef.current);
-
-      if (pc.signalingState !== 'have-remote-offer') {
-        throw new Error(`Unexpected signaling state: ${pc.signalingState}`);
-      }
-
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      syncRemoteVideoLive(remoteStreamRef.current);
-
-      try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
-
       await sb
         .from('call_sessions')
-        .update({
-          status: 'active',
-          answer: { type: answer.type, sdp: answer.sdp },
-        })
+        .update({ status: 'active' })
         .eq('id', active.sessionId);
 
-      lastPeerHeartbeatRef.current = Date.now();
+      signalChRef.current?.send({
+        type: 'broadcast',
+        event: 'call_accepted',
+        payload: { sessionId: active.sessionId },
+      });
+
       setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
-      remoteAudioRef.current?.play?.().catch(() => {});
-      remoteVideoRef.current?.play?.().catch(() => {});
+      await connectLiveKitRoom(active.sessionId, active.callType);
     } catch (err: any) {
       toast.error(err?.message || 'Could not establish call');
       await endCall('declined');
     }
-  }, [clearCallNotifications, createPeerConnection, dismissNativeAndDesktopNotifications, endCall, flushPendingIce, stopTonesAndTimers, syncRemoteVideoLive, user]);
+  }, [broadcastTabSync, clearCallNotifications, connectLiveKitRoom, dismissNativeAndDesktopNotifications, endCall, stopTonesAndTimers, user]);
 
   const inviteParticipant = useCallback(async (profile: ChatProfile) => {
     const active = callRef.current;
     if (!active || !user || !profile.user_id) return;
     const peerName = profile.display_name || profile.full_name || 'Averia User';
 
-    // Track in conference state immediately
     setConferencePeers((prev) =>
       prev.some((p) => p.userId === profile.user_id)
         ? prev
         : [...prev, { userId: profile.user_id, name: peerName, avatar: profile.avatar_url ?? null, muted: false, speaking: false, stream: null }]
     );
 
-    // Record in call_participants if migration is applied
     if (!isTableUnavailableForSession('call_participants')) {
       const { error } = await sb.from('call_participants').upsert({
         session_id: active.sessionId,
@@ -1006,19 +934,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (error) markTableUnavailableIf404('call_participants', error);
     }
 
-    // Ring the invited user via instant broadcast
     signalChRef.current?.send({
       type: 'broadcast',
       event: 'incoming_call',
       payload: {
-        id: crypto.randomUUID(),
-        session_id: active.sessionId,
+        id: active.sessionId,
         thread_id: active.threadId,
         caller_id: user.id,
         callee_id: profile.user_id,
         call_type: active.callType,
         status: 'ringing',
-        offer: incomingOfferRef.current,
         is_group: true,
       },
     });
@@ -1043,7 +968,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       threadId
     );
 
-    // Ring all remaining group members simultaneously
     const others = peers.slice(1);
     setConferencePeers(
       peers.map((p) => ({
@@ -1061,7 +985,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         type: 'broadcast',
         event: 'incoming_call',
         payload: {
-          id: crypto.randomUUID(),
+          id: activeCallIdRef.current || crypto.randomUUID(),
           thread_id: threadId,
           caller_id: user.id,
           callee_id: p.userId,
@@ -1081,35 +1005,53 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [startCall, user]);
 
   const resumeFromHold = useCallback(() => {
-    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
-    localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = !camOff; });
+    const room = roomRef.current;
+    if (room) {
+      void room.localParticipant.setMicrophoneEnabled(!mutedRef.current);
+      if (callRef.current?.callType === 'video') {
+        void room.localParticipant.setCameraEnabled(!camOffRef.current);
+      }
+    }
     try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
-    lastPeerHeartbeatRef.current = Date.now();
     setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
-  }, [muted, camOff]);
+  }, []);
 
   // ---- Effects (all callbacks already declared above -> ZERO TDZ risk) ----
+  // Single-tab ringtone & popup lock via BroadcastChannel('averia-call-sync')
   useEffect(() => {
-    isScreenSharingRef.current = sharing;
-    if (!sharing) {
-      lastPeerHeartbeatRef.current = Date.now();
-    }
-  }, [sharing]);
+    if (typeof BroadcastChannel === 'undefined') return;
+    const bc = new BroadcastChannel('averia-call-sync');
+    tabChannelRef.current = bc;
+    bc.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || msg.tabId === TAB_ID) return;
+      if (msg.action === 'claim_ring' && msg.sessionId) {
+        // Another tab claimed ringing first — silence this tab
+        ringLeaderSessionRef.current = msg.sessionId;
+        dismissNativeAndDesktopNotifications();
+      } else if (msg.action === 'accepted' || msg.action === 'declined' || msg.action === 'ended') {
+        dismissNativeAndDesktopNotifications();
+        if (callRef.current?.sessionId === msg.sessionId && callRef.current?.status === 'ringing') {
+          cleanupMedia();
+          setCall(null);
+        }
+      }
+    };
+    return () => {
+      try { bc.close(); } catch {}
+      tabChannelRef.current = null;
+    };
+  }, [cleanupMedia, dismissNativeAndDesktopNotifications]);
 
   useEffect(() => {
     callRef.current = call;
     activeCallIdRef.current = call?.sessionId ?? null;
     if (!call) {
-      stopScreenShareStreams();
       dismissNativeAndDesktopNotifications();
     } else if (call.status === 'active') {
       dismissNativeAndDesktopNotifications();
     }
-  }, [call, dismissNativeAndDesktopNotifications, stopScreenShareStreams]);
-
-  useEffect(() => {
-    mutedRef.current = muted;
-  }, [muted]);
+  }, [call, dismissNativeAndDesktopNotifications]);
 
   useEffect(() => {
     const onNativeScreenShare = (e: Event) => {
@@ -1184,58 +1126,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [call, minimized]);
 
-  // Call duration timer + 4s heartbeat ping (auto-end if peer misses heartbeats >12s)
+  // Call duration timer ONLY (no auto-end on brief disconnects or visibilitychange)
   useEffect(() => {
     if (!call || call.status !== 'active') {
       if (!call) setDuration(0);
       return;
     }
     stopTonesAndTimers();
-    lastPeerHeartbeatRef.current = Date.now();
-
     const durationId = window.setInterval(() => setDuration((d) => d + 1), 1000);
-
-    heartbeatSendTimerRef.current = window.setInterval(() => {
-      if (activeCallIdRef.current) {
-        signalChRef.current?.send({
-          type: 'broadcast',
-          event: 'heartbeat',
-          payload: { sessionId: activeCallIdRef.current, from: user?.id, ts: Date.now() },
-        });
-      }
-    }, 4000);
-
-    heartbeatCheckTimerRef.current = window.setInterval(() => {
-      if (document.hidden || isScreenSharingRef.current) {
-        lastPeerHeartbeatRef.current = Date.now();
-        return;
-      }
-      if (callRef.current?.status === 'active' && Date.now() - lastPeerHeartbeatRef.current > 35000) {
-        toast.info('Call Ended');
-        void endCall('ended');
-      }
-    }, 4000);
-
-    const onVisibility = () => {
-      if (!document.hidden) {
-        lastPeerHeartbeatRef.current = Date.now();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.clearInterval(durationId);
-      if (heartbeatSendTimerRef.current !== null) {
-        window.clearInterval(heartbeatSendTimerRef.current);
-        heartbeatSendTimerRef.current = null;
-      }
-      if (heartbeatCheckTimerRef.current !== null) {
-        window.clearInterval(heartbeatCheckTimerRef.current);
-        heartbeatCheckTimerRef.current = null;
-      }
-    };
-  }, [call?.sessionId, call?.status, user?.id, stopTonesAndTimers, endCall]);
+    return () => window.clearInterval(durationId);
+  }, [call?.sessionId, call?.status, stopTonesAndTimers]);
 
   // Ringing / Ringback tones + 45s auto-miss timeout (ONLY while ringing)
   useEffect(() => {
@@ -1247,8 +1147,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
-    if (call.direction === 'incoming') toneRef.current.startRingtone();
-    else toneRef.current.startRingback();
+    if (call.direction === 'incoming') {
+      // Only play ringtone if this tab is the leader (or single tab)
+      if (!ringLeaderSessionRef.current || ringLeaderSessionRef.current === call.sessionId) {
+        toneRef.current.startRingtone();
+      }
+    } else {
+      toneRef.current.startRingback();
+    }
 
     missTimerRef.current = window.setTimeout(() => {
       if (callRef.current?.status === 'ringing') {
@@ -1266,11 +1172,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [call?.sessionId, call?.status, call?.direction, endCall]);
 
-  useEffect(() => {
-    attachStreamsToElements();
-  }, [call, minimized, speakerMuted, remoteStreamVersion, attachStreamsToElements]);
-
-  // Mark call_sessions.status = 'ended' on tab close / refresh using keepalive fetch / sendBeacon
+  // Mark call_sessions.status = 'ended' on tab close / refresh using keepalive fetch
   useEffect(() => {
     const notifyUnload = () => {
       const sid = activeCallIdRef.current;
@@ -1305,23 +1207,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Native Android AudioFocus coexistence (cellular / WhatsApp call interrupts active Averia call)
+  // Only trigger Hold UI on an actual second GSM cellular call (native Android platform only)
   useEffect(() => {
+    const isNative = Boolean((window as any)?.Capacitor?.isNativePlatform?.());
+    if (!isNative) return;
     const onFocus = (e: Event) => {
       const state = (e as CustomEvent)?.detail?.state;
-      if (!callRef.current || callRef.current.status === 'ringing') return;
+      if (!callRef.current || callRef.current.status !== 'active') return;
       if (state === 'lost') {
-        localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
-        localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = false; });
+        const room = roomRef.current;
+        if (room) {
+          void room.localParticipant.setMicrophoneEnabled(false);
+          void room.localParticipant.setCameraEnabled(false);
+        }
         setCall((prev) => (prev ? { ...prev, status: 'on_hold' } : prev));
-        toast.info('Call on Hold (another call active)');
+        toast.info('Call on Hold (cellular call active)');
       }
     };
     window.addEventListener('averia:audio-focus', onFocus);
     return () => window.removeEventListener('averia:audio-focus', onFocus);
   }, []);
 
-  // Realtime signaling: Broadcast + postgres_changes
+  // Realtime signaling via Supabase (ring, accept, decline, end, whiteboard, reactions, metadata)
   useEffect(() => {
     if (!user || isTableUnavailableForSession('call_sessions')) return;
 
@@ -1330,9 +1237,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       .on('broadcast', { event: 'incoming_call' }, ({ payload }: any) => {
         void handleIncomingCallPayload(payload);
       })
-      .on('broadcast', { event: 'heartbeat' }, ({ payload }: any) => {
-        if (payload?.sessionId && payload.sessionId === activeCallIdRef.current && payload.from !== user.id) {
-          lastPeerHeartbeatRef.current = Date.now();
+      .on('broadcast', { event: 'call_accepted' }, ({ payload }: any) => {
+        const active = callRef.current;
+        if (!active || !payload?.sessionId || payload.sessionId !== active.sessionId) return;
+        if (active.direction === 'outgoing') {
+          stopTonesAndTimers();
+          dismissNativeAndDesktopNotifications();
+          setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
+          void connectLiveKitRoom(active.sessionId, active.callType);
         }
       })
       .on('broadcast', { event: 'whiteboard_stroke' }, ({ payload }: any) => {
@@ -1397,14 +1309,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'call_sessions' },
-        async (payload) => {
+        (payload) => {
           const row = payload.new as any;
           const active = callRef.current;
           if (!active || !row || row.id !== active.sessionId) return;
-
-          if (row.offer && !incomingOfferRef.current && active.direction === 'incoming') {
-            incomingOfferRef.current = row.offer;
-          }
 
           if (['ended', 'declined', 'missed', 'busy'].includes(row.status)) {
             cleanupMedia(row.status === 'busy' || row.status === 'missed');
@@ -1421,32 +1329,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
             return;
           }
 
-          const pc = pcRef.current;
-          if (!pc) return;
-
-          if (active.direction === 'outgoing' && row.answer && !pc.currentRemoteDescription) {
-            try {
-              await pc.setRemoteDescription(new RTCSessionDescription(row.answer));
-              await flushPendingIce(pc);
-              syncRemoteVideoLive(remoteStreamRef.current);
-              stopTonesAndTimers();
-              dismissNativeAndDesktopNotifications();
-              lastPeerHeartbeatRef.current = Date.now();
-              setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
-            } catch {}
-          }
-
-          if (Array.isArray(row.ice_candidates) && row.ice_candidates.length > seenIceRef.current) {
-            const slice = row.ice_candidates.slice(seenIceRef.current);
-            seenIceRef.current = row.ice_candidates.length;
-            for (const entry of slice) {
-              if (entry?.from === user.id || !entry?.candidate) continue;
-              if (pc.remoteDescription) {
-                try { await pc.addIceCandidate(new RTCIceCandidate(entry.candidate)); } catch {}
-              } else {
-                pendingIceRef.current.push(entry.candidate);
-              }
-            }
+          if (row.status === 'active' && active.direction === 'outgoing') {
+            stopTonesAndTimers();
+            dismissNativeAndDesktopNotifications();
+            setCall((prev) => (prev ? { ...prev, status: 'active' } : prev));
+            void connectLiveKitRoom(active.sessionId, active.callType);
           }
         }
       )
@@ -1457,7 +1344,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
       supabase.removeChannel(signalCh);
       supabase.removeChannel(dbCh);
     };
-  }, [user?.id, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, flushPendingIce, handleIncomingCallPayload, stopTonesAndTimers, syncRemoteVideoLive]);
+  }, [
+    user?.id,
+    cleanupMedia,
+    clearCallNotifications,
+    connectLiveKitRoom,
+    dismissNativeAndDesktopNotifications,
+    handleIncomingCallPayload,
+    stopTonesAndTimers,
+  ]);
 
   // Consume persisted native Android Green ANSWER / Open intent reliably after auth is ready
   useEffect(() => {
@@ -1489,7 +1384,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       activeCallIdRef.current = sessionRow.id;
-      incomingOfferRef.current = sessionRow.offer ?? null;
       const peer = await resolveCallerProfile(sessionRow.caller_id || detail.caller_id || '');
       const nextState: ActiveCallState = {
         sessionId: sessionRow.id,
@@ -1531,31 +1425,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('averia:native-call-action', onNative);
     };
   }, [user, endCall, resolveCallerProfile, acceptCall, dismissNativeAndDesktopNotifications]);
-
-  // Poll pc.getStats() every 3s for real-time ping ms, resolution & signal bars
-  useEffect(() => {
-    if (!call || call.status !== 'active') return;
-    const id = window.setInterval(async () => {
-      const pc = pcRef.current;
-      if (!pc || typeof pc.getStats !== 'function') return;
-      try {
-        const stats = await pc.getStats();
-        let rttMs: number | null = null;
-        let resolution: string | null = null;
-        stats.forEach((report: any) => {
-          if (report.type === 'candidate-pair' && report.state === 'succeeded' && typeof report.currentRoundTripTime === 'number') {
-            rttMs = Math.round(report.currentRoundTripTime * 1000);
-          }
-          if (report.type === 'inbound-rtp' && report.kind === 'video' && report.frameHeight) {
-            resolution = `${report.frameHeight}p`;
-          }
-        });
-        const quality: 1 | 2 | 3 = rttMs === null ? 3 : rttMs < 120 ? 3 : rttMs < 280 ? 2 : 1;
-        setCallStats({ rttMs, resolution, quality });
-      } catch {}
-    }, 3000);
-    return () => window.clearInterval(id);
-  }, [call?.sessionId, call?.status]);
 
   // Optional live captions via Web Speech API (OFF by default)
   useEffect(() => {
@@ -1602,6 +1471,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [captionsOn, call?.sessionId, call?.status]);
 
+  // ---- Control Dock Handlers (wired directly to LiveKit Room) ----
   const sendReaction = (emoji: string) => {
     setReactionsOpen(false);
     const rid = `${Date.now()}-${Math.random()}`;
@@ -1634,9 +1504,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const stream = remoteStreamRef.current?.getTracks().length
-      ? remoteStreamRef.current
-      : localStreamRef.current;
+    const remoteSrc = (remoteVideoRef.current?.srcObject as MediaStream | null) || (remoteAudioRef.current?.srcObject as MediaStream | null);
+    const localSrc = localVideoRef.current?.srcObject as MediaStream | null;
+    const stream = remoteSrc?.getTracks().length ? remoteSrc : localSrc;
     if (!stream || typeof MediaRecorder === 'undefined') {
       toast.error('Recording unavailable on this device');
       return;
@@ -1692,9 +1562,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const toggleDataSaver = async () => {
     const next = !dataSaver;
     setDataSaver(next);
-    localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = !next && !camOff; });
-    if (pcRef.current) {
-      await applyVideoBitrateCap(pcRef.current, next ? 120_000 : 1_500_000);
+    const room = roomRef.current;
+    if (room) {
+      try {
+        await room.localParticipant.setCameraEnabled(!next && !camOffRef.current);
+      } catch {}
     }
     toast.info(next ? 'Data Saver Audio enabled' : 'HD Video restored');
   };
@@ -1709,38 +1581,61 @@ export function CallProvider({ children }: { children: ReactNode }) {
     } catch {}
   };
 
-  const toggleMute = () => {
-    const next = !muted;
-    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !next; });
-    setMuted(next);
+  const toggleMute = async () => {
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    mutedRef.current = nextMuted;
+    const room = roomRef.current;
+    if (room) {
+      try {
+        await room.localParticipant.setMicrophoneEnabled(!nextMuted);
+      } catch {}
+    }
   };
 
   const toggleSpeaker = () => {
     const next = !speakerMuted;
     setSpeakerMuted(next);
+    speakerMutedRef.current = next;
     if (remoteAudioRef.current) remoteAudioRef.current.muted = next;
   };
 
-  const toggleCam = () => {
-    const next = !camOff;
-    localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = !next; });
-    setCamOff(next);
+  const toggleCam = async () => {
+    const nextCamOff = !camOff;
+    setCamOff(nextCamOff);
+    camOffRef.current = nextCamOff;
+    const room = roomRef.current;
+    if (room) {
+      try {
+        await room.localParticipant.setCameraEnabled(!nextCamOff);
+      } catch {}
+    }
   };
 
   const toggleScreenShare = async () => {
-    const pc = pcRef.current;
-    if (!pc) return;
-    if (sharing || isScreenSharingRef.current) {
-      const camTrack = localStreamRef.current?.getVideoTracks()[0];
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && camTrack) {
-        try { await sender.replaceTrack(camTrack); } catch {}
+    const room = roomRef.current;
+    const nextSharing = !sharing;
+
+    if (!nextSharing) {
+      isScreenSharingRef.current = false;
+      setSharing(false);
+      if (room) {
+        try { await room.localParticipant.setScreenShareEnabled(false); } catch {}
       }
-      stopScreenShareStreams();
+      try { (window as any)?.AveriaNativeCall?.stopScreenShare?.(); } catch {}
+      if (activeCallIdRef.current) {
+        signalChRef.current?.send({
+          type: 'broadcast',
+          event: 'screen_share_state',
+          payload: { sessionId: activeCallIdRef.current, sharing: false },
+        });
+      }
       return;
     }
 
-    const canGetDisplayMedia = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+    const canGetDisplayMedia =
+      typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
     if (!canGetDisplayMedia) {
       const nativeBridge = (window as any)?.AveriaNativeCall;
       if (nativeBridge?.startScreenShare) {
@@ -1755,22 +1650,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    if (!room) return;
     try {
-      const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      screenStreamRef.current = screen;
-      const track = screen.getVideoTracks()[0];
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && track) await sender.replaceTrack(track);
-      if (track) {
-        track.onended = () => {
-          const camTrack = localStreamRef.current?.getVideoTracks()[0];
-          const videoSender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
-          if (videoSender && camTrack) {
-            void videoSender.replaceTrack(camTrack).catch(() => {});
-          }
-          stopScreenShareStreams();
-        };
-      }
+      await room.localParticipant.setScreenShareEnabled(true);
       isScreenSharingRef.current = true;
       setSharing(true);
       if (activeCallIdRef.current) {
@@ -1781,7 +1663,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
       }
     } catch {
-      stopScreenShareStreams();
+      isScreenSharingRef.current = false;
+      setSharing(false);
       toast.info('Screen share cancelled');
     }
   };
@@ -1877,18 +1760,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
             disablePictureInPicture
             poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
             onLoadedMetadata={() => {
-              const vid = remoteVideoRef.current;
-              vid?.play?.().catch(() => {});
-              if (vid && vid.videoWidth > 0) setHasRemoteVideoFrame(true);
+              remoteVideoRef.current?.play?.().catch(() => {});
+              setHasRemoteVideoFrame(true);
             }}
-            onPlaying={() => {
-              const vid = remoteVideoRef.current;
-              if (vid && vid.videoWidth > 0) setHasRemoteVideoFrame(true);
-            }}
-            onResize={() => {
-              const vid = remoteVideoRef.current;
-              if (vid && vid.videoWidth > 0) setHasRemoteVideoFrame(true);
-            }}
+            onPlaying={() => setHasRemoteVideoFrame(true)}
             {...({ 'webkit-playsinline': 'true' } as any)}
             className={`w-full h-full bg-black transition-opacity duration-200 ${
               useContainFit ? 'object-contain' : 'object-cover md:object-contain'
@@ -1896,12 +1771,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
               hasRemoteVideoFrame ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           />
-          {!hasRemoteVideoFrame && showActiveVideo && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-white/75 pointer-events-none">
-              <UserAvatar url={call?.peer.avatar} name={call?.peer.name || 'Caller'} size="lg" />
-              <p className="text-xs font-medium">Connecting video…</p>
-            </div>
-          )}
         </div>
       </div>
 
@@ -1911,7 +1780,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         muted
         playsInline
         controls={false}
-        poster=""
+        poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
         {...({ 'webkit-playsinline': 'true' } as any)}
         className={`fixed top-16 right-4 md:top-20 md:right-8 w-28 h-40 sm:w-44 sm:h-28 rounded-2xl object-cover shadow-2xl border border-white/25 bg-zinc-950 -scale-x-100 transition-opacity duration-200 ${
           showActiveVideo ? 'opacity-100 z-[163]' : 'opacity-0 pointer-events-none -z-10'
@@ -1933,7 +1802,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 {call.status === 'on_hold' ? 'On Hold' : call.status === 'active' ? formatDuration(duration) : 'Ringing…'}
               </p>
             </div>
-            <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full" onClick={toggleMute}>
+            <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full" onClick={() => void toggleMute()}>
               {muted ? <MicOff className="h-3.5 w-3.5 text-red-400" /> : <Mic className="h-3.5 w-3.5" />}
             </Button>
             <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full" onClick={() => setMinimized(false)}>
@@ -1971,14 +1840,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
             {isConferenceGrid ? (
               <div className="pointer-events-auto relative z-10 w-full max-w-[1040px] max-h-[72vh] px-4 grid grid-cols-2 md:grid-cols-3 gap-3 overflow-y-auto">
-                {/* Local tile */}
                 <div className="relative aspect-video rounded-2xl bg-zinc-900 border-2 border-emerald-400/60 overflow-hidden flex flex-col items-center justify-center shadow-xl">
                   <UserAvatar name="You" size="md" />
                   <span className="absolute bottom-2 left-2.5 text-[11px] font-medium text-white bg-black/55 px-2 py-0.5 rounded-full flex items-center gap-1">
                     You {muted && <MicOff className="h-3 w-3 text-red-400" />}
                   </span>
                 </div>
-                {/* Remote conference participants */}
                 {conferencePeers.map((cp) => (
                   <div
                     key={cp.userId}
@@ -1998,7 +1865,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/85 to-transparent" />
 
-                {/* Live Captions Bar (only when toggled ON) */}
                 {captionsOn && liveCaption && (
                   <div className="pointer-events-none absolute bottom-40 md:bottom-28 left-1/2 -translate-x-1/2 z-20 max-w-[85vw] sm:max-w-lg px-4 py-2 rounded-xl bg-black/70 backdrop-blur-md text-xs text-white text-center border border-white/10">
                     {liveCaption}
@@ -2054,7 +1920,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                   )}
                   <p className="text-sm text-white/75 mt-2 font-medium">
                     {call.status === 'on_hold'
-                      ? 'Paused due to another call'
+                      ? 'Paused due to cellular call'
                       : call.direction === 'incoming' && call.status === 'ringing'
                         ? 'Ringing…'
                         : call.status === 'ringing'
@@ -2097,7 +1963,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                       }`}
                     >
                       <Signal className={`h-3 w-3 shrink-0 ${callStats.quality === 3 ? 'text-emerald-400' : callStats.quality === 2 ? 'text-amber-400' : 'text-red-400'}`} />
-                      <span>{callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'Live'}</span>
+                      <span>{callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'HD'}</span>
                       <span className="hidden sm:inline">
                         {callStats.resolution && !dataSaver ? ` · ${callStats.resolution}` : ''}
                         {dataSaver ? ' · Audio Saver' : ''}
@@ -2175,114 +2041,114 @@ export function CallProvider({ children }: { children: ReactNode }) {
             ) : (
               <div className="pointer-events-auto absolute bottom-6 sm:bottom-10 inset-x-0 z-20 px-3 flex justify-center">
                 <div className="grid grid-cols-5 gap-2.5 max-w-[340px] w-full mx-auto place-items-center md:flex md:flex-row md:max-w-none md:w-auto md:gap-3 px-3.5 py-3 md:px-5 md:py-3 rounded-3xl md:rounded-full bg-black/55 border border-white/15 backdrop-blur-2xl shadow-2xl">
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  title={muted ? 'Unmute Mic' : 'Mute Mic'}
-                  className={`h-11 w-11 rounded-full flex items-center justify-center transition ${muted ? 'bg-white text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
-                >
-                  {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleSpeaker}
-                  title={speakerMuted ? 'Unmute Speaker' : 'Mute Speaker'}
-                  className={`h-11 w-11 rounded-full flex items-center justify-center transition ${speakerMuted ? 'bg-white text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
-                >
-                  {speakerMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
-                </button>
-                {call.callType === 'video' && (
                   <button
                     type="button"
-                    onClick={toggleCam}
-                    title={camOff ? 'Turn Camera On' : 'Turn Camera Off'}
-                    className={`h-11 w-11 rounded-full flex items-center justify-center transition ${camOff ? 'bg-white text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                    onClick={() => void toggleMute()}
+                    title={muted ? 'Unmute Mic' : 'Mute Mic'}
+                    className={`h-11 w-11 rounded-full flex items-center justify-center transition ${muted ? 'bg-white text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
                   >
-                    {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                    {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
                   </button>
-                )}
-                {call.callType === 'video' && (
                   <button
                     type="button"
-                    onClick={() => void toggleScreenShare()}
-                    title="Screen Share"
-                    className={`h-11 w-11 rounded-full flex items-center justify-center transition ${sharing ? 'bg-primary text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                    onClick={toggleSpeaker}
+                    title={speakerMuted ? 'Unmute Speaker' : 'Mute Speaker'}
+                    className={`h-11 w-11 rounded-full flex items-center justify-center transition ${speakerMuted ? 'bg-white text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
                   >
-                    <MonitorUp className="h-5 w-5" />
+                    {speakerMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
                   </button>
-                )}
-                {call.status === 'active' && (
-                  <>
+                  {call.callType === 'video' && (
                     <button
                       type="button"
-                      onClick={() => setWhiteboardOpen((v) => !v)}
-                      title="Live Sketch Whiteboard"
-                      className={`h-10 w-10 rounded-full flex items-center justify-center transition ${whiteboardOpen ? 'bg-cyan-400 text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                      onClick={() => void toggleCam()}
+                      title={camOff ? 'Turn Camera On' : 'Turn Camera Off'}
+                      className={`h-11 w-11 rounded-full flex items-center justify-center transition ${camOff ? 'bg-white text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
                     >
-                      <PenTool className="h-4 w-4" />
+                      {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
                     </button>
+                  )}
+                  {call.callType === 'video' && (
                     <button
                       type="button"
-                      onClick={toggleRecording}
-                      title={recording ? 'Stop Recording' : 'Record Call'}
-                      className={`h-10 w-10 rounded-full flex items-center justify-center transition ${recording ? 'bg-red-600 text-white animate-pulse' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                      onClick={() => void toggleScreenShare()}
+                      title="Screen Share"
+                      className={`h-11 w-11 rounded-full flex items-center justify-center transition ${sharing ? 'bg-primary text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
                     >
-                      <Circle className={`h-4 w-4 ${recording ? 'fill-white' : 'text-red-400'}`} />
+                      <MonitorUp className="h-5 w-5" />
                     </button>
-                    <div className="relative">
+                  )}
+                  {call.status === 'active' && (
+                    <>
                       <button
                         type="button"
-                        onClick={() => setReactionsOpen((v) => !v)}
-                        title="Send Live Reaction"
-                        className="h-10 w-10 rounded-full flex items-center justify-center bg-white/15 hover:bg-white/25 text-white transition"
+                        onClick={() => setWhiteboardOpen((v) => !v)}
+                        title="Live Sketch Whiteboard"
+                        className={`h-10 w-10 rounded-full flex items-center justify-center transition ${whiteboardOpen ? 'bg-cyan-400 text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
                       >
-                        <Smile className="h-4 w-4" />
+                        <PenTool className="h-4 w-4" />
                       </button>
-                      {reactionsOpen && (
-                        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/85 border border-white/15 backdrop-blur-xl shadow-2xl">
-                          {['👍', '❤️', '😂', '🔥'].map((emoji) => (
-                            <button
-                              key={emoji}
-                              type="button"
-                              onClick={() => sendReaction(emoji)}
-                              className="text-xl hover:scale-125 transition px-1"
-                            >
-                              {emoji}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                      <button
+                        type="button"
+                        onClick={toggleRecording}
+                        title={recording ? 'Stop Recording' : 'Record Call'}
+                        className={`h-10 w-10 rounded-full flex items-center justify-center transition ${recording ? 'bg-red-600 text-white animate-pulse' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                      >
+                        <Circle className={`h-4 w-4 ${recording ? 'fill-white' : 'text-red-400'}`} />
+                      </button>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setReactionsOpen((v) => !v)}
+                          title="Send Live Reaction"
+                          className="h-10 w-10 rounded-full flex items-center justify-center bg-white/15 hover:bg-white/25 text-white transition"
+                        >
+                          <Smile className="h-4 w-4" />
+                        </button>
+                        {reactionsOpen && (
+                          <div className="absolute bottom-14 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/85 border border-white/15 backdrop-blur-xl shadow-2xl">
+                            {['👍', '❤️', '😂', '🔥'].map((emoji) => (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() => sendReaction(emoji)}
+                                className="text-xl hover:scale-125 transition px-1"
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCaptionsOn((v) => !v)}
+                        title={captionsOn ? 'Disable Live Captions' : 'Enable Live Captions'}
+                        className={`h-10 w-10 rounded-full flex items-center justify-center transition ${captionsOn ? 'bg-primary text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                      >
+                        <Subtitles className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
+                  {call.status !== 'ringing' && (
                     <button
                       type="button"
-                      onClick={() => setCaptionsOn((v) => !v)}
-                      title={captionsOn ? 'Disable Live Captions' : 'Enable Live Captions'}
-                      className={`h-10 w-10 rounded-full flex items-center justify-center transition ${captionsOn ? 'bg-primary text-black' : 'bg-white/15 hover:bg-white/25 text-white'}`}
+                      onClick={() => setAddParticipantOpen(true)}
+                      title="Add Participant"
+                      aria-label="Add Participant"
+                      className="h-11 w-11 rounded-full flex items-center justify-center bg-white/15 hover:bg-white/25 text-white transition"
                     >
-                      <Subtitles className="h-4 w-4" />
+                      <UserPlus className="h-5 w-5" />
                     </button>
-                  </>
-                )}
-                {call.status !== 'ringing' && (
+                  )}
                   <button
                     type="button"
-                    onClick={() => setAddParticipantOpen(true)}
-                    title="Add Participant"
-                    aria-label="Add Participant"
-                    className="h-11 w-11 rounded-full flex items-center justify-center bg-white/15 hover:bg-white/25 text-white transition"
+                    onClick={() => void endCall('ended')}
+                    aria-label="End call"
+                    style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
+                    className="h-11 w-11 md:h-12 md:w-12 rounded-full shadow-lg shadow-red-500/40 flex items-center justify-center transition hover:brightness-110 active:scale-95"
                   >
-                    <UserPlus className="h-5 w-5" />
+                    <PhoneOff className="h-5 w-5 text-white" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void endCall('ended')}
-                  aria-label="End call"
-                  style={{ backgroundColor: '#ef4444', color: '#ffffff' }}
-                  className="h-11 w-11 md:h-12 md:w-12 rounded-full shadow-lg shadow-red-500/40 flex items-center justify-center transition hover:brightness-110 active:scale-95"
-                >
-                  <PhoneOff className="h-5 w-5 text-white" />
-                </button>
                 </div>
               </div>
             )}

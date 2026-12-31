@@ -277,7 +277,9 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
 
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
-            manager.notify(CALL_NOTIFICATION_ID, builder.build());
+            Notification notification = builder.build();
+            notification.flags |= Notification.FLAG_INSISTENT;
+            manager.notify(CALL_NOTIFICATION_ID, notification);
         }
     }
 }

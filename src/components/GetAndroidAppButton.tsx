@@ -10,7 +10,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 
-const APK_URL = '/downloads/averia-ai.apk';
+const APK_URL = 'https://github.com/s6113994-creator/averia-ai-shubham-new/releases/latest/download/averia-ai.apk';
 
 interface Props {
   variant?: 'hero' | 'card';
@@ -24,23 +24,15 @@ export function GetAndroidAppButton({ variant = 'hero', className }: Props) {
   const handleDownload = async () => {
     setChecking(true);
     try {
-      const res = await fetch(APK_URL, { method: 'HEAD' });
-      const contentType = res.headers.get('content-type') || '';
-      const isActualApk =
-        res.ok &&
-        !contentType.includes('text/html');
-
-      if (isActualApk) {
-        const a = document.createElement('a');
-        a.href = APK_URL;
-        a.download = 'averia-ai.apk';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        toast.success('Downloading Averia AI Android APK…');
-      } else {
-        setModalOpen(true);
-      }
+      const a = document.createElement('a');
+      a.href = APK_URL;
+      a.download = 'averia-ai.apk';
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast.success('Downloading Averia AI Android APK…');
     } catch {
       setModalOpen(true);
     } finally {

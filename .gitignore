@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Android APK binaries (hosted on GitHub Releases, never committed to git)
+public/downloads/*.apk
+*.apk
