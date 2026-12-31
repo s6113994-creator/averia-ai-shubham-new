@@ -1,62 +1,11 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
+import { AccessToken } from 'npm:livekit-server-sdk';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
-
-function base64UrlEncode(input: Uint8Array | string): string {
-  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-async function signLiveKitToken(opts: {
-  apiKey: string;
-  apiSecret: string;
-  roomName: string;
-  participantIdentity: string;
-  participantName?: string;
-  ttlSeconds?: number;
-}): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const ttl = opts.ttlSeconds ?? 3600;
-  const header = { alg: 'HS256', typ: 'JWT' };
-  const payload = {
-    iss: opts.apiKey,
-    sub: opts.participantIdentity,
-    name: opts.participantName || opts.participantIdentity,
-    nbf: now - 10,
-    exp: now + ttl,
-    video: {
-      roomJoin: true,
-      room: opts.roomName,
-      canPublish: true,
-      canSubscribe: true,
-      canPublishData: true,
-    },
-  };
-
-  const encodedHeader = base64UrlEncode(JSON.stringify(header));
-  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
-  const signingInput = `${encodedHeader}.${encodedPayload}`;
-
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(opts.apiSecret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sigBuffer = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput));
-  const encodedSig = base64UrlEncode(new Uint8Array(sigBuffer));
-
-  return `${signingInput}.${encodedSig}`;
-}
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -70,9 +19,9 @@ serve(async (req) => {
   }
 
   try {
-    const apiKey = Deno.env.get('LIVEKIT_API_KEY') || '';
-    const apiSecret = Deno.env.get('LIVEKIT_API_SECRET') || '';
-    const livekitUrl = Deno.env.get('LIVEKIT_URL') || Deno.env.get('VITE_LIVEKIT_URL') || '';
+    const apiKey = Deno.env.get('LIVEKIT_API_KEY')?.trim() || '';
+    const apiSecret = Deno.env.get('LIVEKIT_API_SECRET')?.trim() || '';
+    const livekitUrl = (Deno.env.get('VITE_LIVEKIT_URL') || Deno.env.get('LIVEKIT_URL') || '').trim();
 
     if (!apiKey || !apiSecret) {
       return new Response(
@@ -93,13 +42,17 @@ serve(async (req) => {
       );
     }
 
-    const token = await signLiveKitToken({
-      apiKey,
-      apiSecret,
-      roomName,
-      participantIdentity,
-      participantName,
+    const at = new AccessToken(apiKey, apiSecret, {
+      identity: participantIdentity,
+      name: participantName,
     });
+    at.addGrant({
+      roomJoin: true,
+      room: roomName,
+      canPublish: true,
+      canSubscribe: true,
+    });
+    const token = await at.toJwt();
 
     return new Response(JSON.stringify({ token, url: livekitUrl || undefined }), {
       status: 200,

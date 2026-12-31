@@ -64,6 +64,7 @@
     "framer-motion": "^12.27.5",
     "input-otp": "^1.4.2",
     "livekit-client": "^2.26.3",
+    "livekit-server-sdk": "^2.21.0",
     "lucide-react": "^0.462.0",
     "motion": "^13.2.0",
     "nanoid": "^6.0.1",

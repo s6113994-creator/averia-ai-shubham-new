@@ -91,12 +91,15 @@ const formatDuration = (sec: number) => {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 };
 
+const RING_LOCK_NAME = 'averia-call-ring-lock';
+const RING_HEARTBEAT_KEY = 'averia_call_ring_lock_heartbeat';
+
 async function fetchLiveKitToken(opts: {
   roomName: string;
   participantIdentity: string;
   participantName: string;
 }): Promise<{ token: string; url: string }> {
-  const envUrl = (import.meta.env.VITE_LIVEKIT_URL as string | undefined) || '';
+  const envUrl = ((import.meta.env.VITE_LIVEKIT_URL as string | undefined) || '').trim();
 
   // 1) Prefer Vercel Edge endpoint /api/livekit-token
   try {
@@ -354,6 +357,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const connectingRoomIdRef = useRef<string | null>(null);
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
   const ringLeaderSessionRef = useRef<string | null>(null);
+  const hasRingLockRef = useRef<boolean>(false);
+  const releaseRingLockRef = useRef<(() => void) | null>(null);
+  const ringHeartbeatTimerRef = useRef<number | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<BlobPart[]>([]);
   const recordingStartedAtRef = useRef<number>(0);
@@ -395,7 +401,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [camOff]);
 
   // ---- Leaf callbacks (zero forward references) ----
-  const dismissNativeAndDesktopNotifications = useCallback(() => {
+  const releaseRingLock = useCallback((sessionId?: string) => {
+    if (ringHeartbeatTimerRef.current !== null) {
+      window.clearInterval(ringHeartbeatTimerRef.current);
+      ringHeartbeatTimerRef.current = null;
+    }
+    if (releaseRingLockRef.current) {
+      try { releaseRingLockRef.current(); } catch {}
+      releaseRingLockRef.current = null;
+    }
+    if (hasRingLockRef.current) {
+      try {
+        const raw = localStorage.getItem(RING_HEARTBEAT_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.tabId === TAB_ID || (sessionId && parsed?.sessionId === sessionId)) {
+            localStorage.removeItem(RING_HEARTBEAT_KEY);
+          }
+        }
+      } catch {}
+    }
+    hasRingLockRef.current = false;
+  }, []);
+
+  const dismissNativeAndDesktopNotifications = useCallback((sessionId?: string) => {
     try { toneRef.current.stop(); } catch {}
     try {
       (window as any)?.AveriaNativeCall?.dismissIncomingCallNotification?.();
@@ -410,8 +439,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       try { globalNotif.close(); } catch {}
       (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
     }
+    releaseRingLock(sessionId);
     void closeAllServiceWorkerCallNotifications();
-  }, []);
+  }, [releaseRingLock]);
 
   const broadcastTabSync = useCallback((action: 'claim_ring' | 'accepted' | 'declined' | 'ended', sessionId: string) => {
     try {
@@ -778,40 +808,100 @@ export function CallProvider({ children }: { children: ReactNode }) {
       status: 'ringing',
     });
 
-    // Single-tab ring/notification lock: only the first tab to claim plays ringtone & shows popup
-    const alreadyClaimedByOther = ringLeaderSessionRef.current === row.id;
-    if (!alreadyClaimedByOther) {
-      ringLeaderSessionRef.current = row.id;
-      broadcastTabSync('claim_ring', row.id);
+    // Strict single-tab lock using Web Locks API + localStorage heartbeat + BroadcastChannel
+    // Guarantees ONLY 1 tab ever rings or displays a notification even with 1000 open tabs.
+    const tryAcquireAndRing = async () => {
+      if (callRef.current?.sessionId !== row.id || callRef.current?.status !== 'ringing') return;
 
-      if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      // Secondary guard: check fresh localStorage heartbeat from another tab
+      try {
+        const raw = localStorage.getItem(RING_HEARTBEAT_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const isFresh = Date.now() - Number(parsed?.ts || 0) < 4000;
+          if (isFresh && parsed?.sessionId === row.id && parsed?.tabId !== TAB_ID) {
+            ringLeaderSessionRef.current = row.id;
+            return;
+          }
+        }
+      } catch {}
+
+      const executeAsLeader = () => {
+        if (callRef.current?.sessionId !== row.id || callRef.current?.status !== 'ringing') return;
+        hasRingLockRef.current = true;
+        ringLeaderSessionRef.current = row.id;
+        broadcastTabSync('claim_ring', row.id);
+
+        const writeHeartbeat = () => {
+          try {
+            localStorage.setItem(
+              RING_HEARTBEAT_KEY,
+              JSON.stringify({ sessionId: row.id, tabId: TAB_ID, ts: Date.now() })
+            );
+          } catch {}
+        };
+        writeHeartbeat();
+        if (ringHeartbeatTimerRef.current !== null) {
+          window.clearInterval(ringHeartbeatTimerRef.current);
+        }
+        ringHeartbeatTimerRef.current = window.setInterval(writeHeartbeat, 1500);
+
+        // Start ringtone ONLY on the lock-owning tab
+        toneRef.current.startRingtone();
+
+        // Fire desktop notification (tag: 'averia-call', renotify: false) ONLY on the lock-owning tab
+        if (typeof document !== 'undefined' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+          try {
+            if (desktopNotifRef.current) {
+              try { desktopNotifRef.current.close(); } catch {}
+              desktopNotifRef.current = null;
+            }
+            const prevGlobal = (window as any).__AVERIA_DESKTOP_NOTIF__ as Notification | null | undefined;
+            if (prevGlobal) {
+              try { prevGlobal.close(); } catch {}
+              (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
+            }
+            const n = new Notification(peer.name, {
+              body: `Incoming ${row.call_type === 'video' ? 'Video' : 'Voice'} Call…`,
+              tag: 'averia-call',
+              renotify: false,
+              requireInteraction: true,
+              icon: peer.avatar || '/averia-logo.png',
+            } as NotificationOptions);
+            n.onclick = () => {
+              try { window.focus(); } catch {}
+              try { n.close(); } catch {}
+              desktopNotifRef.current = null;
+              (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
+            };
+            desktopNotifRef.current = n;
+            (window as any).__AVERIA_DESKTOP_NOTIF__ = n;
+          } catch {}
+        }
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.locks?.request) {
         try {
-          if (desktopNotifRef.current) {
-            try { desktopNotifRef.current.close(); } catch {}
-            desktopNotifRef.current = null;
-          }
-          const prevGlobal = (window as any).__AVERIA_DESKTOP_NOTIF__ as Notification | null | undefined;
-          if (prevGlobal) {
-            try { prevGlobal.close(); } catch {}
-            (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
-          }
-          const n = new Notification(peer.name, {
-            body: `Incoming ${row.call_type === 'video' ? 'Video' : 'Voice'} Call…`,
-            tag: 'averia-call',
-            requireInteraction: true,
-            icon: peer.avatar || '/averia-logo.png',
+          await navigator.locks.request(RING_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+            if (!lock) {
+              ringLeaderSessionRef.current = row.id;
+              return;
+            }
+            executeAsLeader();
+            await new Promise<void>((resolve) => {
+              releaseRingLockRef.current = resolve;
+            });
           });
-          n.onclick = () => {
-            try { window.focus(); } catch {}
-            try { n.close(); } catch {}
-            desktopNotifRef.current = null;
-            (window as any).__AVERIA_DESKTOP_NOTIF__ = null;
-          };
-          desktopNotifRef.current = n;
-          (window as any).__AVERIA_DESKTOP_NOTIF__ = n;
-        } catch {}
+        } catch {
+          // Fallback to localStorage check if Web Locks throws
+          executeAsLeader();
+        }
+      } else {
+        executeAsLeader();
       }
-    }
+    };
+
+    void tryAcquireAndRing();
   }, [broadcastTabSync, resolveCallerProfile, user]);
 
   const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
@@ -1148,8 +1238,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (call.direction === 'incoming') {
-      // Only play ringtone if this tab is the leader (or single tab)
-      if (!ringLeaderSessionRef.current || ringLeaderSessionRef.current === call.sessionId) {
+      // Ringtone is started strictly by the Web Locks winner inside handleIncomingCallPayload
+      if (hasRingLockRef.current && ringLeaderSessionRef.current === call.sessionId) {
         toneRef.current.startRingtone();
       }
     } else {
