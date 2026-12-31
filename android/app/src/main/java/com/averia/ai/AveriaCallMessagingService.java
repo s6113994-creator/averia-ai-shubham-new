@@ -190,9 +190,11 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
             pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
 
-        // Content intent (tapping notification opens MainActivity to the incoming call screen)
+        // Content intent (tapping notification opens MainActivity directly to the incoming call screen)
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.putExtra("averia_direct_call", true);
+        openIntent.putExtra("call_id", sessionId);
         openIntent.putExtra("call_action", "open");
         openIntent.putExtra("session_id", sessionId);
         openIntent.putExtra("thread_id", threadId);
@@ -205,6 +207,8 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
         // Full-screen intent (wakes locked phone and launches full-screen incoming call UI)
         Intent fullScreenIntent = new Intent(this, MainActivity.class);
         fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        fullScreenIntent.putExtra("averia_direct_call", true);
+        fullScreenIntent.putExtra("call_id", sessionId);
         fullScreenIntent.putExtra("call_action", "open");
         fullScreenIntent.putExtra("session_id", sessionId);
         fullScreenIntent.putExtra("thread_id", threadId);
@@ -214,9 +218,11 @@ public class AveriaCallMessagingService extends FirebaseMessagingService {
         fullScreenIntent.putExtra("call_type", callType);
         PendingIntent fullScreenPending = PendingIntent.getActivity(this, 102, fullScreenIntent, pendingFlags);
 
-        // Green Accept button -> opens MainActivity with call_action = "accept"
+        // Green Accept button -> opens MainActivity directly with call_action = "accept"
         Intent acceptIntent = new Intent(this, MainActivity.class);
         acceptIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        acceptIntent.putExtra("averia_direct_call", true);
+        acceptIntent.putExtra("call_id", sessionId);
         acceptIntent.putExtra("call_action", "accept");
         acceptIntent.putExtra("session_id", sessionId);
         acceptIntent.putExtra("thread_id", threadId);

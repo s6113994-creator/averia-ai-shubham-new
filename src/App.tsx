@@ -5,7 +5,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/hooks/useAuth";
-import { CallProvider } from "@/contexts/CallContext";
+import { CallProvider, useCall } from "@/contexts/CallContext";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
 import { WorkspaceProvider } from "@/contexts/WorkspaceContext";
 import { EnvironmentProvider } from "@/contexts/EnvironmentContext";
@@ -41,6 +41,25 @@ const RouteFallback = () => (
   </div>
 );
 
+const DirectCallGate = ({ children }: { children: React.ReactNode }) => {
+  const { activeCall, isCallMinimized, isDirectCallPending } = useCall();
+  const hasDirectFlag =
+    typeof window !== "undefined" && Boolean((window as any).__AVERIA_DIRECT_CALL__);
+  const showDirectScreen =
+    hasDirectFlag || isDirectCallPending || Boolean(activeCall && !isCallMinimized);
+
+  if (showDirectScreen) {
+    return (
+      <div className="fixed inset-0 w-screen h-[100dvh] bg-[#07080d] flex flex-col items-center justify-center gap-3 z-[100]">
+        <AveriaLogo size="md" animate />
+        <p className="text-xs font-medium text-white/70">Connecting call…</p>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+};
+
 const queryClient = new QueryClient();
 
 const App = () => (
@@ -51,6 +70,7 @@ const App = () => (
       <TooltipProvider>
         <Toaster />
         <Sonner />
+        <DirectCallGate>
         <BrowserRouter>
           <EnvironmentProvider>
           <WorkspaceProvider>
@@ -87,6 +107,7 @@ const App = () => (
           </WorkspaceProvider>
           </EnvironmentProvider>
         </BrowserRouter>
+        </DirectCallGate>
       </TooltipProvider>
       </MediaPlayerProvider>
       </CallProvider>

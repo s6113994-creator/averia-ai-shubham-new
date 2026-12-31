@@ -10,11 +10,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.RingtoneManager;
-import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
@@ -22,8 +22,16 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
@@ -44,10 +52,10 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_BATTERY_PROMPTED = "battery_opt_prompted";
 
     private JSONObject pendingCallActionJson = null;
+    private boolean webChromeWrapped = false;
     private AudioManager audioManager = null;
     private AudioFocusRequest audioFocusRequest = null;
     private MediaProjectionManager mediaProjectionManager = null;
-    private MediaProjection mediaProjection = null;
     private ActivityResultLauncher<Intent> screenCaptureLauncher = null;
     private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || focusChange == AudioManager.AUDIOFOCUS_LOSS) {
@@ -57,11 +65,16 @@ public class MainActivity extends BridgeActivity {
         }
     };
 
-    private void emitScreenShareEvent(String status) {
+    private void emitScreenShareEvent(String status, String errorMessage) {
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
-                final String js = "window.dispatchEvent(new CustomEvent('averia:native-screen-share', { detail: { status: '" + status + "' } }));";
+                JSONObject detail = new JSONObject();
+                detail.put("status", status);
+                if (errorMessage != null && !errorMessage.isEmpty()) {
+                    detail.put("error", errorMessage);
+                }
+                final String js = "window.dispatchEvent(new CustomEvent('averia:native-screen-share', { detail: " + detail.toString() + " }));";
                 webView.post(() -> webView.evaluateJavascript(js, null));
             }
         } catch (Exception ignored) {}
@@ -74,29 +87,21 @@ public class MainActivity extends BridgeActivity {
                     mediaProjectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
                 }
                 if (mediaProjectionManager == null || screenCaptureLauncher == null) {
-                    emitScreenShareEvent("cancelled");
+                    emitScreenShareEvent("error", "Screen capture service unavailable");
                     return;
                 }
                 Intent captureIntent = mediaProjectionManager.createScreenCaptureIntent();
                 screenCaptureLauncher.launch(captureIntent);
-            } catch (Exception ignored) {
-                emitScreenShareEvent("cancelled");
+            } catch (Exception e) {
+                emitScreenShareEvent("error", e.getMessage() != null ? e.getMessage() : "Unable to start screen capture");
             }
         });
     }
 
     private void stopScreenShareInternal() {
         runOnUiThread(() -> {
-            try {
-                if (mediaProjection != null) {
-                    mediaProjection.stop();
-                    mediaProjection = null;
-                }
-            } catch (Exception ignored) {}
-            try {
-                stopService(new Intent(this, ScreenCaptureService.class));
-            } catch (Exception ignored) {}
-            emitScreenShareEvent("stopped");
+            ScreenCaptureService.stopProjection(MainActivity.this);
+            emitScreenShareEvent("stopped", null);
         });
     }
 
@@ -153,41 +158,25 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 
-        // Register MediaProjection screen-capture result launcher
+        // Register MediaProjection screen-capture result launcher.
+        // Always start ScreenCaptureService via ContextCompat.startForegroundService FIRST
+        // and acquire MediaProjection inside the service (required on Android 10-14+).
+        ScreenCaptureService.setListener(this::emitScreenShareEvent);
         mediaProjectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         screenCaptureLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(),
             result -> {
-                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && mediaProjectionManager != null) {
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
                     try {
                         Intent svcIntent = new Intent(this, ScreenCaptureService.class);
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(svcIntent);
-                        } else {
-                            startService(svcIntent);
-                        }
-                        mediaProjection = mediaProjectionManager.getMediaProjection(result.getResultCode(), result.getData());
-                        if (mediaProjection != null) {
-                            mediaProjection.registerCallback(new MediaProjection.Callback() {
-                                @Override
-                                public void onStop() {
-                                    mediaProjection = null;
-                                    try {
-                                        stopService(new Intent(MainActivity.this, ScreenCaptureService.class));
-                                    } catch (Exception ignored) {}
-                                    emitScreenShareEvent("stopped");
-                                }
-                            }, null);
-                            emitScreenShareEvent("started");
-                        } else {
-                            stopService(svcIntent);
-                            emitScreenShareEvent("cancelled");
-                        }
-                    } catch (Exception ignored) {
-                        emitScreenShareEvent("cancelled");
+                        svcIntent.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.getResultCode());
+                        svcIntent.putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.getData());
+                        ContextCompat.startForegroundService(this, svcIntent);
+                    } catch (Exception e) {
+                        emitScreenShareEvent("error", e.getMessage() != null ? e.getMessage() : "Failed to start screen share service");
                     }
                 } else {
-                    emitScreenShareEvent("cancelled");
+                    emitScreenShareEvent("cancelled", null);
                 }
             }
         );
@@ -227,6 +216,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        ScreenCaptureService.setListener(null);
         stopScreenShareInternal();
         super.onDestroy();
     }
@@ -251,14 +241,97 @@ public class MainActivity extends BridgeActivity {
                 WebSettings settings = webView.getSettings();
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 webView.addJavascriptInterface(new NativeCallBridge(), "AveriaNativeCall");
+
+                // Wrap WebChromeClient once so getDefaultVideoPoster() ALWAYS returns a
+                // transparent 1x1 Bitmap — permanently killing Android WebView's grey play triangle.
+                if (!webChromeWrapped) {
+                    final WebChromeClient delegate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? webView.getWebChromeClient()
+                        : null;
+                    webView.setWebChromeClient(new WebChromeClient() {
+                        @Override
+                        public Bitmap getDefaultVideoPoster() {
+                            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                        }
+
+                        @Override
+                        public void onPermissionRequest(PermissionRequest request) {
+                            if (delegate != null) delegate.onPermissionRequest(request);
+                            else super.onPermissionRequest(request);
+                        }
+
+                        @Override
+                        public void onPermissionRequestCanceled(PermissionRequest request) {
+                            if (delegate != null) delegate.onPermissionRequestCanceled(request);
+                            else super.onPermissionRequestCanceled(request);
+                        }
+
+                        @Override
+                        public boolean onShowFileChooser(WebView wv, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                            if (delegate != null) return delegate.onShowFileChooser(wv, cb, params);
+                            return super.onShowFileChooser(wv, cb, params);
+                        }
+
+                        @Override
+                        public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                            if (delegate != null) return delegate.onConsoleMessage(consoleMessage);
+                            return super.onConsoleMessage(consoleMessage);
+                        }
+
+                        @Override
+                        public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                            if (delegate != null) return delegate.onJsAlert(view, url, message, result);
+                            return super.onJsAlert(view, url, message, result);
+                        }
+
+                        @Override
+                        public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                            if (delegate != null) return delegate.onJsConfirm(view, url, message, result);
+                            return super.onJsConfirm(view, url, message, result);
+                        }
+
+                        @Override
+                        public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                            if (delegate != null) return delegate.onJsPrompt(view, url, message, defaultValue, result);
+                            return super.onJsPrompt(view, url, message, defaultValue, result);
+                        }
+
+                        @Override
+                        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                            if (delegate != null) delegate.onGeolocationPermissionsShowPrompt(origin, callback);
+                            else super.onGeolocationPermissionsShowPrompt(origin, callback);
+                        }
+
+                        @Override
+                        public void onShowCustomView(View view, CustomViewCallback callback) {
+                            if (delegate != null) delegate.onShowCustomView(view, callback);
+                            else super.onShowCustomView(view, callback);
+                        }
+
+                        @Override
+                        public void onHideCustomView() {
+                            if (delegate != null) delegate.onHideCustomView();
+                            else super.onHideCustomView();
+                        }
+                    });
+                    webChromeWrapped = true;
+                }
             }
         } catch (Exception ignored) {}
     }
 
     private void handleCallIntent(Intent intent) {
         if (intent == null) return;
+        boolean isDirectCall = intent.getBooleanExtra("averia_direct_call", false);
         String callAction = intent.getStringExtra("call_action");
-        if (callAction == null || callAction.isEmpty()) return;
+        String sessionId = intent.getStringExtra("call_id");
+        if (sessionId == null || sessionId.isEmpty()) {
+            sessionId = intent.getStringExtra("session_id");
+        }
+        if (!isDirectCall && (callAction == null || callAction.isEmpty())) return;
+        if (callAction == null || callAction.isEmpty()) {
+            callAction = "open";
+        }
 
         // Always silence native ringtone when opening or accepting from notification
         if ("accept".equals(callAction) || "decline".equals(callAction)) {
@@ -269,8 +342,10 @@ public class MainActivity extends BridgeActivity {
 
         try {
             JSONObject json = new JSONObject();
+            json.put("direct", true);
             json.put("action", callAction);
-            json.put("session_id", intent.getStringExtra("session_id"));
+            json.put("callId", sessionId);
+            json.put("session_id", sessionId);
             json.put("thread_id", intent.getStringExtra("thread_id"));
             json.put("caller_id", intent.getStringExtra("caller_id"));
             json.put("caller_name", intent.getStringExtra("caller_name"));
@@ -286,9 +361,12 @@ public class MainActivity extends BridgeActivity {
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 final String payload = pendingCallActionJson.toString();
+                final String directId = pendingCallActionJson.optString("callId", "");
+                final String directAction = pendingCallActionJson.optString("action", "open");
                 WebView webView = getBridge().getWebView();
                 webView.post(() -> {
-                    String js = "window.__AVERIA_PENDING_CALL_ACTION__ = " + payload + ";"
+                    String js = "window.__AVERIA_DIRECT_CALL__ = { callId: " + JSONObject.quote(directId) + ", action: " + JSONObject.quote(directAction) + " };"
+                        + "window.__AVERIA_PENDING_CALL_ACTION__ = " + payload + ";"
                         + "window.dispatchEvent(new CustomEvent('averia:native-call-action', { detail: " + payload + " }));";
                     webView.evaluateJavascript(js, null);
                 });
