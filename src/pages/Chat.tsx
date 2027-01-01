@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Send, ArrowLeft, Search, Plus, Image as ImageIcon, FileText, Mic, ShieldCheck,
+  Send, ArrowLeft, ArrowDown, Search, Plus, Image as ImageIcon, FileText, Mic, ShieldCheck,
   Lock, MoreVertical, Paperclip, X, CheckCheck, Check, Pin, Square, Loader2, Reply,
   MessageSquarePlus, Users, Flame, Radio, BellOff, Archive, Bookmark, Clock,
   PenLine, Languages, CalendarPlus, Smile, Bot, MonitorPlay, MapPin, Download,
-  Megaphone, ShieldAlert, FileDown, Phone, Video, EyeOff, Eye, KeyRound, Sparkles, AlarmClock,
+  Megaphone, ShieldAlert, FileDown, Phone, Video, EyeOff, Eye, KeyRound, AlarmClock,
+  Forward, Share2, CheckSquare, Play, Pause, Copy, Trash2, UserX, Info,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,6 +30,8 @@ import { ChatAIAssistant } from '@/components/chat/ChatAIAssistant';
 import { ChatCanvas } from '@/components/chat/ChatCanvas';
 import { EscrowDialog } from '@/components/chat/EscrowDialog';
 import { CallHistoryList } from '@/components/chat/CallHistoryList';
+import { ContactInfoDrawer } from '@/components/chat/ContactInfoDrawer';
+import { ForwardMessageModal } from '@/components/chat/ForwardMessageModal';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/contexts/CallContext';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -123,7 +126,9 @@ export default function Chat() {
   const [msgs, setMsgs] = useState<ChatMsg[]>([]);
   const [profiles, setProfiles] = useState<Record<string, ChatProfile>>({});
   const [rows, setRows] = useState<ContactRow[]>([]);
-  const [active, setActive] = useState<string | null>(null);
+  const [active, setActive] = useState<string | null>(() => {
+    try { return localStorage.getItem('averia.chat.activeThreadId'); } catch { return null; }
+  });
   const [text, setText] = useState('');
   const [listQuery, setListQuery] = useState('');
   const [threadQuery, setThreadQuery] = useState('');
@@ -165,6 +170,21 @@ export default function Chat() {
   const [groupMsgs, setGroupMsgs] = useState<any[]>([]);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [quickReplies, setQuickReplies] = useState<string[]>([]);
+  const [smartRepliesOn, setSmartRepliesOn] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('averia.chat.smartReplies');
+      return saved === null ? true : saved === 'true';
+    } catch { return true; }
+  });
+  const [replySetIdx, setReplySetIdx] = useState(0);
+  const [contactInfoOpen, setContactInfoOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardTargets, setForwardTargets] = useState<ChatMsg[]>([]);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [showScrollDown, setShowScrollDown] = useState(false);
+  const [scrolledUnread, setScrolledUnread] = useState(0);
   const [translate, setTranslate] = useState(false);
   const [translations, setTranslations] = useState<Record<string, string>>({});
   const [canvasOpen, setCanvasOpen] = useState(false);
@@ -174,12 +194,14 @@ export default function Chat() {
   const [massOpen, setMassOpen] = useState(false);
   const [massSel, setMassSel] = useState<string[]>([]);
   const [massText, setMassText] = useState('');
-  const [summary, setSummary] = useState<{ name: string; text: string } | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
 
   const endRef = useRef<HTMLDivElement>(null);
+  const scrollWrapRef = useRef<HTMLDivElement>(null);
   const imgInput = useRef<HTMLInputElement>(null);
+  const audioInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<BlobPart[]>([]);
   const typingCh = useRef<any>(null);
@@ -188,6 +210,22 @@ export default function Chat() {
   const latestMsgAtRef = useRef<string | null>(null);
 
   useEffect(() => { if (!authLoading && !user) navigate('/auth'); }, [user, authLoading, navigate]);
+
+  // Persist activeThreadId across browser tab switches & reloads
+  useEffect(() => {
+    try {
+      if (active) localStorage.setItem('averia.chat.activeThreadId', active);
+      else localStorage.removeItem('averia.chat.activeThreadId');
+    } catch {}
+    setSelectMode(false);
+    setSelectedIds([]);
+    setShowScrollDown(false);
+    setScrolledUnread(0);
+  }, [active]);
+
+  useEffect(() => {
+    try { localStorage.setItem('averia.chat.smartReplies', String(smartRepliesOn)); } catch {}
+  }, [smartRepliesOn]);
 
   // Smart Chrome: auto-hide floating sidebar toggle when inside an active mobile chat thread
   useEffect(() => {
@@ -938,26 +976,92 @@ export default function Chat() {
     setAiBusy(false);
   };
 
-  const suggestReplies = async () => {
-    if (!thread.length) return;
+  const suggestReplies = async (cycle = false) => {
+    const nextIdx = cycle ? (replySetIdx + 1) % 3 : 0;
+    setReplySetIdx(nextIdx);
+    const localSets = [
+      ['Got it, thanks!', 'On it right now', 'Can we talk soon?'],
+      ['Sounds great 👍', 'Let me check that', 'Send details please'],
+      ['Perfect!', 'I agree with you', 'Catch up later'],
+    ];
+    if (!thread.length) {
+      setQuickReplies(localSets[nextIdx]);
+      return;
+    }
+    const lastIncoming = [...thread].reverse().find((m) => m.sender_id !== user?.id)?.content?.toLowerCase() || '';
+    const smartFallback = /\b(hi|hey|hy|hello|yo)\b/.test(lastIncoming)
+      ? [['Hey! How are you?', 'Hi there!', 'Hello! What’s up?'], ['Doing great, you?', 'Good to hear from you', 'Hey! Need anything?'], ['Hi! Free to chat?', 'All good here!', 'Hey 👋']][nextIdx]
+      : /\?/.test(lastIncoming)
+        ? [['Yes, definitely!', 'Let me check first', 'Not right now'], ['Good question — checking', 'I’ll get back to you', 'Sure thing!'], ['Works for me', 'Can explain in a min', 'Let’s hop on a call']][nextIdx]
+        : /\b(call|ring|meet|zoom|talk)\b/.test(lastIncoming)
+          ? [['Ready to talk now', 'Call me in 5 min', 'Let’s do video call'], ['Sure, free now!', 'Can we call later?', 'Calling you soon'], ['I’m available 👍', 'Text me details first', 'Let’s schedule it']][nextIdx]
+          : localSets[nextIdx];
+    setQuickReplies(smartFallback);
+
+    if (!cycle) return;
     setAiBusy(true);
     try {
       const last = thread.slice(-6).map((m) => `${m.sender_id === user!.id ? 'Me' : 'Them'}: ${m.content || preview(m)}`).join('\n');
       const out = await askAveria([{ role: 'user', content: `Suggest 3 very short chat replies (max 5 words each) for this conversation. Reply as a plain list, one per line, no numbering:\n${last}` }]);
-      setQuickReplies(out.split('\n').map((s) => s.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean).slice(0, 3));
-    } catch (e: any) { toast.error(e.message); }
+      const parsed = out.split('\n').map((s) => s.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean).slice(0, 3);
+      if (parsed.length > 0) setQuickReplies(parsed);
+    } catch {
+      // Instant smart fallback already applied
+    }
     setAiBusy(false);
   };
 
-  const summarize = async (c: Contact) => {
-    setAiBusy(true);
+  // Auto-update Smart Replies continuously when opening a thread or new messages arrive
+  useEffect(() => {
+    if (!active || !smartRepliesOn) return;
+    void suggestReplies(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, thread.length, smartRepliesOn]);
+
+  const shareMessagesExternally = async (messagesToShare: ChatMsg[]) => {
+    if (!messagesToShare.length) return;
+    const textBody = messagesToShare.map((m) => m.content || preview(m)).filter(Boolean).join('\n\n');
     try {
-      const list = msgs.filter((m) => m.sender_id === c.userId || m.receiver_id === c.userId).slice(-40)
-        .map((m) => `${m.sender_id === user!.id ? 'Me' : c.name}: ${m.content || preview(m)}`).join('\n');
-      const out = await askAveria([{ role: 'user', content: `Summarise this conversation. Give "Key points" and "Pending tasks" as short bullet lists:\n${list}` }]);
-      setSummary({ name: c.name, text: out });
-    } catch (e: any) { toast.error(e.message); }
-    setAiBusy(false);
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: `Averia Chat — ${activeName}`, text: textBody });
+        return;
+      }
+      await navigator.clipboard.writeText(textBody);
+      toast.success('Copied to clipboard (native share unavailable on this browser)');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        toast.error('Could not share message');
+      }
+    }
+  };
+
+  const handleForwardTo = async (targetUserId: string) => {
+    if (!forwardTargets.length) return;
+    for (const m of forwardTargets) {
+      await insertMsg(
+        {
+          kind: m.kind,
+          content: m.content,
+          media_url: m.media_url,
+          metadata: { ...(m.metadata || {}), forwarded: true },
+        },
+        targetUserId,
+      );
+    }
+    toast.success(`Forwarded ${forwardTargets.length > 1 ? `${forwardTargets.length} messages` : 'message'}`);
+    setForwardTargets([]);
+    setSelectMode(false);
+    setSelectedIds([]);
+  };
+
+  const formatDatePill = (iso: string) => {
+    const d = new Date(iso);
+    const today = new Date();
+    const yesterday = new Date();
+    yesterday.setDate(today.getDate() - 1);
+    if (d.toDateString() === today.toDateString()) return 'Today';
+    if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
   const translateMsg = async (m: ChatMsg) => {
@@ -977,7 +1081,8 @@ export default function Chat() {
 
   /* ---------------- contact row controls ---------------- */
   const safeUpsertContact = async (record: Record<string, any>) => {
-    const clean = { ...record };
+    if (!user?.id) return { error: { message: 'Not authenticated' } };
+    const clean = { ...record, owner_id: user.id };
     delete clean.id;
     const up = await sb.from('chat_contacts').upsert(clean, { onConflict: 'owner_id,contact_id,environment_context' });
     if (!up.error) return { error: null };
@@ -986,13 +1091,13 @@ export default function Chat() {
     const existing = await sb
       .from('chat_contacts')
       .select('id')
-      .eq('owner_id', clean.owner_id)
+      .eq('owner_id', user.id)
       .eq('contact_id', clean.contact_id)
       .eq('environment_context', clean.environment_context)
       .maybeSingle();
 
     if (existing.data?.id) {
-      return sb.from('chat_contacts').update(clean).eq('id', existing.data.id);
+      return sb.from('chat_contacts').update(clean).eq('id', existing.data.id).eq('owner_id', user.id);
     }
     return sb.from('chat_contacts').insert(clean);
   };
@@ -1232,7 +1337,7 @@ export default function Chat() {
               <Input value={listQuery} onChange={(e) => setListQuery(e.target.value)}
                 placeholder="Search threads or Averia ID..." className="pl-8 h-9 text-xs rounded-xl bg-white/[0.05] border-white/[0.08]" />
             </div>
-            <div className="flex w-full gap-1.5 overflow-x-auto scrollbar-hide">
+            <div className="flex w-full gap-1.5 overflow-x-auto scrollbar-hide pr-2 pb-0.5">
               {([['all', 'All'], ['unread', 'Unread'], ['calls', 'Calls'], ['requests', 'Requests'], ['pinned', 'Pinned'], ['vault', 'Vault'], ['work', 'Work'], ['personal', 'Personal']] as const).map(([k, label]) => {
                 const activeFilter = filter === k;
                 return (
@@ -1249,9 +1354,9 @@ export default function Chat() {
                         : 'bg-white/[0.05] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
-                    {k === 'vault' && <Lock className="h-2.5 w-2.5" />}
-                    {k === 'calls' && <Phone className="h-2.5 w-2.5" />}
-                    {label}
+                    {k === 'vault' && <Lock className="h-2.5 w-2.5 shrink-0" />}
+                    {k === 'calls' && <Phone className="h-2.5 w-2.5 shrink-0" />}
+                    <span>{label}</span>
                   </button>
                 );
               })}
@@ -1341,9 +1446,6 @@ export default function Chat() {
                       <button title="Pin" onClick={(e) => { e.stopPropagation(); setRowFlag(c.userId, { pinned: !c.row?.pinned }); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><Pin className="h-3 w-3" /></button>
                       <button title="Mute" onClick={(e) => { e.stopPropagation(); setRowFlag(c.userId, { muted: !c.row?.muted }); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><BellOff className="h-3 w-3" /></button>
                       <button title="Archive" onClick={(e) => { e.stopPropagation(); setRowFlag(c.userId, { archived: !c.row?.archived }); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><Archive className="h-3 w-3" /></button>
-                      {c.unread > 0 && (
-                        <button title="AI summary" onClick={(e) => { e.stopPropagation(); summarize(c); }} className="h-6 w-6 grid place-items-center rounded hover:bg-secondary"><Bot className="h-3 w-3 text-cyan-300" /></button>
-                      )}
                     </div>
                   </div>
                 </ContextMenuTrigger>
@@ -1354,7 +1456,6 @@ export default function Chat() {
                   <ContextMenuItem onClick={() => setRowFlag(c.userId, { guard: !c.row?.guard })}>
                     {c.row?.guard ? 'Disable' : 'Enable'} security guard
                   </ContextMenuItem>
-                  <ContextMenuItem onClick={() => summarize(c)}>AI priority summary</ContextMenuItem>
                   <ContextMenuItem className="text-destructive" onClick={() => removeContact(c.userId)}>Remove contact</ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
@@ -1503,6 +1604,12 @@ export default function Chat() {
                   <Button variant="ghost" size="icon" className="md:hidden h-8 w-8 shrink-0" onClick={() => setActive(null)} aria-label="Back to chats">
                     <ArrowLeft className="h-4 w-4" />
                   </Button>
+                <button
+                  type="button"
+                  onClick={() => setContactInfoOpen(true)}
+                  className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-left hover:opacity-90 transition"
+                  title="Open contact info"
+                >
                   <div className="relative shrink-0">
                     <span className={online.includes(active) ? 'block rounded-full ring-2 ring-cyan-400/80 shadow-[0_0_12px_-1px_rgba(34,211,238,0.9)]' : 'block'}>
                       <UserAvatar url={activeProfile.avatar_url} name={activeName} size="sm" />
@@ -1518,6 +1625,7 @@ export default function Chat() {
                       <span className="sm:hidden font-mono text-primary/90"> · {activeProfile.averia_id}</span>
                     </p>
                   </div>
+                </button>
 
                   <div className="flex items-center gap-0.5 shrink-0">
                     <Button
@@ -1544,19 +1652,6 @@ export default function Chat() {
                     >
                       <Video className="h-4 w-4" />
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 shrink-0 rounded-full"
-                      disabled={aiBusy}
-                      onClick={() => {
-                        const c = contacts.find((x) => x.userId === active);
-                        if (c) void summarize(c);
-                      }}
-                      title="Catch Me Up (AI Thread Summary)"
-                    >
-                      <Sparkles className="h-4 w-4 text-primary" />
-                    </Button>
                     <Button variant="ghost" size="icon" className="hidden sm:inline-flex h-8 w-8 shrink-0" onClick={() => setShowThreadSearch((v) => !v)} title="Search in chat">
                       <Search className="h-4 w-4" />
                     </Button>
@@ -1565,39 +1660,55 @@ export default function Chat() {
                         <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0"><MoreVertical className="h-4 w-4" /></Button>
                       </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="z-[130] w-56">
-                      <DropdownMenuItem onClick={() => setShowThreadSearch((v) => !v)} className="sm:hidden">
-                        <Search className="h-3.5 w-3.5 mr-2" /> Search in chat
+                      <DropdownMenuItem onClick={() => setContactInfoOpen(true)}>
+                        <Info className="h-3.5 w-3.5 mr-2" /> Contact info
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setTranslate((v) => !v)}>
-                        <Languages className="h-3.5 w-3.5 mr-2" /> Live translator {translate ? '· On' : '· Off'}
+                      <DropdownMenuItem onClick={() => setShowThreadSearch((v) => !v)}>
+                        <Search className="h-3.5 w-3.5 mr-2" /> Search
                       </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => { setSelectMode((v) => !v); setSelectedIds([]); }}>
+                        <CheckSquare className="h-3.5 w-3.5 mr-2" /> {selectMode ? 'Cancel selection' : 'Select messages'}
+                      </DropdownMenuItem>
+                      {selectedIds.length > 0 && (
+                        <>
+                          <DropdownMenuItem onClick={() => {
+                            const sel = thread.filter((m) => selectedIds.includes(m.id));
+                            setForwardTargets(sel);
+                            setForwardOpen(true);
+                          }}>
+                            <Forward className="h-3.5 w-3.5 mr-2" /> Forward ({selectedIds.length})
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => {
+                            const sel = thread.filter((m) => selectedIds.includes(m.id));
+                            void shareMessagesExternally(sel);
+                          }}>
+                            <Share2 className="h-3.5 w-3.5 mr-2" /> Share ({selectedIds.length})
+                          </DropdownMenuItem>
+                        </>
+                      )}
                       <DropdownMenuSeparator />
-                      <div className="px-2 py-1.5">
-                        <p className="text-[10px] text-muted-foreground flex items-center gap-1.5 mb-1">
-                          <Clock className="h-3 w-3" /> Self-destruct: {disappearLabel(activeRow?.disappear_seconds)}
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          {[['Off', 0], ['30s', 30], ['5m', 300], ['1h', 3600], ['24h', 86400]].map(([label, secs]) => (
-                            <button key={label as string} onClick={() => setRowFlag(active, { disappear_seconds: secs as number })}
-                              className={`px-2 py-1 rounded-full text-[11px] transition ${activeRow?.disappear_seconds === secs ? 'bg-primary text-black font-semibold' : 'bg-zinc-900 hover:bg-zinc-700'}`}>{label}</button>
-                          ))}
-                        </div>
+                      <div className="flex items-center justify-between px-2 py-1.5">
+                        <span className="text-[12px] flex items-center gap-1.5"><BellOff className="h-3.5 w-3.5 text-muted-foreground" /> Mute notifications</span>
+                        <Switch checked={Boolean(activeRow?.muted)} onCheckedChange={(v) => setRowFlag(active, { muted: v })} />
                       </div>
-                      <DropdownMenuSeparator />
                       <DropdownMenuItem onClick={() => setMediaOpen(true)}>
                         <Paperclip className="h-3.5 w-3.5 mr-2" /> Shared media
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setCanvasOpen(true)}>Shared canvas</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setEscrowOpen(true)}>Escrow deal locker</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setExportOpen(true)}>Export thread</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => setExportOpen(true)}>
+                        <FileDown className="h-3.5 w-3.5 mr-2" /> Export chat
+                      </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <div className="flex items-center justify-between px-2 py-1.5">
-                        <span className="text-[12px] flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5 text-cyan-300" /> Security guard</span>
+                        <span className="text-[12px] flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5 text-cyan-300" /> Security</span>
                         <Switch checked={guardOn} onCheckedChange={(v) => setRowFlag(active, { guard: v })} />
                       </div>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={clearThread}>Delete my messages</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => removeContact(active)} className="text-destructive">Remove contact</DropdownMenuItem>
+                      <DropdownMenuItem onClick={clearThread}>
+                        <Trash2 className="h-3.5 w-3.5 mr-2" /> Clear chat
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => removeContact(active)} className="text-destructive">
+                        <UserX className="h-3.5 w-3.5 mr-2" /> Remove contact
+                      </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                   </div>
@@ -1629,35 +1740,127 @@ export default function Chat() {
                 )}
 
                 {/* messages */}
-                <ScrollArea className="flex-1 min-h-0 thin-scroll">
-                  <div className="px-3 py-3 space-y-1.5">
-                    {thread.map((m) => {
+                <div className="relative flex-1 min-h-0 flex flex-col">
+                  <div
+                    ref={scrollWrapRef}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                      const scrolledUp = distFromBottom > 120;
+                      setShowScrollDown(scrolledUp);
+                      if (!scrolledUp) setScrolledUnread(0);
+                    }}
+                    className="flex-1 min-h-0 overflow-y-auto thin-scroll px-3 py-3 space-y-2"
+                  >
+                    {thread.map((m, idx) => {
                       const mine = m.sender_id === user.id;
                       const parent = m.reply_to ? msgs.find((x) => x.id === m.reply_to) : null;
                       const v = m.metadata?.verify;
-                      const isMedia = MEDIA_KINDS.includes(m.kind);
                       const blockedLink = guardOn && !mine && URL_RE.test(m.content ?? '');
                       const due = !mine && m.kind === 'text' ? detectDate(m.content ?? '') : null;
                       const reactions: Record<string, string[]> = m.metadata?.reactions ?? {};
+                      const dateLabel = formatDatePill(m.created_at);
+                      const prevDateLabel = idx > 0 ? formatDatePill(thread[idx - 1].created_at) : null;
+                      const showDatePill = dateLabel !== prevDateLabel;
+                      const isSelected = selectedIds.includes(m.id);
+
                       return (
-                        <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                          <div
-                            className={`group relative max-w-[82%] sm:max-w-[68%] px-2.5 py-1.5 rounded-2xl text-[13px] leading-snug ${
-                              mine
-                                ? 'bg-gradient-to-br from-primary to-fuchsia-600 text-white rounded-br-sm'
-                                : 'bg-secondary/50 backdrop-blur border border-border/50 rounded-bl-sm'
-                            }`}
-                          >
-                            {/* hover action overlay */}
-                            <div className={`absolute -top-3 ${mine ? 'right-1' : 'left-1'} hidden group-hover:flex items-center gap-0.5 rounded-full border border-border/60 bg-background/95 backdrop-blur px-1 py-0.5 shadow z-10`}>
-                              {['👍', '🔥', '✅', '❤️'].map((e) => (
-                                <button key={e} onClick={() => react(m, e)} className="text-[11px] px-0.5 hover:scale-125 transition">{e}</button>
-                              ))}
-                              <button onClick={() => setReplyTo(m)} title="Reply" className="px-0.5"><Reply className="h-3 w-3" /></button>
-                              <button onClick={() => addBookmark(m)} title="Pin as sticky note" className="px-0.5"><Bookmark className="h-3 w-3" /></button>
-                              <button onClick={() => void setReminderFromMessage(m)} title="Remind me" className="px-0.5"><AlarmClock className="h-3 w-3 text-amber-300" /></button>
-                              {m.content && <button onClick={() => rephrase(m)} title="AI rephrase" className="px-0.5"><PenLine className="h-3 w-3 text-cyan-400" /></button>}
+                        <div key={m.id} className="space-y-2">
+                          {showDatePill && (
+                            <div className="flex justify-center my-2">
+                              <span className="px-3 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.07] text-zinc-300 border border-white/10 backdrop-blur">
+                                {dateLabel}
+                              </span>
                             </div>
+                          )}
+
+                          <div
+                            onClick={() => {
+                              if (!selectMode) return;
+                              setSelectedIds((prev) =>
+                                prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
+                              );
+                            }}
+                            className={`flex flex-col ${mine ? 'items-end' : 'items-start'} ${
+                              selectMode ? 'cursor-pointer' : ''
+                            } ${isSelected ? 'rounded-xl bg-primary/10 px-1.5 py-1' : ''}`}
+                          >
+                            <div
+                              className={`group relative max-w-[82%] sm:max-w-[68%] px-3 py-2 rounded-2xl text-[13px] leading-snug ${
+                                mine
+                                  ? 'bg-[#2a2142] border border-primary/35 text-white rounded-br-sm'
+                                  : 'bg-[#171923] border border-white/10 text-zinc-100 rounded-bl-sm'
+                              }`}
+                            >
+                              {/* hover action overlay (WhatsApp-style) */}
+                              <div className={`absolute -top-3.5 ${mine ? 'right-1' : 'left-1'} hidden group-hover:flex items-center gap-0.5 rounded-full border border-white/15 bg-[#12141c]/95 backdrop-blur px-1.5 py-0.5 shadow-lg z-10`}>
+                                {['👍', '🔥', '✅', '❤️'].map((e) => (
+                                  <button key={e} type="button" onClick={(ev) => { ev.stopPropagation(); void react(m, e); }} className="text-[11px] px-0.5 hover:scale-125 transition">{e}</button>
+                                ))}
+                                <button type="button" onClick={(ev) => { ev.stopPropagation(); setReplyTo(m); }} title="Reply" className="px-0.5"><Reply className="h-3 w-3" /></button>
+                                {m.content && (
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      void navigator.clipboard.writeText(m.content).then(() => toast.success('Copied'));
+                                    }}
+                                    title="Copy"
+                                    className="px-0.5"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setForwardTargets([m]);
+                                    setForwardOpen(true);
+                                  }}
+                                  title="Forward"
+                                  className="px-0.5"
+                                >
+                                  <Forward className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    void shareMessagesExternally([m]);
+                                  }}
+                                  title="Share"
+                                  className="px-0.5"
+                                >
+                                  <Share2 className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setSelectMode(true);
+                                    setSelectedIds([m.id]);
+                                  }}
+                                  title="Select"
+                                  className="px-0.5"
+                                >
+                                  <CheckSquare className="h-3 w-3" />
+                                </button>
+                                {mine && (
+                                  <button
+                                    type="button"
+                                    onClick={async (ev) => {
+                                      ev.stopPropagation();
+                                      await sb.from(table).delete().eq('id', m.id);
+                                      setMsgs((p) => p.filter((x) => x.id !== m.id));
+                                    }}
+                                    title="Delete"
+                                    className="px-0.5 text-red-400"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
 
                             {parent && (
                               <div className={`mb-1 px-2 py-1 rounded-lg text-[10px] truncate ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
@@ -1727,8 +1930,8 @@ export default function Chat() {
                               <p className="mt-1 text-[11px] italic opacity-80 border-t border-border/30 pt-1">{translations[m.id]}</p>
                             )}
 
-                            {/* verification shield for text + all media */}
-                            {!mine && (m.kind === 'text' || isMedia) && (m.content || m.media_url) && (
+                            {/* Media-only verification shield (Image / Video / Audio — never text) */}
+                            {!mine && ['image', 'video', 'voice'].includes(m.kind) && m.media_url && (
                               <div className="mt-1 flex items-center gap-1.5">
                                 {v ? (
                                   <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${
@@ -1742,7 +1945,7 @@ export default function Chat() {
                                 ) : (
                                   <button onClick={() => verify(m)} disabled={verifying === m.id}
                                     className="text-[10px] flex items-center gap-1 text-cyan-300 hover:underline">
-                                    {verifying === m.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />} Verify with Averia
+                                    {verifying === m.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />} Verify
                                   </button>
                                 )}
                               </div>
@@ -1755,26 +1958,51 @@ export default function Chat() {
                               </button>
                             )}
 
-                            {Object.keys(reactions).length > 0 && (
-                              <div className="flex gap-1 mt-1">
-                                {Object.entries(reactions).map(([e, users]) => (
-                                  <span key={e} className="text-[10px] px-1.5 py-0.5 rounded-full bg-background/60 border border-border/40">{e} {users.length}</span>
-                                ))}
-                              </div>
-                            )}
-
-                            <div className={`flex items-center gap-1 justify-end mt-0.5 ${mine ? 'text-gray-300' : 'text-muted-foreground'}`}>
+                            <div className={`flex items-center gap-1 justify-end mt-1 ${mine ? 'text-zinc-300' : 'text-muted-foreground'}`}>
                               <span className="text-[9px]">{fmt(m.created_at)}</span>
                               {m.metadata?.expires_at && <Clock className="h-2.5 w-2.5" />}
                               {mine && (m.read ? <CheckCheck className="h-3 w-3 text-cyan-300" /> : <Check className="h-3 w-3" />)}
                             </div>
                           </div>
+
+                          {/* Reactions positioned cleanly BELOW the bubble */}
+                          {Object.keys(reactions).length > 0 && (
+                            <div className={`flex gap-1 mt-1 ${mine ? 'justify-end' : 'justify-start'}`}>
+                              {Object.entries(reactions).map(([e, users]) => (
+                                <span key={e} className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#151722] border border-white/15 shadow-sm">
+                                  {e} {users.length}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
+                      </div>
                       );
                     })}
                     <div ref={endRef} />
                   </div>
-                </ScrollArea>
+
+                  {/* Floating Scroll-to-Bottom Arrow Button (↓) */}
+                  {showScrollDown && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        endRef.current?.scrollIntoView({ behavior: 'smooth' });
+                        setShowScrollDown(false);
+                        setScrolledUnread(0);
+                      }}
+                      aria-label="Scroll to latest message"
+                      className="absolute bottom-4 right-4 z-20 h-9 w-9 rounded-full bg-[#181b26]/95 border border-white/20 text-white shadow-xl backdrop-blur flex items-center justify-center hover:bg-white hover:text-black transition"
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                      {scrolledUnread > 0 && (
+                        <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-emerald-500 text-[9px] font-bold text-black flex items-center justify-center">
+                          {scrolledUnread}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
 
                 {/* composer */}
                 <div className="shrink-0 border-t border-border/60 bg-card/40 backdrop-blur px-2 py-2">
@@ -1795,7 +2023,29 @@ export default function Chat() {
                       ) : (
                         <div className="h-11 w-11 rounded-lg bg-secondary/70 flex items-center justify-center shrink-0">
                           {pendingAttachment.kind === 'voice' ? (
-                            <Mic className="h-5 w-5 text-cyan-300" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!pendingAttachment.previewUrl) return;
+                                if (!previewAudioRef.current || previewAudioRef.current.src !== pendingAttachment.previewUrl) {
+                                  previewAudioRef.current?.pause();
+                                  const a = new Audio(pendingAttachment.previewUrl);
+                                  a.onended = () => setPreviewPlaying(false);
+                                  previewAudioRef.current = a;
+                                }
+                                if (previewPlaying) {
+                                  previewAudioRef.current.pause();
+                                  setPreviewPlaying(false);
+                                } else {
+                                  void previewAudioRef.current.play().then(() => setPreviewPlaying(true)).catch(() => {});
+                                }
+                              }}
+                              title={previewPlaying ? 'Pause preview' : 'Play preview'}
+                              aria-label={previewPlaying ? 'Pause preview' : 'Play preview'}
+                              className="h-9 w-9 rounded-full bg-cyan-400/20 text-cyan-300 flex items-center justify-center hover:bg-cyan-400/30 transition"
+                            >
+                              {previewPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+                            </button>
                           ) : (
                             <FileText className="h-5 w-5 text-primary" />
                           )}
@@ -1828,17 +2078,38 @@ export default function Chat() {
                     </div>
                   )}
 
-                  {/* smart quick replies */}
-                  <div className="flex items-center gap-1.5 mb-1.5 overflow-x-auto no-scrollbar">
-                    <button onClick={suggestReplies} disabled={aiBusy}
-                      className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-full text-[10px] border border-cyan-300/40 bg-cyan-400/10 text-cyan-200">
-                      {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Bot className="h-3 w-3" />} Smart replies
-                    </button>
-                    {(quickReplies.length ? quickReplies : ['Got it!', 'Verify link']).map((q) => (
-                      <button key={q} onClick={() => setText(q)}
-                        className="shrink-0 px-2 py-1 rounded-full text-[10px] border border-border/50 hover:bg-secondary/50">{q}</button>
-                    ))}
-                  </div>
+                  {/* smart quick replies strip (controlled by + menu toggle & X dismiss) */}
+                  {smartRepliesOn && (
+                    <div className="flex items-center gap-1.5 mb-1.5 overflow-x-auto no-scrollbar">
+                      <button
+                        type="button"
+                        onClick={() => void suggestReplies(true)}
+                        disabled={aiBusy}
+                        className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] border border-cyan-300/40 bg-cyan-400/10 text-cyan-200 hover:bg-cyan-400/20 transition"
+                      >
+                        {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Bot className="h-3 w-3" />} Smart replies
+                      </button>
+                      {(quickReplies.length ? quickReplies : ['Got it!', 'Sounds good 👍', 'Talk soon']).map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => setText(q)}
+                          className="shrink-0 px-2.5 py-1 rounded-full text-[10px] border border-white/10 bg-white/[0.04] hover:bg-white/[0.1] transition"
+                        >
+                          {q}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setSmartRepliesOn(false)}
+                        title="Hide smart replies"
+                        aria-label="Hide smart replies"
+                        className="ml-auto shrink-0 h-6 w-6 rounded-full flex items-center justify-center text-muted-foreground hover:text-white hover:bg-white/10 transition"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
 
                   <div className="flex items-end gap-1.5">
                     <Popover open={plusOpen} onOpenChange={setPlusOpen}>
@@ -1847,21 +2118,25 @@ export default function Chat() {
                           {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                         </Button>
                       </PopoverTrigger>
-                      <PopoverContent side="top" align="start" className="w-56 p-1 z-[130]">
-                        <div className="w-full flex items-center justify-between px-2.5 py-1.5 mb-1 border-b border-border/40 text-[11px]">
-                          <span className="text-muted-foreground">HD Original Quality</span>
+                      <PopoverContent side="top" align="start" className="w-52 p-1.5 z-[130]">
+                        <div className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px]">
+                          <span className="text-muted-foreground">HD</span>
                           <Switch checked={hdMedia} onCheckedChange={setHdMedia} />
                         </div>
+                        <div className="w-full flex items-center justify-between px-2.5 py-1.5 mb-1 border-b border-border/40 text-[11px]">
+                          <span className="text-muted-foreground">Smart replies</span>
+                          <Switch checked={smartRepliesOn} onCheckedChange={setSmartRepliesOn} />
+                        </div>
                         {[
-                          { icon: ImageIcon, label: 'Image / Video', fn: () => { setPlusOpen(false); imgInput.current?.click(); } },
+                          { icon: ImageIcon, label: 'Media', fn: () => { setPlusOpen(false); imgInput.current?.click(); } },
                           { icon: FileText, label: 'File', fn: () => { setPlusOpen(false); fileInput.current?.click(); } },
-                          { icon: Mic, label: recording ? 'Stop & send audio' : 'Audio', fn: toggleRecord },
+                          { icon: Mic, label: 'Audio', fn: () => { setPlusOpen(false); audioInput.current?.click(); } },
                           { icon: MapPin, label: 'Location', fn: shareLocation },
-                          { icon: MonitorPlay, label: 'Screen snapshot', fn: screenSnapshot },
-                          { icon: PenLine, label: 'Shared canvas', fn: () => { setPlusOpen(false); setCanvasOpen(true); } },
-                          { icon: ShieldCheck, label: 'Escrow deal', fn: () => { setPlusOpen(false); setEscrowOpen(true); } },
-                          { icon: Lock, label: 'Encrypted code vault', fn: () => { setPlusOpen(false); setVaultOpen(true); } },
-                          { icon: Pin, label: 'Pin workspace item', fn: openPinPicker },
+                          { icon: MonitorPlay, label: 'Snapshot', fn: screenSnapshot },
+                          { icon: PenLine, label: 'Canvas', fn: () => { setPlusOpen(false); setCanvasOpen(true); } },
+                          { icon: ShieldCheck, label: 'Deal', fn: () => { setPlusOpen(false); setEscrowOpen(true); } },
+                          { icon: Lock, label: 'Secret', fn: () => { setPlusOpen(false); setVaultOpen(true); } },
+                          { icon: Pin, label: 'Pin', fn: openPinPicker },
                         ].map((a) => (
                           <button key={a.label} onClick={a.fn}
                             className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[12px] hover:bg-primary/10 transition text-left">
@@ -1871,16 +2146,25 @@ export default function Chat() {
                       </PopoverContent>
                     </Popover>
 
-                    {recording && (
-                      <Button size="icon" variant="destructive" className="h-9 w-9 shrink-0 rounded-full" onClick={toggleRecord} title="Stop recording">
-                        <Square className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-
                     <div className="flex-1 relative">
                       <Textarea
-                        value={text} onChange={(e) => onType(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+                        value={text}
+                        onChange={(e) => onType(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
+                        onPaste={(e) => {
+                          const items = e.clipboardData?.items;
+                          if (!items) return;
+                          for (const item of Array.from(items)) {
+                            if (item.type.startsWith('image/')) {
+                              const file = item.getAsFile();
+                              if (file) {
+                                e.preventDefault();
+                                stageAttachment(file, 'image');
+                                return;
+                              }
+                            }
+                          }
+                        }}
                         placeholder="Write a secure message…" rows={1}
                         className="min-h-9 max-h-32 py-2 pr-12 resize-none text-[13px] bg-secondary/40 thin-scroll"
                       />
@@ -1894,6 +2178,19 @@ export default function Chat() {
                       )}
                     </div>
 
+                    {/* Dedicated WhatsApp-style Mic voice record button */}
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant={recording ? 'destructive' : 'ghost'}
+                      className={`h-9 w-9 shrink-0 rounded-full ${recording ? 'animate-pulse' : 'bg-secondary/60'}`}
+                      onClick={() => void toggleRecord()}
+                      title={recording ? 'Stop recording' : 'Record voice note'}
+                      aria-label={recording ? 'Stop recording' : 'Record voice note'}
+                    >
+                      {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-cyan-300" />}
+                    </Button>
+
                     <Button
                       size="icon"
                       className="h-9 w-9 shrink-0 rounded-full"
@@ -1905,6 +2202,8 @@ export default function Chat() {
                   </div>
                   <input ref={imgInput} type="file" accept="image/*,video/*" hidden
                     onChange={(e) => { const f = e.target.files?.[0]; if (f) pickMedia(f); e.target.value = ''; }} />
+                  <input ref={audioInput} type="file" accept="audio/*" hidden
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) stageAttachment(f, 'voice'); e.target.value = ''; }} />
                   <input ref={fileInput} type="file" hidden
                     onChange={(e) => { const f = e.target.files?.[0]; if (f) stageAttachment(f, 'file'); e.target.value = ''; }} />
                 </div>
@@ -2049,15 +2348,38 @@ export default function Chat() {
         </DialogContent>
       </Dialog>
 
-      {/* AI summary */}
-      <Dialog open={!!summary} onOpenChange={(v) => !v && setSummary(null)}>
-        <DialogContent className="glass-card max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-sm flex items-center gap-2"><Bot className="h-4 w-4 text-cyan-300" /> Priority summary — {summary?.name}</DialogTitle>
-          </DialogHeader>
-          <div className="text-[12px] whitespace-pre-wrap max-h-[60vh] overflow-y-auto thin-scroll">{summary?.text}</div>
-        </DialogContent>
-      </Dialog>
+      {/* Contact Info Drawer & Forward Modal */}
+      {active && activeProfile && (
+        <ContactInfoDrawer
+          open={contactInfoOpen}
+          onClose={() => setContactInfoOpen(false)}
+          profile={activeProfile}
+          online={online.includes(active)}
+          muted={Boolean(activeRow?.muted)}
+          guardOn={guardOn}
+          onToggleMute={(v) => setRowFlag(active, { muted: v })}
+          onToggleGuard={(v) => setRowFlag(active, { guard: v })}
+          onClearChat={() => void clearThread()}
+          onRemoveContact={() => void removeContact(active)}
+          mediaMessages={sharedVisual}
+          fileMessages={sharedFiles}
+          linkMessages={thread.filter((m) => m.kind === 'text' && URL_RE.test(m.content || ''))}
+          onOpenLightbox={(m) => setLightbox(m)}
+        />
+      )}
+
+      <ForwardMessageModal
+        open={forwardOpen}
+        onOpenChange={setForwardOpen}
+        contacts={contacts.map((c) => ({
+          userId: c.userId,
+          name: c.name,
+          avatar: c.avatar ?? null,
+          averiaId: c.averiaId ?? undefined,
+        }))}
+        count={forwardTargets.length}
+        onSelectTarget={(targetUserId) => void handleForwardTo(targetUserId)}
+      />
 
       {/* Shared media drawer */}
       <Sheet open={mediaOpen} onOpenChange={setMediaOpen}>
