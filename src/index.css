@@ -370,8 +370,10 @@ button:active:not(:disabled), a[href]:active, [role="button"]:active, [role="tab
   }
   *::-webkit-scrollbar-corner { background: transparent; }
 }
-.scrollbar-hide::-webkit-scrollbar { display: none; }
-.scrollbar-hide { scrollbar-width: none; }
+.scrollbar-hide::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.scrollbar-hide,
+.no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
 
 
 /* Ultra-thin scroll surface for dense chat panels */

@@ -241,6 +241,7 @@ export default function Chat() {
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupMsgs, setGroupMsgs] = useState<any[]>([]);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [groupPrefs, setGroupPrefs] = useState<Record<string, { muted?: boolean; guard?: boolean }>>({});
   const [quickReplies, setQuickReplies] = useState<string[]>([]);
   const [smartRepliesOn, setSmartRepliesOn] = useState<boolean>(() => {
     try {
@@ -323,13 +324,14 @@ export default function Chat() {
     try { localStorage.setItem('averia.chat.smartReplies', String(smartRepliesOn)); } catch {}
   }, [smartRepliesOn]);
 
-  // Smart Chrome: auto-hide floating sidebar toggle when inside an active mobile chat thread
+  // Smart Chrome: auto-hide floating sidebar toggle when inside an active mobile chat thread (Direct or Group)
   useEffect(() => {
-    emitSmartChromeOverlay(Boolean(isMobile && active));
+    const inActiveThread = Boolean(isMobile && (active || isGroupThread));
+    emitSmartChromeOverlay(inActiveThread);
     return () => {
-      if (isMobile && active) emitSmartChromeOverlay(false);
+      emitSmartChromeOverlay(false);
     };
-  }, [isMobile, active]);
+  }, [isMobile, active, isGroupThread]);
 
   // Panic Blur keyboard shortcut: Ctrl/Cmd + Shift + B
   useEffect(() => {
@@ -1420,11 +1422,16 @@ export default function Chat() {
   };
 
   const clearThread = async () => {
-    if (!user || !active) return;
+    if (!user || (!active && !isGroupThread)) return;
     const ids = thread.filter((m) => m.sender_id === user.id).map((m) => m.id);
     if (!ids.length) return;
-    await sb.from(table).delete().in('id', ids);
-    setMsgs((p) => p.filter((m) => !ids.includes(m.id)));
+    if (isGroupThread) {
+      await sb.from('group_chat_messages').delete().in('id', ids);
+      setGroupMsgs((p) => p.filter((m) => !ids.includes(m.id)));
+    } else {
+      await sb.from(table).delete().in('id', ids);
+      setMsgs((p) => p.filter((m) => !ids.includes(m.id)));
+    }
     toast.success('Your messages deleted');
   };
 
@@ -1867,21 +1874,86 @@ export default function Chat() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8 shrink-0"
+                        className="hidden sm:inline-flex h-8 w-8 shrink-0"
                         onClick={() => setShowThreadSearch((v) => !v)}
                         title="Search in chat"
                       >
                         <Search className="h-4 w-4" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 shrink-0"
-                        onClick={() => setGroupInfoOpen(true)}
-                        title="Group Info"
-                      >
-                        <MoreVertical className="h-4 w-4" />
-                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" title="Group options">
+                            <MoreVertical className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="z-[130] w-56">
+                          <DropdownMenuItem onClick={() => setGroupInfoOpen(true)}>
+                            <Info className="h-3.5 w-3.5 mr-2" /> Group info
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setShowThreadSearch((v) => !v)}>
+                            <Search className="h-3.5 w-3.5 mr-2" /> Search
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => { setSelectMode((v) => !v); setSelectedIds([]); }}>
+                            <CheckSquare className="h-3.5 w-3.5 mr-2" /> {selectMode ? 'Cancel selection' : 'Select messages'}
+                          </DropdownMenuItem>
+                          {selectedIds.length > 0 && (
+                            <>
+                              <DropdownMenuItem onClick={() => {
+                                const sel = thread.filter((m) => selectedIds.includes(m.id));
+                                setForwardTargets(sel);
+                                setForwardOpen(true);
+                              }}>
+                                <Forward className="h-3.5 w-3.5 mr-2" /> Forward ({selectedIds.length})
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => {
+                                const sel = thread.filter((m) => selectedIds.includes(m.id));
+                                void shareMessagesExternally(sel);
+                              }}>
+                                <Share2 className="h-3.5 w-3.5 mr-2" /> Share ({selectedIds.length})
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                          <DropdownMenuSeparator />
+                          <div className="flex items-center justify-between px-2 py-1.5">
+                            <span className="text-[12px] flex items-center gap-1.5"><BellOff className="h-3.5 w-3.5 text-muted-foreground" /> Mute notifications</span>
+                            <Switch
+                              checked={Boolean(activeGroup && (groupPrefs[activeGroup.id]?.muted ?? localStorage.getItem(`averia.group.muted.${activeGroup.id}`) === 'true'))}
+                              onCheckedChange={(v) => {
+                                if (!activeGroup) return;
+                                setGroupPrefs((prev) => ({ ...prev, [activeGroup.id]: { ...prev[activeGroup.id], muted: v } }));
+                                try { localStorage.setItem(`averia.group.muted.${activeGroup.id}`, String(v)); } catch {}
+                                toast.success(v ? 'Group muted' : 'Group unmuted');
+                              }}
+                            />
+                          </div>
+                          <DropdownMenuItem onClick={() => setMediaOpen(true)}>
+                            <Paperclip className="h-3.5 w-3.5 mr-2" /> Shared media
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setExportOpen(true)}>
+                            <FileDown className="h-3.5 w-3.5 mr-2" /> Export chat
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <div className="flex items-center justify-between px-2 py-1.5">
+                            <span className="text-[12px] flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5 text-cyan-300" /> Security</span>
+                            <Switch
+                              checked={Boolean(activeGroup && (groupPrefs[activeGroup.id]?.guard ?? localStorage.getItem(`averia.group.guard.${activeGroup.id}`) === 'true'))}
+                              onCheckedChange={(v) => {
+                                if (!activeGroup) return;
+                                setGroupPrefs((prev) => ({ ...prev, [activeGroup.id]: { ...prev[activeGroup.id], guard: v } }));
+                                try { localStorage.setItem(`averia.group.guard.${activeGroup.id}`, String(v)); } catch {}
+                                toast.success(v ? 'Security guard enabled' : 'Security guard disabled');
+                              }}
+                            />
+                          </div>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem onClick={clearThread}>
+                            <Trash2 className="h-3.5 w-3.5 mr-2" /> Clear chat
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => void handleLeaveGroup(activeGroup.id)} className="text-destructive">
+                            <UserX className="h-3.5 w-3.5 mr-2" /> Leave group
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </header>
                 ) : active && activeProfile ? (
