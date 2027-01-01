@@ -324,15 +324,6 @@ export default function Chat() {
     try { localStorage.setItem('averia.chat.smartReplies', String(smartRepliesOn)); } catch {}
   }, [smartRepliesOn]);
 
-  // Smart Chrome: auto-hide floating sidebar toggle when inside an active mobile chat thread (Direct or Group)
-  useEffect(() => {
-    const inActiveThread = Boolean(isMobile && (active || isGroupThread));
-    emitSmartChromeOverlay(inActiveThread);
-    return () => {
-      emitSmartChromeOverlay(false);
-    };
-  }, [isMobile, active, isGroupThread]);
-
   // Panic Blur keyboard shortcut: Ctrl/Cmd + Shift + B
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -632,6 +623,15 @@ export default function Chat() {
   );
   const isGroupThread = Boolean(activeGroup && !active);
   const activeThreadKey = active ? `dm:${active}` : activeGroupId ? `group:${activeGroupId}` : null;
+
+  // Smart Chrome: auto-hide floating sidebar toggle when inside an active mobile chat thread (Direct or Group)
+  useEffect(() => {
+    const inActiveThread = Boolean(isMobile && (active || isGroupThread));
+    emitSmartChromeOverlay(inActiveThread);
+    return () => {
+      emitSmartChromeOverlay(false);
+    };
+  }, [isMobile, active, isGroupThread]);
 
   // Re-select persisted activeThreadId once contacts finish loading
   useEffect(() => {
