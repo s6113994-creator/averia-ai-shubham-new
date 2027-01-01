@@ -431,6 +431,15 @@ public class MainActivity extends BridgeActivity {
         public void stopScreenShare() {
             stopScreenShareInternal();
         }
+
+        @JavascriptInterface
+        public void returnToPreviousTask() {
+            runOnUiThread(() -> {
+                try {
+                    moveTaskToBack(true);
+                } catch (Exception ignored) {}
+            });
+        }
     }
 
     private void createIncomingCallsChannel() {

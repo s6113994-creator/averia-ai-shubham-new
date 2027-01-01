@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/hooks/useAuth";
 import { CallProvider, useCall } from "@/contexts/CallContext";
+import { UpdateProvider } from "@/contexts/UpdateContext";
+import { AppUpdateBanner } from "@/components/AppUpdateBanner";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
 import { WorkspaceProvider } from "@/contexts/WorkspaceContext";
 import { EnvironmentProvider } from "@/contexts/EnvironmentContext";
@@ -45,15 +47,15 @@ const DirectCallGate = ({ children }: { children: React.ReactNode }) => {
   const { activeCall, isCallMinimized, isDirectCallPending } = useCall();
   const hasDirectFlag =
     typeof window !== "undefined" && Boolean((window as any).__AVERIA_DIRECT_CALL__);
+  const hasUrlCallAction =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("callAction") === "answer";
   const showDirectScreen =
-    hasDirectFlag || isDirectCallPending || Boolean(activeCall && !isCallMinimized);
+    hasDirectFlag || hasUrlCallAction || isDirectCallPending || Boolean(activeCall && !isCallMinimized);
 
   if (showDirectScreen) {
     return (
-      <div className="fixed inset-0 w-screen h-[100dvh] bg-[#07080d] flex flex-col items-center justify-center gap-3 z-[100]">
-        <AveriaLogo size="md" animate />
-        <p className="text-xs font-medium text-white/70">Connecting call…</p>
-      </div>
+      <div className="fixed inset-0 w-screen h-[100dvh] bg-[#07080d] z-[100]" />
     );
   }
 
@@ -65,11 +67,13 @@ const queryClient = new QueryClient();
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <AuthProvider>
+      <UpdateProvider>
       <CallProvider>
       <MediaPlayerProvider>
       <TooltipProvider>
         <Toaster />
         <Sonner />
+        <AppUpdateBanner />
         <DirectCallGate>
         <BrowserRouter>
           <EnvironmentProvider>
@@ -111,6 +115,7 @@ const App = () => (
       </TooltipProvider>
       </MediaPlayerProvider>
       </CallProvider>
+      </UpdateProvider>
     </AuthProvider>
   </QueryClientProvider>
 );

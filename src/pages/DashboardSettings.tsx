@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { WalletCard } from '@/components/WalletCard';
 import { GetAndroidAppButton } from '@/components/GetAndroidAppButton';
+import { AppUpdatesCard } from '@/components/settings/AppUpdatesCard';
 import { ContactForm } from '@/components/ContactForm';
 import { useScope } from '@/lib/scope';
 import { lockPersonalVault } from '@/components/dashboard/TripleVault';
@@ -446,6 +447,7 @@ function ProfileSection() {
 
       <WalletCard />
       <GetAndroidAppButton variant="card" />
+      <AppUpdatesCard />
 
       {scope.isJoint && peer && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 p-4 flex items-center gap-3">

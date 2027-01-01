@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
+import fs from "fs";
 import { componentTagger } from "lovable-tagger";
 import { verifyGenesisProjectFiles } from "./server/genesisVerify";
 import dailyNewsSyncHandler from "./api/cron/daily-news-sync";
@@ -171,19 +172,48 @@ function genesisVerifyPlugin(): Plugin {
   };
 }
 
+function versionManifestPlugin(buildHash: string): Plugin {
+  return {
+    name: "averia-version-manifest",
+    apply: "build",
+    closeBundle() {
+      const outDir = path.resolve(__dirname, "dist");
+      if (!fs.existsSync(outDir)) return;
+      const manifest = {
+        version: "1.0.2",
+        buildHash,
+        buildTime: new Date().toISOString(),
+      };
+      fs.writeFileSync(path.join(outDir, "version.json"), JSON.stringify(manifest, null, 2), "utf8");
+    },
+  };
+}
+
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
-  server: {
-    host: "::",
-    port: 8080,
-    hmr: {
-      overlay: false,
+export default defineConfig(({ mode }) => {
+  const buildHash = `${Date.now()}`;
+  return {
+    define: {
+      __APP_BUILD_HASH__: JSON.stringify(buildHash),
+      __APP_VERSION__: JSON.stringify("1.0.2"),
     },
-  },
-  plugins: [react(), genesisVerifyPlugin(), mode === "development" && componentTagger()].filter(Boolean),
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
+    server: {
+      host: "::",
+      port: 8080,
+      hmr: {
+        overlay: false,
+      },
     },
-  },
-}));
+    plugins: [
+      react(),
+      genesisVerifyPlugin(),
+      versionManifestPlugin(buildHash),
+      mode === "development" && componentTagger(),
+    ].filter(Boolean),
+    resolve: {
+      alias: {
+        "@": path.resolve(__dirname, "./src"),
+      },
+    },
+  };
+});

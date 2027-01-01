@@ -350,11 +350,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [dataSaver, setDataSaver] = useState(false);
   const [captionsOn, setCaptionsOn] = useState(false);
   const [liveCaption, setLiveCaption] = useState('');
+  const [zoomScale, setZoomScale] = useState(1);
+  const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   // ---- All refs declared strictly before callbacks & effects (zero TDZ risk) ----
   const roomRef = useRef<Room | null>(null);
   const connectedRoomIdRef = useRef<string | null>(null);
   const connectingRoomIdRef = useRef<string | null>(null);
+  const remoteScreenTrackRef = useRef<RemoteTrack | null>(null);
+  const remoteCameraTrackRef = useRef<RemoteTrack | null>(null);
+  const openedFromCallNotificationRef = useRef<boolean>(
+    typeof window !== 'undefined'
+      ? Boolean((window as any).__AVERIA_DIRECT_CALL__) ||
+          new URLSearchParams(window.location.search).get('callAction') === 'answer'
+      : false
+  );
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartScaleRef = useRef<number>(1);
+  const panStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+  const lastTapRef = useRef<number>(0);
   const tabChannelRef = useRef<BroadcastChannel | null>(null);
   const ringLeaderSessionRef = useRef<string | null>(null);
   const hasRingLockRef = useRef<boolean>(false);
@@ -561,12 +575,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setCamOff(false);
     camOffRef.current = false;
     setVideoFitMode('auto');
+    setZoomScale(1);
+    setPanOffset({ x: 0, y: 0 });
+    remoteScreenTrackRef.current = null;
+    remoteCameraTrackRef.current = null;
     setMinimized(false);
     setHasRemoteVideoFrame(false);
     setIsDirectCallPending(false);
     try { (window as any).__AVERIA_DIRECT_CALL__ = null; } catch {}
     dismissNativeAndDesktopNotifications();
   }, [stopTonesAndTimers, disconnectLiveKitRoom, dismissNativeAndDesktopNotifications]);
+
+  const returnToPreviousTaskIfNeeded = useCallback(() => {
+    if (openedFromCallNotificationRef.current) {
+      openedFromCallNotificationRef.current = false;
+      try {
+        (window as any)?.AveriaNativeCall?.returnToPreviousTask?.();
+      } catch {}
+    }
+  }, []);
 
   // ---- Connect to LiveKit Room (adaptiveStream + dynacast + AEC/NS/AGC) ----
   const connectLiveKitRoom = useCallback(async (sessionId: string, callType: 'audio' | 'video') => {
@@ -614,12 +641,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const attachRemoteTrack = (track: RemoteTrack, pub: RemoteTrackPublication) => {
         if (track.kind === Track.Kind.Video && remoteVideoRef.current) {
-          track.attach(remoteVideoRef.current);
-          remoteVideoRef.current.muted = false;
-          remoteVideoRef.current.play?.().catch(() => {});
-          setHasRemoteVideoFrame(true);
           if (pub.source === Track.Source.ScreenShare) {
+            remoteScreenTrackRef.current = track;
+            // Prioritize screen share over camera track on main remote video element
+            if (remoteCameraTrackRef.current) {
+              try { remoteCameraTrackRef.current.detach(remoteVideoRef.current); } catch {}
+            }
+            track.attach(remoteVideoRef.current);
+            remoteVideoRef.current.muted = false;
+            remoteVideoRef.current.play?.().catch(() => {});
+            setHasRemoteVideoFrame(true);
             setIsRemoteScreenSharing(true);
+          } else {
+            remoteCameraTrackRef.current = track;
+            if (!remoteScreenTrackRef.current) {
+              track.attach(remoteVideoRef.current);
+              remoteVideoRef.current.muted = false;
+              remoteVideoRef.current.play?.().catch(() => {});
+              setHasRemoteVideoFrame(true);
+            }
           }
           const h = pub.dimensions?.height;
           if (h) {
@@ -639,7 +679,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
       room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, pub: RemoteTrackPublication) => {
         try { track.detach(); } catch {}
         if (pub.source === Track.Source.ScreenShare) {
+          remoteScreenTrackRef.current = null;
           setIsRemoteScreenSharing(false);
+          setZoomScale(1);
+          setPanOffset({ x: 0, y: 0 });
+          if (remoteCameraTrackRef.current && remoteVideoRef.current) {
+            remoteCameraTrackRef.current.attach(remoteVideoRef.current);
+            remoteVideoRef.current.play?.().catch(() => {});
+          }
+        } else if (track.kind === Track.Kind.Video) {
+          remoteCameraTrackRef.current = null;
         }
       });
 
@@ -754,6 +803,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     cleanupMedia(playToneAfter);
     setCall(null);
     void clearCallNotifications();
+    returnToPreviousTaskIfNeeded();
 
     if (reason === 'busy') toneRef.current.playBusyTone();
     else if (reason === 'missed') toneRef.current.playUnavailableTone();
@@ -780,7 +830,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         summary: `${active.callType === 'video' ? 'Video' : 'Audio'} call with ${active.peer.name} (${reason})`,
       });
     }
-  }, [broadcastTabSync, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, user]);
+  }, [broadcastTabSync, cleanupMedia, clearCallNotifications, dismissNativeAndDesktopNotifications, returnToPreviousTaskIfNeeded, user]);
 
   const handleIncomingCallPayload = useCallback(async (row: any) => {
     if (!user || !row?.id || row.callee_id !== user.id || row.status !== 'ringing') return;
@@ -1374,6 +1424,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         cleanupMedia(reason === 'busy' || reason === 'missed');
         setCall(null);
         void clearCallNotifications();
+        returnToPreviousTaskIfNeeded();
         if (reason === 'busy') {
           toneRef.current.playBusyTone();
           toast.info('User is busy on another call');
@@ -1408,6 +1459,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             cleanupMedia(row.status === 'busy' || row.status === 'missed');
             setCall(null);
             void clearCallNotifications();
+            returnToPreviousTaskIfNeeded();
             if (row.status === 'busy') {
               toneRef.current.playBusyTone();
               toast.info('User is busy on another call');
@@ -1441,6 +1493,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     connectLiveKitRoom,
     dismissNativeAndDesktopNotifications,
     handleIncomingCallPayload,
+    returnToPreviousTaskIfNeeded,
     stopTonesAndTimers,
   ]);
 
@@ -1468,11 +1521,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       if (!sessionRow || ['ended', 'declined', 'missed', 'busy'].includes(sessionRow.status)) {
         setIsDirectCallPending(false);
+        openedFromCallNotificationRef.current = false;
         try { (window as any).__AVERIA_DIRECT_CALL__ = null; } catch {}
         dismissNativeAndDesktopNotifications();
         return;
       }
 
+      openedFromCallNotificationRef.current = true;
       activeCallIdRef.current = sessionRow.id;
       const peer = await resolveCallerProfile(sessionRow.caller_id || detail.caller_id || '');
       const nextState: ActiveCallState = {
@@ -1507,6 +1562,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
           void processNativeAction(JSON.parse(raw));
         } else if ((window as any).__AVERIA_PENDING_CALL_ACTION__) {
           void processNativeAction((window as any).__AVERIA_PENDING_CALL_ACTION__);
+        } else {
+          const params = new URLSearchParams(window.location.search);
+          const urlAction = params.get('callAction');
+          const urlSessionId = params.get('sessionId');
+          if (urlAction === 'answer' && urlSessionId) {
+            void processNativeAction({ action: 'accept', session_id: urlSessionId });
+          }
         }
       } catch {}
     }
@@ -1742,7 +1804,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
     if (!room) return;
     try {
-      await room.localParticipant.setScreenShareEnabled(true);
+      const pub = await room.localParticipant.setScreenShareEnabled(true);
+      const track = pub?.track?.mediaStreamTrack;
+      if (!pub || !track || track.readyState !== 'live') {
+        console.error('[LiveKit ScreenShare] Published screen share publication missing live video track', pub);
+        isScreenSharingRef.current = false;
+        setSharing(false);
+        toast.error('Screen share failed to capture video frames');
+        return;
+      }
       isScreenSharingRef.current = true;
       setSharing(true);
       if (activeCallIdRef.current) {
@@ -1752,10 +1822,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
           payload: { sessionId: activeCallIdRef.current, sharing: true },
         });
       }
-    } catch {
+    } catch (err) {
+      console.error('[LiveKit ScreenShare] Failed to enable screen share:', err);
       isScreenSharingRef.current = false;
       setSharing(false);
-      toast.info('Screen share cancelled');
+      toast.error('Screen share failed or cancelled');
     }
   };
 
@@ -1840,7 +1911,92 @@ export function CallProvider({ children }: { children: ReactNode }) {
           showActiveVideo ? 'opacity-100 z-[161]' : 'opacity-0 pointer-events-none -z-10'
         }`}
       >
-        <div className="relative w-full h-full md:max-w-[960px] md:max-h-[70vh] md:rounded-2xl overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-black flex items-center justify-center">
+        <div
+          className="relative w-full h-full md:max-w-[960px] md:max-h-[70vh] md:rounded-2xl overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-black flex items-center justify-center"
+          style={{ touchAction: isRemoteScreenSharing && !whiteboardOpen ? 'none' : 'auto' }}
+          onDoubleClick={() => {
+            if (isRemoteScreenSharing && !whiteboardOpen) {
+              setZoomScale(1);
+              setPanOffset({ x: 0, y: 0 });
+            }
+          }}
+          onWheel={(e) => {
+            if (!isRemoteScreenSharing || whiteboardOpen) return;
+            e.preventDefault();
+            setZoomScale((prev) => {
+              const next = Math.min(4, Math.max(1, prev + (e.deltaY < 0 ? 0.2 : -0.2)));
+              if (next <= 1.01) setPanOffset({ x: 0, y: 0 });
+              return next;
+            });
+          }}
+          onTouchStart={(e) => {
+            if (!isRemoteScreenSharing || whiteboardOpen) return;
+            if (e.touches.length === 2) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              pinchStartDistRef.current = Math.hypot(dx, dy);
+              pinchStartScaleRef.current = zoomScale;
+              panStartRef.current = null;
+            } else if (e.touches.length === 1) {
+              const now = Date.now();
+              if (now - lastTapRef.current < 280) {
+                setZoomScale(1);
+                setPanOffset({ x: 0, y: 0 });
+                lastTapRef.current = 0;
+                return;
+              }
+              lastTapRef.current = now;
+              if (zoomScale > 1.01) {
+                panStartRef.current = {
+                  x: e.touches[0].clientX,
+                  y: e.touches[0].clientY,
+                  origX: panOffset.x,
+                  origY: panOffset.y,
+                };
+              }
+            }
+          }}
+          onTouchMove={(e) => {
+            if (!isRemoteScreenSharing || whiteboardOpen) return;
+            if (e.touches.length === 2 && pinchStartDistRef.current) {
+              e.preventDefault();
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              const dist = Math.hypot(dx, dy);
+              const next = Math.min(4, Math.max(1, pinchStartScaleRef.current * (dist / pinchStartDistRef.current)));
+              setZoomScale(next);
+              if (next <= 1.01) setPanOffset({ x: 0, y: 0 });
+            } else if (e.touches.length === 1 && panStartRef.current && zoomScale > 1.01) {
+              e.preventDefault();
+              setPanOffset({
+                x: panStartRef.current.origX + (e.touches[0].clientX - panStartRef.current.x),
+                y: panStartRef.current.origY + (e.touches[0].clientY - panStartRef.current.y),
+              });
+            }
+          }}
+          onTouchEnd={() => {
+            pinchStartDistRef.current = null;
+            panStartRef.current = null;
+          }}
+          onMouseDown={(e) => {
+            if (!isRemoteScreenSharing || whiteboardOpen || zoomScale <= 1.01) return;
+            panStartRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              origX: panOffset.x,
+              origY: panOffset.y,
+            };
+          }}
+          onMouseMove={(e) => {
+            if (!panStartRef.current || !isRemoteScreenSharing || whiteboardOpen || zoomScale <= 1.01) return;
+            setPanOffset({
+              x: panStartRef.current.origX + (e.clientX - panStartRef.current.x),
+              y: panStartRef.current.origY + (e.clientY - panStartRef.current.y),
+            });
+          }}
+          onMouseUp={() => { panStartRef.current = null; }}
+          onMouseLeave={() => { panStartRef.current = null; }}
+        >
           <video
             ref={remoteVideoRef}
             autoPlay
@@ -1855,6 +2011,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
             }}
             onPlaying={() => setHasRemoteVideoFrame(true)}
             {...({ 'webkit-playsinline': 'true' } as any)}
+            style={
+              zoomScale > 1.01
+                ? {
+                    transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoomScale})`,
+                    transformOrigin: 'center center',
+                  }
+                : undefined
+            }
             className={`w-full h-full bg-black transition-opacity duration-200 ${
               useContainFit ? 'object-contain' : 'object-cover md:object-contain'
             } ${
