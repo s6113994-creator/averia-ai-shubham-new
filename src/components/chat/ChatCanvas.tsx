@@ -210,14 +210,20 @@ export function ChatCanvas({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      data-chat-modal="true"
+      data-no-global-motion
+      style={{ transform: 'none', translate: 'none', transition: 'none' }}
+      className="chat-modal-locked fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
       onClick={() => onOpenChange(false)}
       role="dialog"
       aria-modal="true"
     >
       <div
+        data-chat-modal="true"
+        data-no-global-motion
+        style={{ transform: 'none', translate: 'none', transition: 'none' }}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-2xl max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4"
+        className="chat-modal-locked relative w-full max-w-2xl max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4"
       >
         <button
           type="button"

@@ -75,14 +75,20 @@ function ChatPortalModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      data-chat-modal="true"
+      data-no-global-motion
+      style={{ transform: 'none', translate: 'none', transition: 'none' }}
+      className="chat-modal-locked fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
       onClick={() => onOpenChange(false)}
       role="dialog"
       aria-modal="true"
     >
       <div
+        data-chat-modal="true"
+        data-no-global-motion
+        style={{ transform: 'none', translate: 'none', transition: 'none' }}
         onClick={(e) => e.stopPropagation()}
-        className={`relative w-full ${maxWidthClass} max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4`}
+        className={`chat-modal-locked relative w-full ${maxWidthClass} max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4`}
       >
         <button
           type="button"
@@ -267,6 +273,7 @@ export default function Chat() {
   const msgMenuRef = useRef<HTMLDivElement>(null);
   const prevActiveForScrollRef = useRef<string | null>(null);
   const prevThreadLenRef = useRef<number>(0);
+  const initialOpenUntilRef = useRef<number>(0);
   const imgInput = useRef<HTMLInputElement>(null);
   const audioInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -617,6 +624,13 @@ export default function Chat() {
       });
   }, [msgs, profiles, rows, user, listQuery, filter]);
 
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.id === activeGroupId) ?? null,
+    [groups, activeGroupId]
+  );
+  const isGroupThread = Boolean(activeGroup && !active);
+  const activeThreadKey = active ? `dm:${active}` : activeGroupId ? `group:${activeGroupId}` : null;
+
   // Re-select persisted activeThreadId once contacts finish loading
   useEffect(() => {
     if (loading || active || activeGroupId || contacts.length === 0) return;
@@ -632,32 +646,54 @@ export default function Chat() {
   const guardOn = !!activeRow?.guard;
 
   const thread = useMemo(() => {
-    if (!user || !active) return [];
+    if (!user) return [];
     const t = threadQuery.trim().toLowerCase();
+    if (isGroupThread && activeGroupId) {
+      return groupMsgs
+        .map((gm): ChatMsg => ({
+          id: gm.id,
+          sender_id: gm.sender_id,
+          receiver_id: activeGroupId,
+          content: gm.content ?? '',
+          kind: gm.kind ?? 'text',
+          media_url: gm.media_url ?? null,
+          metadata: gm.metadata ?? {},
+          reply_to: gm.reply_to ?? null,
+          read: true,
+          self_destruct: false,
+          viewed_at: null,
+          created_at: gm.created_at,
+        }))
+        .filter((m) => !t || (m.content ?? '').toLowerCase().includes(t));
+    }
+    if (!active) return [];
     return msgs
       .filter((m) => (m.sender_id === user.id && m.receiver_id === active) || (m.sender_id === active && m.receiver_id === user.id))
       .filter((m) => !t || (m.content ?? '').toLowerCase().includes(t));
-  }, [msgs, active, user, threadQuery]);
+  }, [msgs, groupMsgs, active, activeGroupId, isGroupThread, user, threadQuery]);
 
-  // Auto-scroll to latest message: instant on initial open, smooth on newly sent/received messages
+  // Auto-scroll to latest message: instant on initial open (including image load ResizeObserver), smooth on new messages
   useEffect(() => {
-    if (!active || loading) return;
-    const isThreadSwitch = prevActiveForScrollRef.current !== active;
+    if (!activeThreadKey || loading) return;
+    const isThreadSwitch = prevActiveForScrollRef.current !== activeThreadKey;
     const isNewMessage = thread.length > prevThreadLenRef.current;
 
     if (isThreadSwitch) {
-      prevActiveForScrollRef.current = active;
+      prevActiveForScrollRef.current = activeThreadKey;
       prevThreadLenRef.current = thread.length;
+      initialOpenUntilRef.current = Date.now() + 600;
       const snapToBottom = () => {
         const el = scrollWrapRef.current;
         if (el) el.scrollTop = el.scrollHeight;
       };
       requestAnimationFrame(snapToBottom);
       const t1 = window.setTimeout(snapToBottom, 60);
-      const t2 = window.setTimeout(snapToBottom, 220);
+      const t2 = window.setTimeout(snapToBottom, 240);
+      const t3 = window.setTimeout(snapToBottom, 520);
       return () => {
         window.clearTimeout(t1);
         window.clearTimeout(t2);
+        window.clearTimeout(t3);
       };
     }
 
@@ -672,7 +708,23 @@ export default function Chat() {
     } else {
       prevThreadLenRef.current = thread.length;
     }
-  }, [thread.length, active, loading]);
+  }, [thread.length, activeThreadKey, loading]);
+
+  // Keep pinned to bottom when media/images finish loading inside an open thread near bottom
+  useEffect(() => {
+    const el = scrollWrapRef.current;
+    if (!el || !activeThreadKey) return;
+    const contentEl = el.firstElementChild;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (dist < 180) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [activeThreadKey]);
 
   /* mark read */
   useEffect(() => {
@@ -686,8 +738,53 @@ export default function Chat() {
 
   /* ---------------- send helpers (optimistic + offline notification) ---------------- */
   const insertMsg = async (payload: Partial<ChatMsg>, to?: string) => {
+    if (!user) return;
+    if (!to && isGroupThread && activeGroupId) {
+      if (isTableUnavailableForSession('group_chat_messages')) {
+        toast.error('Apply Phase 2 SQL migration to send group messages.');
+        return;
+      }
+      const tempId = `tmp-${crypto.randomUUID()}`;
+      const optimistic = {
+        id: tempId,
+        thread_id: activeGroupId,
+        sender_id: user.id,
+        content: payload.content ?? '',
+        kind: payload.kind ?? 'text',
+        media_url: payload.media_url ?? null,
+        metadata: payload.metadata ?? {},
+        reply_to: replyTo?.id ?? null,
+        created_at: new Date().toISOString(),
+      };
+      setGroupMsgs((prev) => [...prev, optimistic]);
+      setReplyTo(null);
+
+      const { data: sent, error } = await sb
+        .from('group_chat_messages')
+        .insert({
+          thread_id: activeGroupId,
+          sender_id: user.id,
+          content: optimistic.content,
+          kind: optimistic.kind,
+          media_url: optimistic.media_url,
+          metadata: optimistic.metadata,
+          reply_to: optimistic.reply_to,
+        })
+        .select()
+        .single();
+      if (error) {
+        setGroupMsgs((prev) => prev.filter((m) => m.id !== tempId));
+        toast.error(error.message || 'Failed to send group message');
+        return;
+      }
+      if (sent) {
+        setGroupMsgs((prev) => prev.map((m) => (m.id === tempId ? sent : m)));
+      }
+      return;
+    }
+
     const target = to ?? active;
-    if (!user || !target) return;
+    if (!target) return;
     const secs = rowFor(target)?.disappear_seconds ?? 0;
     const meta = { ...(payload.metadata ?? {}) };
     if (secs > 0) meta.expires_at = new Date(Date.now() + secs * 1000).toISOString();
@@ -877,6 +974,24 @@ export default function Chat() {
           setGroupMsgs((prev) => (prev.some((m) => m.id === row.id) ? prev : [...prev, row]));
         }
       )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'group_chat_messages', filter: `thread_id=eq.${activeGroupId}` },
+        (payload: any) => {
+          const row = payload.new;
+          if (!row?.id) return;
+          setGroupMsgs((prev) => prev.map((m) => (m.id === row.id ? row : m)));
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'group_chat_messages', filter: `thread_id=eq.${activeGroupId}` },
+        (payload: any) => {
+          const row = payload.old;
+          if (!row?.id) return;
+          setGroupMsgs((prev) => prev.filter((m) => m.id !== row.id));
+        }
+      )
       .subscribe();
 
     return () => {
@@ -953,41 +1068,11 @@ export default function Chat() {
     toast.success('Left group');
   };
 
-  const activeGroup = useMemo(
-    () => groups.find((g) => g.id === activeGroupId) ?? null,
-    [groups, activeGroupId]
-  );
-
   const send = async () => {
     const caption = text.trim();
     if (!caption && pendingAttachments.length === 0) return;
     setText('');
     setQuickReplies([]);
-
-    if (activeGroupId && !active) {
-      if (isTableUnavailableForSession('group_chat_messages')) {
-        toast.error('Apply Phase 2 SQL migration to send group messages.');
-        return;
-      }
-      const { data: sent, error } = await sb
-        .from('group_chat_messages')
-        .insert({
-          thread_id: activeGroupId,
-          sender_id: user!.id,
-          content: caption,
-          kind: 'text',
-        })
-        .select()
-        .single();
-      if (error) {
-        toast.error(error.message || 'Failed to send group message');
-        return;
-      }
-      if (sent) {
-        setGroupMsgs((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-      }
-      return;
-    }
 
     if (pendingAttachments.length > 0) {
       const staged = [...pendingAttachments];
@@ -1049,7 +1134,10 @@ export default function Chat() {
 
   const shareLocation = () => {
     setPlusOpen(false);
-    if (!navigator.geolocation) { toast.error('Location unsupported on this device'); return; }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      toast.error('Location is unavailable on this device');
+      return;
+    }
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const { latitude, longitude } = pos.coords;
@@ -1059,13 +1147,28 @@ export default function Chat() {
           metadata: { lat: latitude, lng: longitude },
         });
       },
-      () => toast.error('Location permission denied'),
+      (err) => {
+        if (err?.code === 1) {
+          toast.error('Location permission is disabled. Enable GPS & Location access in device settings.');
+        } else if (err?.code === 2) {
+          toast.error('GPS signal unavailable. Please turn on device Location and try again.');
+        } else {
+          toast.error('Location request timed out. Please try again.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 },
     );
   };
 
-  /** Screen snapshot with instant Averia analysis. */
+  /** Screen snapshot with instant Averia analysis (desktop-only). */
   const screenSnapshot = async () => {
     setPlusOpen(false);
+    const isMobileUa = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const hasDisplayMedia = typeof navigator !== 'undefined' && Boolean((navigator.mediaDevices as any)?.getDisplayMedia);
+    if (isMobile || isMobileUa || !hasDisplayMedia) {
+      toast.info('Screen snapshot is desktop-only — use Media on phone');
+      return;
+    }
     try {
       const stream = await (navigator.mediaDevices as any).getDisplayMedia({ video: true });
       const track = stream.getVideoTracks()[0];
@@ -1111,8 +1214,13 @@ export default function Chat() {
       if (error) throw error;
       const res: any = (data as any)?.data ?? data;
       const meta = { ...(m.metadata || {}), verify: { verdict: res?.verdict ?? 'Unclear', score: res?.trustScore ?? null, reasoning: res?.reasoning } };
-      await sb.from(table).update({ metadata: meta }).eq('id', m.id);
-      setMsgs((p) => p.map((x) => (x.id === m.id ? { ...x, metadata: meta } : x)));
+      const targetTable = isGroupThread ? 'group_chat_messages' : table;
+      await sb.from(targetTable).update({ metadata: meta }).eq('id', m.id);
+      if (isGroupThread) {
+        setGroupMsgs((p) => p.map((x) => (x.id === m.id ? { ...x, metadata: meta } : x)));
+      } else {
+        setMsgs((p) => p.map((x) => (x.id === m.id ? { ...x, metadata: meta } : x)));
+      }
     } catch { toast.error('Verification unavailable right now'); }
     setVerifying(null);
   };
@@ -1122,8 +1230,13 @@ export default function Chat() {
     const reactions = { ...(m.metadata?.reactions ?? {}) };
     reactions[emoji] = Array.from(new Set([...(reactions[emoji] ?? []), user!.id]));
     const meta = { ...(m.metadata ?? {}), reactions };
-    setMsgs((p) => p.map((x) => (x.id === m.id ? { ...x, metadata: meta } : x)));
-    await sb.from(table).update({ metadata: meta }).eq('id', m.id);
+    if (isGroupThread) {
+      setGroupMsgs((p) => p.map((x) => (x.id === m.id ? { ...x, metadata: meta } : x)));
+      await sb.from('group_chat_messages').update({ metadata: meta }).eq('id', m.id);
+    } else {
+      setMsgs((p) => p.map((x) => (x.id === m.id ? { ...x, metadata: meta } : x)));
+      await sb.from(table).update({ metadata: meta }).eq('id', m.id);
+    }
   };
 
   const rephrase = async (m: ChatMsg) => {
@@ -1173,10 +1286,10 @@ export default function Chat() {
 
   // Auto-update Smart Replies continuously when opening a thread or new messages arrive
   useEffect(() => {
-    if (!active || !smartRepliesOn) return;
+    if (!activeThreadKey || !smartRepliesOn) return;
     void suggestReplies(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, thread.length, smartRepliesOn]);
+  }, [activeThreadKey, thread.length, smartRepliesOn]);
 
   const shareMessagesExternally = async (messagesToShare: ChatMsg[]) => {
     if (!messagesToShare.length) return;
@@ -1417,7 +1530,9 @@ export default function Chat() {
         averia_id: `AV-${active.slice(0, 8).toUpperCase()}`,
       }
     : null;
-  const activeName = activeProfile?.display_name || activeProfile?.full_name || 'Averia User';
+  const activeName = isGroupThread
+    ? (activeGroup?.group_name || 'Group Chat')
+    : (activeProfile?.display_name || activeProfile?.full_name || 'Averia User');
   const sharedVisual = thread.filter((m) => ['image', 'video'].includes(m.kind));
   const sharedVoice = thread.filter((m) => m.kind === 'voice');
   const sharedFiles = thread.filter((m) => m.kind === 'file');
@@ -1662,115 +1777,7 @@ export default function Chat() {
             transition={{ duration: 0.18 }}
             className={`flex-1 min-w-0 flex flex-col min-h-0 ${active || activeGroupId ? 'flex' : 'hidden md:flex'}`}
           >
-            {activeGroup && !active ? (
-              <>
-                <header className="h-14 shrink-0 px-2 md:px-4 border-b border-white/[0.06] flex flex-row items-center gap-2 bg-background/95 backdrop-blur-xl">
-                  <Button variant="ghost" size="icon" className="md:hidden h-8 w-8 shrink-0" onClick={() => setActiveGroupId(null)} aria-label="Back to chats">
-                    <ArrowLeft className="h-4 w-4" />
-                  </Button>
-                  <button
-                    type="button"
-                    onClick={() => setGroupInfoOpen(true)}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-left"
-                  >
-                    <UserAvatar url={activeGroup.group_avatar} name={activeGroup.group_name} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold truncate">{activeGroup.group_name}</p>
-                      <p className="text-[10px] text-muted-foreground truncate">
-                        {activeGroup.members.length} members · Tap for info
-                      </p>
-                    </div>
-                  </button>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 rounded-full text-emerald-400 hover:bg-emerald-500/15"
-                      title="Group Voice Call"
-                      onClick={() => {
-                        const peers = activeGroup.members
-                          .filter((m) => m.user_id !== user.id)
-                          .map((m) => ({
-                            userId: m.user_id,
-                            name: m.profile?.display_name || m.profile?.full_name || 'Member',
-                            avatar: m.profile?.avatar_url ?? null,
-                            averiaId: m.profile?.averia_id ?? null,
-                          }));
-                        void startGroupCall(peers, 'audio', activeGroup.id, activeGroup.group_name);
-                      }}
-                    >
-                      <Phone className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 rounded-full text-cyan-300 hover:bg-cyan-500/15"
-                      title="Group Video Call"
-                      onClick={() => {
-                        const peers = activeGroup.members
-                          .filter((m) => m.user_id !== user.id)
-                          .map((m) => ({
-                            userId: m.user_id,
-                            name: m.profile?.display_name || m.profile?.full_name || 'Member',
-                            avatar: m.profile?.avatar_url ?? null,
-                            averiaId: m.profile?.averia_id ?? null,
-                          }));
-                        void startGroupCall(peers, 'video', activeGroup.id, activeGroup.group_name);
-                      }}
-                    >
-                      <Video className="h-4 w-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setGroupInfoOpen(true)} title="Group Info">
-                      <MoreVertical className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </header>
-
-                <ScrollArea className="flex-1 min-h-0 thin-scroll">
-                  <div className="px-3 py-3 space-y-2">
-                    {groupMsgs.map((gm) => {
-                      const mine = gm.sender_id === user.id;
-                      const sender = activeGroup.members.find((m) => m.user_id === gm.sender_id);
-                      const senderName = sender?.profile?.display_name || sender?.profile?.full_name || 'Member';
-                      return (
-                        <div key={gm.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                          <div
-                            className={`max-w-[82%] sm:max-w-[68%] px-3 py-2 rounded-2xl text-[13px] leading-snug ${
-                              mine
-                                ? 'bg-gradient-to-br from-primary to-fuchsia-600 text-white rounded-br-sm'
-                                : 'bg-secondary/50 border border-border/50 rounded-bl-sm'
-                            }`}
-                          >
-                            {!mine && (
-                              <p className="text-[10px] font-semibold text-primary mb-0.5">{senderName}</p>
-                            )}
-                            <p className="whitespace-pre-wrap break-words">{gm.content}</p>
-                            <p className={`text-[9px] text-right mt-0.5 ${mine ? 'text-white/75' : 'text-muted-foreground'}`}>
-                              {fmt(gm.created_at)}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                    <div ref={endRef} />
-                  </div>
-                </ScrollArea>
-
-                <div className="shrink-0 border-t border-border/60 bg-card/40 backdrop-blur px-2 py-2 flex items-end gap-1.5">
-                  <Textarea
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }}
-                    placeholder={`Message ${activeGroup.group_name}…`}
-                    rows={1}
-                    className="min-h-9 max-h-32 py-2 resize-none text-[13px] bg-secondary/40 thin-scroll flex-1"
-                  />
-                  <Button size="icon" className="h-9 w-9 shrink-0 rounded-full" onClick={() => void send()} disabled={!text.trim()}>
-                    <Send className="h-4 w-4" />
-                  </Button>
-                </div>
-              </>
-            ) : !active || !activeProfile ? (
+            {!(isGroupThread || (active && activeProfile)) ? (
               <div className="flex-1 flex items-center justify-center text-center px-6">
                 <div className="glass-card rounded-2xl p-8 max-w-sm border border-white/[0.07]">
                   <Users className="h-10 w-10 mx-auto mb-3 text-foreground/70" />
@@ -1789,131 +1796,223 @@ export default function Chat() {
               </div>
             ) : (
               <>
-                <header className="h-14 shrink-0 px-2 md:px-4 border-b border-white/[0.06] flex flex-row items-center gap-1.5 sm:gap-2 bg-background/95 backdrop-blur-xl shadow-none overflow-hidden">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="md:hidden h-8 w-8 shrink-0"
-                    onClick={() => {
-                      setActive(null);
-                      try {
-                        localStorage.removeItem(ACTIVE_THREAD_KEY);
-                        localStorage.removeItem('averia.chat.activeThreadId');
-                      } catch {}
-                    }}
-                    aria-label="Back to chats"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </Button>
-                <button
-                  type="button"
-                  onClick={() => setContactInfoOpen(true)}
-                  className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-left hover:opacity-90 transition"
-                  title="Open contact info"
-                >
-                  <div className="relative shrink-0">
-                    <span className={online.includes(active) ? 'block rounded-full ring-2 ring-cyan-400/80 shadow-[0_0_12px_-1px_rgba(34,211,238,0.9)]' : 'block'}>
-                      <UserAvatar url={activeProfile.avatar_url} name={activeName} size="sm" />
-                    </span>
-                  </div>
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <p className="text-[13px] font-semibold truncate">{activeName}</p>
-                      <span className="hidden sm:inline-block text-[9px] font-mono px-1 py-0.5 rounded bg-primary/15 text-primary border border-primary/25 shrink-0">{activeProfile.averia_id}</span>
+                {isGroupThread && activeGroup ? (
+                  <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/[0.06] flex flex-row items-center gap-2 bg-background/95 backdrop-blur-xl shadow-none">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="md:hidden h-8 w-8 shrink-0"
+                      onClick={() => setActiveGroupId(null)}
+                      aria-label="Back to chats"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </Button>
+                    <button
+                      type="button"
+                      data-no-dark
+                      data-no-global-motion
+                      onClick={() => setGroupInfoOpen(true)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left bg-transparent border-0 shadow-none p-0 hover:opacity-90 transition"
+                      title="Open group info"
+                    >
+                      <div className="shrink-0">
+                        <UserAvatar url={activeGroup.group_avatar} name={activeGroup.group_name} size="sm" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-semibold truncate">{activeGroup.group_name}</p>
+                        <p className="text-[10px] text-muted-foreground truncate">
+                          {activeGroup.members.length} members · Tap for info
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0 rounded-full text-emerald-400 hover:bg-emerald-500/15"
+                        title="Group Voice Call"
+                        onClick={() => {
+                          const peers = activeGroup.members
+                            .filter((m) => m.user_id !== user.id)
+                            .map((m) => ({
+                              userId: m.user_id,
+                              name: m.profile?.display_name || m.profile?.full_name || 'Member',
+                              avatar: m.profile?.avatar_url ?? null,
+                              averiaId: m.profile?.averia_id ?? null,
+                            }));
+                          void startGroupCall(peers, 'audio', activeGroup.id, activeGroup.group_name);
+                        }}
+                      >
+                        <Phone className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0 rounded-full text-cyan-300 hover:bg-cyan-500/15"
+                        title="Group Video Call"
+                        onClick={() => {
+                          const peers = activeGroup.members
+                            .filter((m) => m.user_id !== user.id)
+                            .map((m) => ({
+                              userId: m.user_id,
+                              name: m.profile?.display_name || m.profile?.full_name || 'Member',
+                              avatar: m.profile?.avatar_url ?? null,
+                              averiaId: m.profile?.averia_id ?? null,
+                            }));
+                          void startGroupCall(peers, 'video', activeGroup.id, activeGroup.group_name);
+                        }}
+                      >
+                        <Video className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0"
+                        onClick={() => setShowThreadSearch((v) => !v)}
+                        title="Search in chat"
+                      >
+                        <Search className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0"
+                        onClick={() => setGroupInfoOpen(true)}
+                        title="Group Info"
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </Button>
                     </div>
-                    <p className="text-[10px] text-muted-foreground truncate">
-                      {typingFrom === active ? 'typing…' : online.includes(active) ? 'Online' : 'Offline'}
-                      <span className="sm:hidden font-mono text-primary/90"> · {activeProfile.averia_id}</span>
-                    </p>
-                  </div>
-                </button>
+                  </header>
+                ) : active && activeProfile ? (
+                  <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/[0.06] flex flex-row items-center gap-2 bg-background/95 backdrop-blur-xl shadow-none">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="md:hidden h-8 w-8 shrink-0"
+                      onClick={() => {
+                        setActive(null);
+                        try {
+                          localStorage.removeItem(ACTIVE_THREAD_KEY);
+                          localStorage.removeItem('averia.chat.activeThreadId');
+                        } catch {}
+                      }}
+                      aria-label="Back to chats"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </Button>
+                    <button
+                      type="button"
+                      data-no-dark
+                      data-no-global-motion
+                      onClick={() => setContactInfoOpen(true)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left bg-transparent border-0 shadow-none p-0 hover:opacity-90 transition"
+                      title="Open contact info"
+                    >
+                      <div className="relative shrink-0">
+                        <span className={online.includes(active) ? 'block rounded-full ring-2 ring-cyan-400/80 shadow-[0_0_12px_-1px_rgba(34,211,238,0.9)]' : 'block'}>
+                          <UserAvatar url={activeProfile.avatar_url} name={activeName} size="sm" />
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-[13px] font-semibold truncate">{activeName}</p>
+                          <span className="hidden sm:inline-block text-[9px] font-mono px-1 py-0.5 rounded bg-primary/15 text-primary border border-primary/25 shrink-0">{activeProfile.averia_id}</span>
+                        </div>
+                        <p className="text-[10px] text-muted-foreground truncate">
+                          {typingFrom === active ? 'typing…' : online.includes(active) ? 'Online' : 'Offline'}
+                          <span className="sm:hidden font-mono text-primary/90"> · {activeProfile.averia_id}</span>
+                        </p>
+                      </div>
+                    </button>
 
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 shrink-0 rounded-full text-emerald-400 hover:bg-emerald-500/15"
-                      onClick={() => {
-                        const tid = [user.id, active].sort().join(':');
-                        void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'audio', tid);
-                      }}
-                      title="Start WebRTC Audio Call"
-                    >
-                      <Phone className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 shrink-0 rounded-full text-cyan-300 hover:bg-cyan-500/15"
-                      onClick={() => {
-                        const tid = [user.id, active].sort().join(':');
-                        void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'video', tid);
-                      }}
-                      title="Start WebRTC Video Call"
-                    >
-                      <Video className="h-4 w-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="hidden sm:inline-flex h-8 w-8 shrink-0" onClick={() => setShowThreadSearch((v) => !v)} title="Search in chat">
-                      <Search className="h-4 w-4" />
-                    </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0"><MoreVertical className="h-4 w-4" /></Button>
-                      </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="z-[130] w-56">
-                      <DropdownMenuItem onClick={() => setContactInfoOpen(true)}>
-                        <Info className="h-3.5 w-3.5 mr-2" /> Contact info
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setShowThreadSearch((v) => !v)}>
-                        <Search className="h-3.5 w-3.5 mr-2" /> Search
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => { setSelectMode((v) => !v); setSelectedIds([]); }}>
-                        <CheckSquare className="h-3.5 w-3.5 mr-2" /> {selectMode ? 'Cancel selection' : 'Select messages'}
-                      </DropdownMenuItem>
-                      {selectedIds.length > 0 && (
-                        <>
-                          <DropdownMenuItem onClick={() => {
-                            const sel = thread.filter((m) => selectedIds.includes(m.id));
-                            setForwardTargets(sel);
-                            setForwardOpen(true);
-                          }}>
-                            <Forward className="h-3.5 w-3.5 mr-2" /> Forward ({selectedIds.length})
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0 rounded-full text-emerald-400 hover:bg-emerald-500/15"
+                        onClick={() => {
+                          const tid = [user.id, active].sort().join(':');
+                          void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'audio', tid);
+                        }}
+                        title="Start WebRTC Audio Call"
+                      >
+                        <Phone className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0 rounded-full text-cyan-300 hover:bg-cyan-500/15"
+                        onClick={() => {
+                          const tid = [user.id, active].sort().join(':');
+                          void startCall({ userId: active, name: activeName, avatar: activeProfile.avatar_url, averiaId: activeProfile.averia_id }, 'video', tid);
+                        }}
+                        title="Start WebRTC Video Call"
+                      >
+                        <Video className="h-4 w-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="hidden sm:inline-flex h-8 w-8 shrink-0" onClick={() => setShowThreadSearch((v) => !v)} title="Search in chat">
+                        <Search className="h-4 w-4" />
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0"><MoreVertical className="h-4 w-4" /></Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="z-[130] w-56">
+                          <DropdownMenuItem onClick={() => setContactInfoOpen(true)}>
+                            <Info className="h-3.5 w-3.5 mr-2" /> Contact info
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => {
-                            const sel = thread.filter((m) => selectedIds.includes(m.id));
-                            void shareMessagesExternally(sel);
-                          }}>
-                            <Share2 className="h-3.5 w-3.5 mr-2" /> Share ({selectedIds.length})
+                          <DropdownMenuItem onClick={() => setShowThreadSearch((v) => !v)}>
+                            <Search className="h-3.5 w-3.5 mr-2" /> Search
                           </DropdownMenuItem>
-                        </>
-                      )}
-                      <DropdownMenuSeparator />
-                      <div className="flex items-center justify-between px-2 py-1.5">
-                        <span className="text-[12px] flex items-center gap-1.5"><BellOff className="h-3.5 w-3.5 text-muted-foreground" /> Mute notifications</span>
-                        <Switch checked={Boolean(activeRow?.muted)} onCheckedChange={(v) => setRowFlag(active, { muted: v })} />
-                      </div>
-                      <DropdownMenuItem onClick={() => setMediaOpen(true)}>
-                        <Paperclip className="h-3.5 w-3.5 mr-2" /> Shared media
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setExportOpen(true)}>
-                        <FileDown className="h-3.5 w-3.5 mr-2" /> Export chat
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <div className="flex items-center justify-between px-2 py-1.5">
-                        <span className="text-[12px] flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5 text-cyan-300" /> Security</span>
-                        <Switch checked={guardOn} onCheckedChange={(v) => setRowFlag(active, { guard: v })} />
-                      </div>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={clearThread}>
-                        <Trash2 className="h-3.5 w-3.5 mr-2" /> Clear chat
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => removeContact(active)} className="text-destructive">
-                        <UserX className="h-3.5 w-3.5 mr-2" /> Remove contact
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  </div>
-                </header>
+                          <DropdownMenuItem onClick={() => { setSelectMode((v) => !v); setSelectedIds([]); }}>
+                            <CheckSquare className="h-3.5 w-3.5 mr-2" /> {selectMode ? 'Cancel selection' : 'Select messages'}
+                          </DropdownMenuItem>
+                          {selectedIds.length > 0 && (
+                            <>
+                              <DropdownMenuItem onClick={() => {
+                                const sel = thread.filter((m) => selectedIds.includes(m.id));
+                                setForwardTargets(sel);
+                                setForwardOpen(true);
+                              }}>
+                                <Forward className="h-3.5 w-3.5 mr-2" /> Forward ({selectedIds.length})
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => {
+                                const sel = thread.filter((m) => selectedIds.includes(m.id));
+                                void shareMessagesExternally(sel);
+                              }}>
+                                <Share2 className="h-3.5 w-3.5 mr-2" /> Share ({selectedIds.length})
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                          <DropdownMenuSeparator />
+                          <div className="flex items-center justify-between px-2 py-1.5">
+                            <span className="text-[12px] flex items-center gap-1.5"><BellOff className="h-3.5 w-3.5 text-muted-foreground" /> Mute notifications</span>
+                            <Switch checked={Boolean(activeRow?.muted)} onCheckedChange={(v) => setRowFlag(active, { muted: v })} />
+                          </div>
+                          <DropdownMenuItem onClick={() => setMediaOpen(true)}>
+                            <Paperclip className="h-3.5 w-3.5 mr-2" /> Shared media
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setExportOpen(true)}>
+                            <FileDown className="h-3.5 w-3.5 mr-2" /> Export chat
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <div className="flex items-center justify-between px-2 py-1.5">
+                            <span className="text-[12px] flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5 text-cyan-300" /> Security</span>
+                            <Switch checked={guardOn} onCheckedChange={(v) => setRowFlag(active, { guard: v })} />
+                          </div>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem onClick={clearThread}>
+                            <Trash2 className="h-3.5 w-3.5 mr-2" /> Clear chat
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => removeContact(active)} className="text-destructive">
+                            <UserX className="h-3.5 w-3.5 mr-2" /> Remove contact
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </header>
+                ) : null}
 
                 {/* Sticky bookmark sub-header */}
                 {threadBookmarks.length > 0 && (
@@ -1944,6 +2043,13 @@ export default function Chat() {
                 <div className="relative flex-1 min-h-0 flex flex-col">
                   <div
                     ref={scrollWrapRef}
+                    onLoadCapture={() => {
+                      const el = scrollWrapRef.current;
+                      if (!el) return;
+                      if (Date.now() <= initialOpenUntilRef.current || el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+                        el.scrollTop = el.scrollHeight;
+                      }
+                    }}
                     onScroll={(e) => {
                       const el = e.currentTarget;
                       const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -1955,7 +2061,11 @@ export default function Chat() {
                   >
                     {thread.map((m, idx) => {
                       const mine = m.sender_id === user.id;
-                      const parent = m.reply_to ? msgs.find((x) => x.id === m.reply_to) : null;
+                      const parent = m.reply_to ? thread.find((x) => x.id === m.reply_to) : null;
+                      const groupSender = isGroupThread && !mine && activeGroup
+                        ? activeGroup.members.find((gm) => gm.user_id === m.sender_id)
+                        : null;
+                      const groupSenderName = groupSender?.profile?.display_name || groupSender?.profile?.full_name || 'Member';
                       const v = m.metadata?.verify;
                       const blockedLink = guardOn && !mine && URL_RE.test(m.content ?? '');
                       const due = !mine && m.kind === 'text' ? detectDate(m.content ?? '') : null;
@@ -2131,8 +2241,13 @@ export default function Chat() {
                                             data-no-global-motion
                                             onClick={async () => {
                                               setOpenMenuMsgId(null);
-                                              await sb.from(table).delete().eq('id', m.id);
-                                              setMsgs((p) => p.filter((x) => x.id !== m.id));
+                                              if (isGroupThread) {
+                                                await sb.from('group_chat_messages').delete().eq('id', m.id);
+                                                setGroupMsgs((p) => p.filter((x) => x.id !== m.id));
+                                              } else {
+                                                await sb.from(table).delete().eq('id', m.id);
+                                                setMsgs((p) => p.filter((x) => x.id !== m.id));
+                                              }
                                             }}
                                             className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-red-500/15 text-red-400 text-left"
                                           >
@@ -2141,6 +2256,12 @@ export default function Chat() {
                                         )}
                                       </div>
                                     </div>
+                                  )}
+
+                                  {isGroupThread && !mine && (
+                                    <p className={`text-[10px] font-semibold text-primary mb-0.5 ${isMediaCard ? 'px-1.5 pt-0.5' : ''}`}>
+                                      {groupSenderName}
+                                    </p>
                                   )}
 
                                   {parent && (
@@ -2338,8 +2459,13 @@ export default function Chat() {
                             toast.info('Only your own sent messages can be deleted');
                             return;
                           }
-                          await sb.from(table).delete().in('id', mineIds);
-                          setMsgs((p) => p.filter((x) => !mineIds.includes(x.id)));
+                          if (isGroupThread) {
+                            await sb.from('group_chat_messages').delete().in('id', mineIds);
+                            setGroupMsgs((p) => p.filter((x) => !mineIds.includes(x.id)));
+                          } else {
+                            await sb.from(table).delete().in('id', mineIds);
+                            setMsgs((p) => p.filter((x) => !mineIds.includes(x.id)));
+                          }
                           setSelectMode(false);
                           setSelectedIds([]);
                           toast.success(`Deleted ${mineIds.length} message${mineIds.length > 1 ? 's' : ''}`);
@@ -2498,9 +2624,11 @@ export default function Chat() {
                           { icon: MapPin, label: 'Location', fn: shareLocation },
                           { icon: MonitorPlay, label: 'Snapshot', fn: screenSnapshot },
                           { icon: PenLine, label: 'Canvas', fn: () => { setPlusOpen(false); setCanvasOpen(true); } },
-                          { icon: ShieldCheck, label: 'Deal', fn: () => { setPlusOpen(false); setEscrowOpen(true); } },
-                          { icon: Lock, label: 'Secret', fn: () => { setPlusOpen(false); setVaultOpen(true); } },
-                          { icon: Pin, label: 'Pin', fn: openPinPicker },
+                          ...(isGroupThread ? [] : [
+                            { icon: ShieldCheck, label: 'Deal', fn: () => { setPlusOpen(false); setEscrowOpen(true); } },
+                            { icon: Lock, label: 'Secret', fn: () => { setPlusOpen(false); setVaultOpen(true); } },
+                            { icon: Pin, label: 'Pin', fn: openPinPicker },
+                          ]),
                         ].map((a) => (
                           <button
                             key={a.label}
@@ -2515,6 +2643,18 @@ export default function Chat() {
                         ))}
                       </PopoverContent>
                     </Popover>
+
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-9 w-9 shrink-0 rounded-full bg-secondary/60"
+                      onClick={() => imgInput.current?.click()}
+                      title="Attach media"
+                      aria-label="Attach media"
+                    >
+                      <ImageIcon className="h-4 w-4 text-cyan-300" />
+                    </Button>
 
                     <div className="flex-1 relative">
                       <Textarea
@@ -2535,7 +2675,7 @@ export default function Chat() {
                             }
                           }
                         }}
-                        placeholder="Write a secure message…" rows={1}
+                        placeholder={isGroupThread && activeGroup ? `Message ${activeGroup.group_name}…` : 'Write a secure message…'} rows={1}
                         className="min-h-9 max-h-32 py-2 pr-12 resize-none text-[13px] bg-secondary/40 thin-scroll"
                       />
                       {(text.length > 0 || recording) && (
@@ -2548,34 +2688,36 @@ export default function Chat() {
                       )}
                     </div>
 
-                    {/* Dedicated WhatsApp-style Mic voice record button */}
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant={recording ? 'destructive' : 'ghost'}
-                      className={`h-9 w-9 shrink-0 rounded-full ${recording ? 'animate-pulse' : 'bg-secondary/60'}`}
-                      onClick={() => void toggleRecord()}
-                      title={recording ? 'Stop recording' : 'Record voice note'}
-                      aria-label={recording ? 'Stop recording' : 'Record voice note'}
-                    >
-                      {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-cyan-300" />}
-                    </Button>
-
-                    <button
-                      type="button"
-                      data-no-dark
-                      data-no-global-motion
-                      onClick={() => void send()}
-                      disabled={uploading || (!text.trim() && pendingAttachments.length === 0)}
-                      aria-label="Send message"
-                      className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition-all ${
-                        uploading || (!text.trim() && pendingAttachments.length === 0)
-                          ? 'bg-white/10 text-white/35 cursor-not-allowed'
-                          : 'bg-[#00a884] text-[#0b141a] hover:bg-[#06cf9c] shadow-md active:scale-95'
-                      }`}
-                    >
-                      {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                    </button>
+                    {/* Dynamic single Mic <-> White Send button */}
+                    {text.trim().length > 0 || pendingAttachments.length > 0 ? (
+                      <button
+                        type="button"
+                        data-no-dark
+                        data-no-global-motion
+                        onClick={() => void send()}
+                        disabled={uploading}
+                        aria-label="Send message"
+                        className="h-9 w-9 shrink-0 rounded-full flex items-center justify-center bg-white text-black hover:bg-neutral-200 shadow-sm active:scale-95 transition-all disabled:opacity-50"
+                      >
+                        {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-no-dark
+                        data-no-global-motion
+                        onClick={() => void toggleRecord()}
+                        title={recording ? 'Stop recording' : 'Record voice note'}
+                        aria-label={recording ? 'Stop recording' : 'Record voice note'}
+                        className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition-all active:scale-95 ${
+                          recording
+                            ? 'bg-destructive text-destructive-foreground animate-pulse'
+                            : 'bg-secondary/60 text-cyan-300 hover:bg-secondary'
+                        }`}
+                      >
+                        {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4" />}
+                      </button>
+                    )}
                   </div>
                   <input ref={imgInput} type="file" accept="image/*,video/*" multiple hidden
                     onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length) stageAttachments(files); e.target.value = ''; }} />
@@ -2591,7 +2733,7 @@ export default function Chat() {
         </AnimatePresence>
       </div>
 
-      {!active && (
+      {!active && !isGroupThread && (
         <ChatAIAssistant context={thread.slice(-25).map((m) => `${m.sender_id === user.id ? 'Me' : activeName}: ${m.content || preview(m)}`).join('\n')} />
       )}
 
@@ -2612,19 +2754,20 @@ export default function Chat() {
         <MediaLightbox path={lightbox.media_url} kind={lightbox.kind} name={lightbox.metadata?.name} onClose={() => setLightbox(null)} />
       )}
 
+      {(active || isGroupThread) && (
+        <ChatCanvas
+          open={canvasOpen} onOpenChange={setCanvasOpen}
+          onSendImage={(f) => upload(f, 'image', { canvas: true })}
+          onSendCode={(code) => insertMsg({ kind: 'code', content: code })}
+        />
+      )}
+
       {active && (
-        <>
-          <ChatCanvas
-            open={canvasOpen} onOpenChange={setCanvasOpen}
-            onSendImage={(f) => upload(f, 'image', { canvas: true })}
-            onSendCode={(code) => insertMsg({ kind: 'code', content: code })}
-          />
-          <EscrowDialog
-            open={escrowOpen} onOpenChange={setEscrowOpen}
-            userId={user.id} peerId={active} envTag={envTag}
-            onPosted={(title, id) => insertMsg({ kind: 'deal', content: title, metadata: { dealId: id } })}
-          />
-        </>
+        <EscrowDialog
+          open={escrowOpen} onOpenChange={setEscrowOpen}
+          userId={user.id} peerId={active} envTag={envTag}
+          onPosted={(title, id) => insertMsg({ kind: 'deal', content: title, metadata: { dealId: id } })}
+        />
       )}
 
       {/* PIN-locked Vault Dialog */}

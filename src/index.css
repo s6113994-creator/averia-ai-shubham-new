@@ -39,10 +39,18 @@ button:active:not(:disabled), a[href]:active, [role="button"]:active, [role="tab
   button:hover:not(:disabled), a[href]:hover, [role="button"]:hover, [role="tab"]:hover {
     box-shadow: 0 14px 32px -24px rgba(0, 0, 0, .95);
   }
-  .glass-card:hover {
+  .glass-card:not([data-chat-modal="true"]):not(.chat-modal-locked):hover {
     transform: translateY(-.25rem);
     box-shadow: 0 30px 54px -28px rgba(0, 0, 0, .95);
   }
+}
+[data-chat-modal="true"],
+[data-chat-modal="true"]:hover,
+.chat-modal-locked,
+.chat-modal-locked:hover {
+  transform: none !important;
+  translate: none !important;
+  transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   button, a[href], [role="button"], [role="tab"], .glass-card { transition-duration: 0ms; }

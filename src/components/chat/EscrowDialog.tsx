@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { createPortal } from 'react-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, ShieldCheck, Lock } from 'lucide-react';
+import { Loader2, ShieldCheck, Lock, X } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
@@ -70,13 +70,53 @@ export function EscrowDialog({
     load();
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="glass-card max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="text-sm flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-cyan-300" /> Escrow deal locker</DialogTitle>
-          <DialogDescription className="text-xs">Freeze an immutable, dual-signed agreement record with this contact.</DialogDescription>
-        </DialogHeader>
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenChange]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      data-chat-modal="true"
+      data-no-global-motion
+      style={{ transform: 'none', translate: 'none', transition: 'none' }}
+      className="chat-modal-locked fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      onClick={() => onOpenChange(false)}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        data-chat-modal="true"
+        data-no-global-motion
+        style={{ transform: 'none', translate: 'none', transition: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+        className="chat-modal-locked relative w-full max-w-lg max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4"
+      >
+        <button
+          type="button"
+          data-no-dark
+          data-no-global-motion
+          onClick={() => onOpenChange(false)}
+          aria-label="Close"
+          className="absolute right-4 top-4 h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-white hover:bg-white/10 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="space-y-1 pr-6">
+          <h2 className="text-sm font-semibold flex items-center gap-2 text-foreground">
+            <ShieldCheck className="h-4 w-4 text-cyan-300" /> Escrow deal locker
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Freeze an immutable, dual-signed agreement record with this contact.
+          </p>
+        </div>
 
         <div className="space-y-2">
           <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Deal title" className="h-8 text-xs bg-secondary/40" />
@@ -109,7 +149,8 @@ export function EscrowDialog({
           })}
           {deals.length === 0 && <p className="text-[11px] text-muted-foreground text-center py-3">No deals recorded yet</p>}
         </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </div>,
+    document.body,
   );
 }

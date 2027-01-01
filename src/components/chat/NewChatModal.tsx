@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   MessageSquarePlus,
@@ -7,8 +8,8 @@ import {
   Users,
   Check,
   Image as ImageIcon,
+  X,
 } from 'lucide-react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
@@ -125,23 +126,59 @@ export function NewChatModal({ open, onOpenChange, onPick, onCreateGroup }: Prop
     }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="glass-card border-primary/20 max-w-md">
-        <DialogHeader>
-          <DialogTitle className="font-heading flex items-center gap-2">
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenChange]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      data-chat-modal="true"
+      data-no-global-motion
+      style={{ transform: 'none', translate: 'none', transition: 'none' }}
+      className="chat-modal-locked fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      onClick={() => onOpenChange(false)}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        data-chat-modal="true"
+        data-no-global-motion
+        style={{ transform: 'none', translate: 'none', transition: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+        className="chat-modal-locked relative w-full max-w-md max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4"
+      >
+        <button
+          type="button"
+          data-no-dark
+          data-no-global-motion
+          onClick={() => onOpenChange(false)}
+          aria-label="Close"
+          className="absolute right-4 top-4 h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-white hover:bg-white/10 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="space-y-1 pr-6">
+          <h2 className="font-heading text-sm font-semibold flex items-center gap-2 text-foreground">
             {mode === 'direct' ? (
               <><Fingerprint className="h-5 w-5 text-primary" /> Find Contact by Averia ID</>
             ) : (
               <><Users className="h-5 w-5 text-primary" /> Create New Group</>
             )}
-          </DialogTitle>
-          <DialogDescription>
+          </h2>
+          <p className="text-xs text-muted-foreground">
             {mode === 'direct'
               ? 'Search by permanent AV-XXXXXXXX ID or @username. Emails are never exposed.'
               : 'Name your group and select multiple Averia contacts.'}
-          </DialogDescription>
-        </DialogHeader>
+          </p>
+        </div>
 
         {/* Mode Switcher */}
         {onCreateGroup && (
@@ -282,7 +319,8 @@ export function NewChatModal({ open, onOpenChange, onPick, onCreateGroup }: Prop
             {creating ? 'Creating Group…' : `Create Group (${selected.length} selected)`}
           </Button>
         )}
-      </DialogContent>
-    </Dialog>
+      </div>
+    </div>,
+    document.body,
   );
 }
