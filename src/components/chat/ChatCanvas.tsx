@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { createPortal } from 'react-dom';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Check, Code2, Copy, Eraser, PenLine, Redo2, Send, Trash2, Undo2 } from 'lucide-react';
+import { Check, Code2, Copy, Eraser, PenLine, Redo2, Send, Trash2, Undo2, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface CanvasStroke {
@@ -197,15 +197,45 @@ export function ChatCanvas({
     onOpenChange(false);
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="glass-card w-[calc(100%-24px)] max-w-2xl max-h-[85vh] overflow-y-auto thin-scroll">
-        <DialogHeader>
-          <DialogTitle className="text-sm">Canvas</DialogTitle>
-          <DialogDescription className="text-xs">
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenChange]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      onClick={() => onOpenChange(false)}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-2xl max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4"
+      >
+        <button
+          type="button"
+          data-no-dark
+          data-no-global-motion
+          onClick={() => onOpenChange(false)}
+          aria-label="Close"
+          className="absolute right-4 top-4 h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-white hover:bg-white/10 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="space-y-1 pr-6">
+          <h2 className="text-sm font-semibold text-foreground">Canvas</h2>
+          <p className="text-xs text-muted-foreground">
             Sketch or share a code snippet straight into the conversation.
-          </DialogDescription>
-        </DialogHeader>
+          </p>
+        </div>
 
         <div className="flex gap-1.5">
           {(['draw', 'code'] as const).map((t) => (
@@ -339,7 +369,8 @@ export function ChatCanvas({
             </Button>
           </>
         )}
-      </DialogContent>
-    </Dialog>
+      </div>
+    </div>,
+    document.body,
   );
 }

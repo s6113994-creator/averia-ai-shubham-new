@@ -173,6 +173,7 @@ import {
   AUREX_UNREACHABLE_MESSAGE,
   callAurexEngine,
 } from '@/lib/aurexProvider';
+import { consumeAveriaAIShareHandoff } from '@/lib/shareTarget';
 
 const SUPABASE_BASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://qhmxmwigvexyxvklukns.supabase.co';
 const CHAT_URL = `${SUPABASE_BASE_URL.replace(/\/+$/, '')}/functions/v1/averia-ai`;
@@ -3334,7 +3335,24 @@ export default function AveriaAI() {
     }
     if (!initialQueryHandled.current) {
       const q = searchParams.get('q');
-      if (q) {
+      const hasShare = searchParams.get('share') === '1';
+      if (hasShare) {
+        const shared = consumeAveriaAIShareHandoff();
+        if (shared) {
+          initialQueryHandled.current = true;
+          const parts = [shared.subject?.trim(), shared.text?.trim()].filter(Boolean);
+          const sharedText = Array.from(new Set(parts)).join('\n');
+          if (sharedText) {
+            setInput(sharedText);
+          }
+          const sharedFiles = shared.files
+            .map((f) => f.file)
+            .filter((f): f is File => Boolean(f));
+          if (sharedFiles.length > 0) {
+            void addFiles(sharedFiles);
+          }
+        }
+      } else if (q) {
         initialQueryHandled.current = true;
         setInput(q);
       }

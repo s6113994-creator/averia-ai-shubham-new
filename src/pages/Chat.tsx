@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Send, ArrowLeft, ArrowDown, Search, Plus, Image as ImageIcon, FileText, Mic, ShieldCheck,
@@ -6,13 +7,12 @@ import {
   MessageSquarePlus, Users, Flame, Radio, BellOff, Archive, Bookmark, Clock,
   PenLine, Languages, CalendarPlus, Smile, Bot, MonitorPlay, MapPin, Download,
   Megaphone, ShieldAlert, FileDown, Phone, Video, EyeOff, Eye, KeyRound, AlarmClock,
-  Forward, Share2, CheckSquare, Play, Pause, Copy, Trash2, UserX, Info,
+  Forward, Share2, CheckSquare, Play, Pause, Copy, Trash2, UserX, Info, ChevronDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
@@ -45,6 +45,65 @@ import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 
 const sb = supabase as any;
+const ACTIVE_THREAD_KEY = 'averia_active_thread_id';
+
+function ChatPortalModal({
+  open,
+  onOpenChange,
+  title,
+  description,
+  maxWidthClass = 'max-w-md',
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  maxWidthClass?: string;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenChange]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      onClick={() => onOpenChange(false)}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`relative w-full ${maxWidthClass} max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4`}
+      >
+        <button
+          type="button"
+          data-no-dark
+          data-no-global-motion
+          onClick={() => onOpenChange(false)}
+          aria-label="Close"
+          className="absolute right-4 top-4 h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-white hover:bg-white/10 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+        <div className="space-y-1 pr-6">
+          <h2 className="text-sm font-semibold flex items-center gap-2 text-foreground">{title}</h2>
+          {description && <p className="text-xs text-muted-foreground">{description}</p>}
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 interface ChatMsg {
   id: string; sender_id: string; receiver_id: string; content: string; kind: string;
@@ -127,7 +186,11 @@ export default function Chat() {
   const [profiles, setProfiles] = useState<Record<string, ChatProfile>>({});
   const [rows, setRows] = useState<ContactRow[]>([]);
   const [active, setActive] = useState<string | null>(() => {
-    try { return localStorage.getItem('averia.chat.activeThreadId'); } catch { return null; }
+    try {
+      return localStorage.getItem(ACTIVE_THREAD_KEY) || localStorage.getItem('averia.chat.activeThreadId');
+    } catch {
+      return null;
+    }
   });
   const [text, setText] = useState('');
   const [listQuery, setListQuery] = useState('');
@@ -154,12 +217,15 @@ export default function Chat() {
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [recording, setRecording] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [pendingAttachment, setPendingAttachment] = useState<{
+  const [pendingAttachments, setPendingAttachments] = useState<{
+    id: string;
     file: File;
     kind: 'image' | 'video' | 'file' | 'voice';
     previewUrl: string | null;
     extra?: any;
-  } | null>(null);
+  }[]>([]);
+  const [openMenuMsgId, setOpenMenuMsgId] = useState<string | null>(null);
+  const [tappedMsgId, setTappedMsgId] = useState<string | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [lightbox, setLightbox] = useState<ChatMsg | null>(null);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
@@ -198,6 +264,9 @@ export default function Chat() {
 
   const endRef = useRef<HTMLDivElement>(null);
   const scrollWrapRef = useRef<HTMLDivElement>(null);
+  const msgMenuRef = useRef<HTMLDivElement>(null);
+  const prevActiveForScrollRef = useRef<string | null>(null);
+  const prevThreadLenRef = useRef<number>(0);
   const imgInput = useRef<HTMLInputElement>(null);
   const audioInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -214,14 +283,34 @@ export default function Chat() {
   // Persist activeThreadId across browser tab switches & reloads
   useEffect(() => {
     try {
-      if (active) localStorage.setItem('averia.chat.activeThreadId', active);
-      else localStorage.removeItem('averia.chat.activeThreadId');
+      if (active) localStorage.setItem(ACTIVE_THREAD_KEY, active);
     } catch {}
     setSelectMode(false);
     setSelectedIds([]);
     setShowScrollDown(false);
     setScrolledUnread(0);
+    setOpenMenuMsgId(null);
+    setTappedMsgId(null);
   }, [active]);
+
+  // Close vertical message action popup on outside click or Escape
+  useEffect(() => {
+    if (!openMenuMsgId) return;
+    const onDown = (e: MouseEvent) => {
+      if (msgMenuRef.current && !msgMenuRef.current.contains(e.target as Node)) {
+        setOpenMenuMsgId(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuMsgId(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuMsgId]);
 
   useEffect(() => {
     try { localStorage.setItem('averia.chat.smartReplies', String(smartRepliesOn)); } catch {}
@@ -301,7 +390,7 @@ export default function Chat() {
   }, [user, table, isJoint, scope.workspaceId, envTag]);
 
   useEffect(() => {
-    setMsgs([]); setProfiles({}); setRows([]); setActive(null); setRevealed({}); setBookmarks([]);
+    setMsgs([]); setProfiles({}); setRows([]); setRevealed({}); setBookmarks([]);
     loadAll();
   }, [loadAll]);
 
@@ -528,6 +617,17 @@ export default function Chat() {
       });
   }, [msgs, profiles, rows, user, listQuery, filter]);
 
+  // Re-select persisted activeThreadId once contacts finish loading
+  useEffect(() => {
+    if (loading || active || activeGroupId || contacts.length === 0) return;
+    try {
+      const saved = localStorage.getItem(ACTIVE_THREAD_KEY) || localStorage.getItem('averia.chat.activeThreadId');
+      if (saved && contacts.some((c) => c.userId === saved)) {
+        setActive(saved);
+      }
+    } catch {}
+  }, [loading, active, activeGroupId, contacts]);
+
   const activeRow = active ? rowFor(active) : undefined;
   const guardOn = !!activeRow?.guard;
 
@@ -539,7 +639,40 @@ export default function Chat() {
       .filter((m) => !t || (m.content ?? '').toLowerCase().includes(t));
   }, [msgs, active, user, threadQuery]);
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [thread.length, active]);
+  // Auto-scroll to latest message: instant on initial open, smooth on newly sent/received messages
+  useEffect(() => {
+    if (!active || loading) return;
+    const isThreadSwitch = prevActiveForScrollRef.current !== active;
+    const isNewMessage = thread.length > prevThreadLenRef.current;
+
+    if (isThreadSwitch) {
+      prevActiveForScrollRef.current = active;
+      prevThreadLenRef.current = thread.length;
+      const snapToBottom = () => {
+        const el = scrollWrapRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      };
+      requestAnimationFrame(snapToBottom);
+      const t1 = window.setTimeout(snapToBottom, 60);
+      const t2 = window.setTimeout(snapToBottom, 220);
+      return () => {
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+      };
+    }
+
+    if (isNewMessage) {
+      prevThreadLenRef.current = thread.length;
+      const el = scrollWrapRef.current;
+      if (el) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        endRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
+    } else {
+      prevThreadLenRef.current = thread.length;
+    }
+  }, [thread.length, active, loading]);
 
   /* mark read */
   useEffect(() => {
@@ -617,17 +750,41 @@ export default function Chat() {
     }
   };
 
-  const clearPendingAttachment = useCallback(() => {
-    setPendingAttachment((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return null;
+  const clearPendingAttachments = useCallback(() => {
+    setPendingAttachments((prev) => {
+      prev.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+      return [];
+    });
+  }, []);
+
+  const removePendingAttachment = useCallback((id: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
     });
   }, []);
 
   const stageAttachment = (file: File, kind: 'image' | 'video' | 'file' | 'voice', extra: any = {}) => {
-    clearPendingAttachment();
-    const previewUrl = kind === 'image' || kind === 'video' ? URL.createObjectURL(file) : null;
-    setPendingAttachment({ file, kind, previewUrl, extra });
+    const previewUrl = kind === 'image' || kind === 'video' || kind === 'voice' ? URL.createObjectURL(file) : null;
+    setPendingAttachments((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), file, kind, previewUrl, extra },
+    ]);
+  };
+
+  const stageAttachments = (files: File[], fixedKind?: 'image' | 'video' | 'file' | 'voice') => {
+    if (!files.length) return;
+    const next = files.map((file) => {
+      const kind =
+        fixedKind ??
+        (file.type.startsWith('video') ? 'video' : file.type.startsWith('audio') ? 'voice' : file.type.startsWith('image') ? 'image' : 'file');
+      const previewUrl = kind === 'image' || kind === 'video' || kind === 'voice' ? URL.createObjectURL(file) : null;
+      return { id: crypto.randomUUID(), file, kind, previewUrl, extra: {} };
+    });
+    setPendingAttachments((prev) => [...prev, ...next]);
   };
 
   const formatFileSize = (bytes: number) => {
@@ -803,7 +960,7 @@ export default function Chat() {
 
   const send = async () => {
     const caption = text.trim();
-    if (!caption && !pendingAttachment) return;
+    if (!caption && pendingAttachments.length === 0) return;
     setText('');
     setQuickReplies([]);
 
@@ -832,10 +989,13 @@ export default function Chat() {
       return;
     }
 
-    if (pendingAttachment) {
-      const staged = pendingAttachment;
-      clearPendingAttachment();
-      await upload(staged.file, staged.kind, staged.extra ?? {}, caption);
+    if (pendingAttachments.length > 0) {
+      const staged = [...pendingAttachments];
+      clearPendingAttachments();
+      for (let i = 0; i < staged.length; i++) {
+        const item = staged[i];
+        await upload(item.file, item.kind, item.extra ?? {}, i === 0 ? caption : '');
+      }
       return;
     }
 
@@ -1136,7 +1296,13 @@ export default function Chat() {
     if (!user) return;
     await sb.from('chat_contacts').delete().eq('owner_id', user.id).eq('contact_id', id).eq('environment_context', envTag);
     setRows((p) => p.filter((r) => r.contact_id !== id));
-    if (active === id) setActive(null);
+    if (active === id) {
+      setActive(null);
+      try {
+        localStorage.removeItem(ACTIVE_THREAD_KEY);
+        localStorage.removeItem('averia.chat.activeThreadId');
+      } catch {}
+    }
     toast.success('Contact removed');
   };
 
@@ -1170,16 +1336,35 @@ export default function Chat() {
 
   /* ---------------- export ---------------- */
   const doExport = async (mode: 'json' | 'pdf') => {
+    if (mode === 'pdf') {
+      const resolvedRows = await Promise.all(
+        thread.map(async (m) => {
+          let mediaUrl: string | null = null;
+          if (m.media_url && ['image', 'video', 'voice', 'file'].includes(m.kind)) {
+            try {
+              const { data } = await supabase.storage.from('chat-media').createSignedUrl(m.media_url, 3600);
+              mediaUrl = data?.signedUrl ?? null;
+            } catch {}
+          }
+          return {
+            who: m.sender_id === user!.id ? 'Me' : activeName,
+            when: new Date(m.created_at).toLocaleString(),
+            body: m.content || preview(m),
+            kind: m.kind,
+            mediaUrl,
+            fileName: m.metadata?.name ?? null,
+          };
+        }),
+      );
+      if (!exportPrintablePdf(`Averia thread — ${activeName}`, resolvedRows)) toast.error('Allow pop-ups to export PDF');
+      setExportOpen(false);
+      return;
+    }
     const rowsOut = thread.map((m) => ({
       who: m.sender_id === user!.id ? 'Me' : activeName,
       when: new Date(m.created_at).toLocaleString(),
       body: m.content || preview(m),
     }));
-    if (mode === 'pdf') {
-      if (!exportPrintablePdf(`Averia thread — ${activeName}`, rowsOut)) toast.error('Allow pop-ups to export PDF');
-      setExportOpen(false);
-      return;
-    }
     if (exportPwd.length < 4) { toast.error('Use a password of at least 4 characters'); return; }
     await exportEncryptedJson(`averia-thread-${activeName}`, { peer: activeName, exported: new Date().toISOString(), messages: rowsOut }, exportPwd);
     setExportPwd(''); setExportOpen(false);
@@ -1416,7 +1601,11 @@ export default function Chat() {
               <ContextMenu key={c.userId}>
                 <ContextMenuTrigger asChild>
                   <div
-                    onClick={() => { setActiveGroupId(null); setActive(c.userId); }}
+                    onClick={() => {
+                      setActiveGroupId(null);
+                      setActive(c.userId);
+                      try { localStorage.setItem(ACTIVE_THREAD_KEY, c.userId); } catch {}
+                    }}
                     className={`group w-full flex items-center gap-2.5 px-3 py-2.5 border-b border-white/[0.04] text-left cursor-pointer transition-colors ${
                       active === c.userId ? 'bg-white/[0.1] border-l-2 border-l-white' : 'hover:bg-white/[0.05]'
                     }`}
@@ -1601,7 +1790,19 @@ export default function Chat() {
             ) : (
               <>
                 <header className="h-14 shrink-0 px-2 md:px-4 border-b border-white/[0.06] flex flex-row items-center gap-1.5 sm:gap-2 bg-background/95 backdrop-blur-xl shadow-none overflow-hidden">
-                  <Button variant="ghost" size="icon" className="md:hidden h-8 w-8 shrink-0" onClick={() => setActive(null)} aria-label="Back to chats">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="md:hidden h-8 w-8 shrink-0"
+                    onClick={() => {
+                      setActive(null);
+                      try {
+                        localStorage.removeItem(ACTIVE_THREAD_KEY);
+                        localStorage.removeItem('averia.chat.activeThreadId');
+                      } catch {}
+                    }}
+                    aria-label="Back to chats"
+                  >
                     <ArrowLeft className="h-4 w-4" />
                   </Button>
                 <button
@@ -1776,194 +1977,279 @@ export default function Chat() {
 
                           <div
                             onClick={() => {
-                              if (!selectMode) return;
-                              setSelectedIds((prev) =>
-                                prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
-                              );
+                              if (selectMode) {
+                                setSelectedIds((prev) =>
+                                  prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
+                                );
+                                return;
+                              }
+                              setTappedMsgId((curr) => (curr === m.id ? null : m.id));
                             }}
                             className={`flex flex-col ${mine ? 'items-end' : 'items-start'} ${
                               selectMode ? 'cursor-pointer' : ''
                             } ${isSelected ? 'rounded-xl bg-primary/10 px-1.5 py-1' : ''}`}
                           >
-                            <div
-                              className={`group relative max-w-[82%] sm:max-w-[68%] px-3 py-2 rounded-2xl text-[13px] leading-snug ${
-                                mine
-                                  ? 'bg-[#2a2142] border border-primary/35 text-white rounded-br-sm'
-                                  : 'bg-[#171923] border border-white/10 text-zinc-100 rounded-bl-sm'
-                              }`}
-                            >
-                              {/* hover action overlay (WhatsApp-style) */}
-                              <div className={`absolute -top-3.5 ${mine ? 'right-1' : 'left-1'} hidden group-hover:flex items-center gap-0.5 rounded-full border border-white/15 bg-[#12141c]/95 backdrop-blur px-1.5 py-0.5 shadow-lg z-10`}>
-                                {['👍', '🔥', '✅', '❤️'].map((e) => (
-                                  <button key={e} type="button" onClick={(ev) => { ev.stopPropagation(); void react(m, e); }} className="text-[11px] px-0.5 hover:scale-125 transition">{e}</button>
-                                ))}
-                                <button type="button" onClick={(ev) => { ev.stopPropagation(); setReplyTo(m); }} title="Reply" className="px-0.5"><Reply className="h-3 w-3" /></button>
-                                {m.content && (
-                                  <button
-                                    type="button"
-                                    onClick={(ev) => {
-                                      ev.stopPropagation();
-                                      void navigator.clipboard.writeText(m.content).then(() => toast.success('Copied'));
-                                    }}
-                                    title="Copy"
-                                    className="px-0.5"
-                                  >
-                                    <Copy className="h-3 w-3" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    setForwardTargets([m]);
-                                    setForwardOpen(true);
-                                  }}
-                                  title="Forward"
-                                  className="px-0.5"
+                            {(() => {
+                              const isMediaCard = ['image', 'video'].includes(m.kind) && Boolean(m.media_url);
+                              const hasInlineText = ['text', 'file'].includes(m.kind) && Boolean(m.content) && !blockedLink;
+                              const isMenuOpen = openMenuMsgId === m.id;
+                              const showTrigger = !selectMode && (isMenuOpen || tappedMsgId === m.id);
+                              const metaTicks = (
+                                <span
+                                  className={`inline-flex items-center gap-1 select-none text-[10px] leading-none ${
+                                    mine ? 'text-zinc-300/80' : 'text-muted-foreground'
+                                  }`}
                                 >
-                                  <Forward className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    void shareMessagesExternally([m]);
-                                  }}
-                                  title="Share"
-                                  className="px-0.5"
+                                  <span>{fmt(m.created_at)}</span>
+                                  {m.metadata?.expires_at && <Clock className="h-2.5 w-2.5" />}
+                                  {mine && (m.read ? <CheckCheck className="h-3 w-3 text-cyan-300" /> : <Check className="h-3 w-3" />)}
+                                </span>
+                              );
+
+                              return (
+                                <div
+                                  className={`group relative max-w-[82%] sm:max-w-[68%] rounded-xl text-[13px] leading-snug ${
+                                    isMediaCard ? 'p-1' : 'px-2.5 py-1.5'
+                                  } ${
+                                    mine
+                                      ? 'bg-[#2a2142] border border-white/[0.06] text-white rounded-br-sm'
+                                      : 'bg-[#171923] border border-white/[0.06] text-zinc-100 rounded-bl-sm'
+                                  }`}
                                 >
-                                  <Share2 className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    setSelectMode(true);
-                                    setSelectedIds([m.id]);
-                                  }}
-                                  title="Select"
-                                  className="px-0.5"
-                                >
-                                  <CheckSquare className="h-3 w-3" />
-                                </button>
-                                {mine && (
-                                  <button
-                                    type="button"
-                                    onClick={async (ev) => {
-                                      ev.stopPropagation();
-                                      await sb.from(table).delete().eq('id', m.id);
-                                      setMsgs((p) => p.filter((x) => x.id !== m.id));
-                                    }}
-                                    title="Delete"
-                                    className="px-0.5 text-red-400"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </div>
+                                  {/* Small chevron icon button -> opens compact vertical dropdown popup menu */}
+                                  {!selectMode && (
+                                    <button
+                                      type="button"
+                                      data-no-dark
+                                      data-no-global-motion
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        setOpenMenuMsgId((curr) => (curr === m.id ? null : m.id));
+                                      }}
+                                      aria-label="Message actions"
+                                      className={`absolute top-1 right-1 z-20 h-5 w-5 rounded-full flex items-center justify-center bg-black/45 text-white/85 hover:bg-black/70 hover:text-white transition-opacity ${
+                                        showTrigger ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                      }`}
+                                    >
+                                      <ChevronDown className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
 
-                            {parent && (
-                              <div className={`mb-1 px-2 py-1 rounded-lg text-[10px] truncate ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
-                                ↪ {preview(parent)}
-                              </div>
-                            )}
+                                  {isMenuOpen && (
+                                    <div
+                                      ref={msgMenuRef}
+                                      onClick={(ev) => ev.stopPropagation()}
+                                      className={`absolute top-7 ${mine ? 'right-0' : 'left-0'} z-50 w-48 rounded-xl border border-white/10 bg-[#12141e]/95 backdrop-blur-xl shadow-2xl p-1.5 space-y-1`}
+                                    >
+                                      <div className="flex items-center justify-between px-1 py-0.5">
+                                        {['👍', '❤️', '😂', '😮', '🙏', '😢'].map((emoji) => (
+                                          <button
+                                            key={emoji}
+                                            type="button"
+                                            data-no-dark
+                                            data-no-global-motion
+                                            onClick={() => {
+                                              setOpenMenuMsgId(null);
+                                              void react(m, emoji);
+                                            }}
+                                            className="h-7 w-7 rounded-md bg-transparent hover:bg-white/10 flex items-center justify-center text-sm transition"
+                                          >
+                                            {emoji}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      <div className="h-px bg-white/10" />
+                                      <div className="flex flex-col">
+                                        <button
+                                          type="button"
+                                          data-no-dark
+                                          data-no-global-motion
+                                          onClick={() => {
+                                            setOpenMenuMsgId(null);
+                                            setReplyTo(m);
+                                          }}
+                                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-white/[0.07] text-zinc-100 text-left"
+                                        >
+                                          <Reply className="h-3.5 w-3.5 text-muted-foreground" /> Reply
+                                        </button>
+                                        {m.content && (
+                                          <button
+                                            type="button"
+                                            data-no-dark
+                                            data-no-global-motion
+                                            onClick={() => {
+                                              setOpenMenuMsgId(null);
+                                              void navigator.clipboard.writeText(m.content).then(() => toast.success('Copied'));
+                                            }}
+                                            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-white/[0.07] text-zinc-100 text-left"
+                                          >
+                                            <Copy className="h-3.5 w-3.5 text-muted-foreground" /> Copy
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          data-no-dark
+                                          data-no-global-motion
+                                          onClick={() => {
+                                            setOpenMenuMsgId(null);
+                                            setForwardTargets([m]);
+                                            setForwardOpen(true);
+                                          }}
+                                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-white/[0.07] text-zinc-100 text-left"
+                                        >
+                                          <Forward className="h-3.5 w-3.5 text-muted-foreground" /> Forward
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-no-dark
+                                          data-no-global-motion
+                                          onClick={() => {
+                                            setOpenMenuMsgId(null);
+                                            void shareMessagesExternally([m]);
+                                          }}
+                                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-white/[0.07] text-zinc-100 text-left"
+                                        >
+                                          <Share2 className="h-3.5 w-3.5 text-muted-foreground" /> Share
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-no-dark
+                                          data-no-global-motion
+                                          onClick={() => {
+                                            setOpenMenuMsgId(null);
+                                            setSelectMode(true);
+                                            setSelectedIds([m.id]);
+                                          }}
+                                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-white/[0.07] text-zinc-100 text-left"
+                                        >
+                                          <CheckSquare className="h-3.5 w-3.5 text-muted-foreground" /> Select
+                                        </button>
+                                        {mine && (
+                                          <button
+                                            type="button"
+                                            data-no-dark
+                                            data-no-global-motion
+                                            onClick={async () => {
+                                              setOpenMenuMsgId(null);
+                                              await sb.from(table).delete().eq('id', m.id);
+                                              setMsgs((p) => p.filter((x) => x.id !== m.id));
+                                            }}
+                                            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs bg-transparent hover:bg-red-500/15 text-red-400 text-left"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" /> Delete
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
 
-                            {m.kind === 'pin' && (
-                              <div className={`rounded-lg p-2 mb-1 ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
-                                <p className="text-[11px] font-semibold flex items-center gap-1"><Pin className="h-3 w-3" /> {m.content}</p>
-                                {m.metadata?.note && <p className="text-[10px] opacity-80 mt-0.5 whitespace-pre-wrap">{m.metadata.note}</p>}
-                                <button onClick={() => navigate('/dashboard')} className="text-[10px] underline mt-1">Open workspace</button>
-                              </div>
-                            )}
+                                  {parent && (
+                                    <div className={`mb-1 px-2 py-1 rounded-lg text-[10px] truncate ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
+                                      ↪ {preview(parent)}
+                                    </div>
+                                  )}
 
-                            {m.kind === 'deal' && (
-                              <button onClick={() => setEscrowOpen(true)} className={`rounded-lg p-2 mb-1 w-full text-left ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
-                                <p className="text-[11px] font-semibold flex items-center gap-1"><ShieldCheck className="h-3 w-3" /> Escrow: {m.content}</p>
-                                <p className="text-[10px] opacity-80">Open deal locker to review & sign</p>
-                              </button>
-                            )}
+                                  {m.kind === 'pin' && (
+                                    <div className={`rounded-lg p-2 mb-1 ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
+                                      <p className="text-[11px] font-semibold flex items-center gap-1"><Pin className="h-3 w-3" /> {m.content}</p>
+                                      {m.metadata?.note && <p className="text-[10px] opacity-80 mt-0.5 whitespace-pre-wrap">{m.metadata.note}</p>}
+                                      <button onClick={() => navigate('/dashboard')} className="text-[10px] underline mt-1">Open workspace</button>
+                                    </div>
+                                  )}
 
-                            {m.kind === 'location' && (
-                              <a href={`https://www.google.com/maps?q=${m.metadata?.lat},${m.metadata?.lng}`} target="_blank" rel="noreferrer"
-                                className={`flex items-center gap-1.5 rounded-lg p-2 ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
-                                <MapPin className="h-3.5 w-3.5" /> <span className="text-[11px]">{m.content}</span>
-                              </a>
-                            )}
+                                  {m.kind === 'deal' && (
+                                    <button onClick={() => setEscrowOpen(true)} className={`rounded-lg p-2 mb-1 w-full text-left ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
+                                      <p className="text-[11px] font-semibold flex items-center gap-1"><ShieldCheck className="h-3 w-3" /> Escrow: {m.content}</p>
+                                      <p className="text-[10px] opacity-80">Open deal locker to review & sign</p>
+                                    </button>
+                                  )}
 
-                            {m.kind === 'code' && (
-                              <pre className={`rounded-lg p-2 text-[10px] font-mono whitespace-pre-wrap break-all max-h-56 overflow-auto thin-scroll ${mine ? 'bg-black/25' : 'bg-background/70'}`}>{m.content}</pre>
-                            )}
+                                  {m.kind === 'location' && (
+                                    <a href={`https://www.google.com/maps?q=${m.metadata?.lat},${m.metadata?.lng}`} target="_blank" rel="noreferrer"
+                                      className={`flex items-center gap-1.5 rounded-lg p-2 ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
+                                      <MapPin className="h-3.5 w-3.5" /> <span className="text-[11px]">{m.content}</span>
+                                    </a>
+                                  )}
 
-                            {(m.kind === 'vault' || m.kind === 'vault_burned') && (
-                              <div className={`rounded-lg p-2 ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
-                                {revealed[m.id] ? (
-                                  <pre className="text-[10px] font-mono whitespace-pre-wrap break-all">{revealed[m.id]}</pre>
-                                ) : m.kind === 'vault_burned' || (!mine && m.viewed_at) ? (
-                                  <p className="text-[11px] flex items-center gap-1 opacity-80"><Flame className="h-3 w-3" /> Snippet burned after reading</p>
-                                ) : mine ? (
-                                  <p className="text-[11px] flex items-center gap-1 opacity-90"><Lock className="h-3 w-3" /> One-time snippet sent</p>
-                                ) : (
-                                  <button onClick={() => burn(m)} className="text-[11px] flex items-center gap-1 underline">
-                                    <Lock className="h-3 w-3" /> Tap to reveal once
-                                  </button>
-                                )}
-                              </div>
-                            )}
+                                  {m.kind === 'code' && (
+                                    <pre className={`rounded-lg p-2 text-[10px] font-mono whitespace-pre-wrap break-all max-h-56 overflow-auto thin-scroll ${mine ? 'bg-black/25' : 'bg-background/70'}`}>{m.content}</pre>
+                                  )}
 
-                            {m.media_url && (
-                              <div className="my-1">
-                                <ChatMedia path={m.media_url} kind={m.kind} name={m.metadata?.name} onOpen={() => setLightbox(m)} />
-                              </div>
-                            )}
+                                  {(m.kind === 'vault' || m.kind === 'vault_burned') && (
+                                    <div className={`rounded-lg p-2 ${mine ? 'bg-black/20' : 'bg-background/60'}`}>
+                                      {revealed[m.id] ? (
+                                        <pre className="text-[10px] font-mono whitespace-pre-wrap break-all">{revealed[m.id]}</pre>
+                                      ) : m.kind === 'vault_burned' || (!mine && m.viewed_at) ? (
+                                        <p className="text-[11px] flex items-center gap-1 opacity-80"><Flame className="h-3 w-3" /> Snippet burned after reading</p>
+                                      ) : mine ? (
+                                        <p className="text-[11px] flex items-center gap-1 opacity-90"><Lock className="h-3 w-3" /> One-time snippet sent</p>
+                                      ) : (
+                                        <button onClick={() => burn(m)} className="text-[11px] flex items-center gap-1 underline">
+                                          <Lock className="h-3 w-3" /> Tap to reveal once
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
 
-                            {['text', 'file'].includes(m.kind) && m.content && (
-                              blockedLink ? (
-                                <p className="text-[11px] flex items-center gap-1 text-amber-300">
-                                  <ShieldAlert className="h-3 w-3" /> Link blocked by security guard — verify before opening.
-                                </p>
-                              ) : (
-                                <p className="whitespace-pre-wrap break-words">{m.content}</p>
-                              )
-                            )}
+                                  {m.media_url && (
+                                    <div className={isMediaCard ? '' : 'my-0.5'}>
+                                      <ChatMedia path={m.media_url} kind={m.kind} name={m.metadata?.name} onOpen={() => setLightbox(m)} />
+                                    </div>
+                                  )}
 
-                            {translate && translations[m.id] && (
-                              <p className="mt-1 text-[11px] italic opacity-80 border-t border-border/30 pt-1">{translations[m.id]}</p>
-                            )}
+                                  {['text', 'file'].includes(m.kind) && m.content && (
+                                    blockedLink ? (
+                                      <p className="text-[11px] flex items-center gap-1 text-amber-300">
+                                        <ShieldAlert className="h-3 w-3" /> Link blocked by security guard — verify before opening.
+                                      </p>
+                                    ) : (
+                                      <div className={`flow-root whitespace-pre-wrap break-words ${isMediaCard ? 'px-1.5 pt-1 pb-0.5' : ''}`}>
+                                        <span>{m.content}</span>
+                                        <span className="float-right ml-2 mt-1 translate-y-0.5">{metaTicks}</span>
+                                      </div>
+                                    )
+                                  )}
 
-                            {/* Media-only verification shield (Image / Video / Audio — never text) */}
-                            {!mine && ['image', 'video', 'voice'].includes(m.kind) && m.media_url && (
-                              <div className="mt-1 flex items-center gap-1.5">
-                                {v ? (
-                                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${
-                                    /real|authentic/i.test(v.verdict) ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                                      : /fake/i.test(v.verdict) ? 'bg-red-500/15 text-red-300 border-red-500/40'
-                                      : 'bg-amber-500/15 text-amber-200 border-amber-500/40'}`}
-                                    title={v.reasoning}>
-                                    {/real|authentic/i.test(v.verdict) ? 'Real Verified' : /fake/i.test(v.verdict) ? 'Debunked Fake' : v.verdict}
-                                    {v.score != null ? ` · ${v.score}` : ''}
-                                  </span>
-                                ) : (
-                                  <button onClick={() => verify(m)} disabled={verifying === m.id}
-                                    className="text-[10px] flex items-center gap-1 text-cyan-300 hover:underline">
-                                    {verifying === m.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />} Verify
-                                  </button>
-                                )}
-                              </div>
-                            )}
+                                  {translate && translations[m.id] && (
+                                    <p className="mt-1 text-[11px] italic opacity-80 border-t border-border/30 pt-1">{translations[m.id]}</p>
+                                  )}
 
-                            {due && (
-                              <button onClick={() => downloadIcs(m.content.slice(0, 60), due)}
-                                className="mt-1 text-[10px] flex items-center gap-1 text-cyan-300 hover:underline">
-                                <CalendarPlus className="h-3 w-3" /> Add reminder · {due.toLocaleString()}
-                              </button>
-                            )}
+                                  {/* Media-only verification shield (Image / Video / Audio — never text) */}
+                                  {!mine && ['image', 'video', 'voice'].includes(m.kind) && m.media_url && (
+                                    <div className={`mt-1 flex items-center gap-1.5 ${isMediaCard ? 'px-1.5' : ''}`}>
+                                      {v ? (
+                                        <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${
+                                          /real|authentic/i.test(v.verdict) ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                            : /fake/i.test(v.verdict) ? 'bg-red-500/15 text-red-300 border-red-500/40'
+                                            : 'bg-amber-500/15 text-amber-200 border-amber-500/40'}`}
+                                          title={v.reasoning}>
+                                          {/real|authentic/i.test(v.verdict) ? 'Real Verified' : /fake/i.test(v.verdict) ? 'Debunked Fake' : v.verdict}
+                                          {v.score != null ? ` · ${v.score}` : ''}
+                                        </span>
+                                      ) : (
+                                        <button onClick={() => verify(m)} disabled={verifying === m.id}
+                                          className="text-[10px] flex items-center gap-1 text-cyan-300 hover:underline">
+                                          {verifying === m.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />} Verify
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
 
-                            <div className={`flex items-center gap-1 justify-end mt-1 ${mine ? 'text-zinc-300' : 'text-muted-foreground'}`}>
-                              <span className="text-[9px]">{fmt(m.created_at)}</span>
-                              {m.metadata?.expires_at && <Clock className="h-2.5 w-2.5" />}
-                              {mine && (m.read ? <CheckCheck className="h-3 w-3 text-cyan-300" /> : <Check className="h-3 w-3" />)}
-                            </div>
-                          </div>
+                                  {due && (
+                                    <button onClick={() => downloadIcs(m.content.slice(0, 60), due)}
+                                      className="mt-1 text-[10px] flex items-center gap-1 text-cyan-300 hover:underline">
+                                      <CalendarPlus className="h-3 w-3" /> Add reminder · {due.toLocaleString()}
+                                    </button>
+                                  )}
+
+                                  {!hasInlineText && (
+                                    <div className={`flex items-center justify-end mt-0.5 ${isMediaCard ? 'px-1.5 pb-0.5' : ''}`}>
+                                      {metaTicks}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                           {/* Reactions positioned cleanly BELOW the bubble */}
                           {Object.keys(reactions).length > 0 && (
@@ -2004,69 +2290,147 @@ export default function Chat() {
                   )}
                 </div>
 
-                {/* composer */}
-                <div className="shrink-0 border-t border-border/60 bg-card/40 backdrop-blur px-2 py-2">
-                  {pendingAttachment && (
-                    <div className="flex items-center gap-2.5 mb-2 p-2 rounded-xl border border-primary/30 bg-primary/5">
-                      {pendingAttachment.previewUrl && pendingAttachment.kind === 'image' ? (
-                        <img
-                          src={pendingAttachment.previewUrl}
-                          alt={pendingAttachment.file.name}
-                          className="h-12 w-12 rounded-lg object-cover shrink-0 border border-white/10"
-                        />
-                      ) : pendingAttachment.previewUrl && pendingAttachment.kind === 'video' ? (
-                        <video
-                          src={pendingAttachment.previewUrl}
-                          muted
-                          className="h-12 w-12 rounded-lg object-cover shrink-0 border border-white/10 bg-black"
-                        />
-                      ) : (
-                        <div className="h-11 w-11 rounded-lg bg-secondary/70 flex items-center justify-center shrink-0">
-                          {pendingAttachment.kind === 'voice' ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!pendingAttachment.previewUrl) return;
-                                if (!previewAudioRef.current || previewAudioRef.current.src !== pendingAttachment.previewUrl) {
-                                  previewAudioRef.current?.pause();
-                                  const a = new Audio(pendingAttachment.previewUrl);
-                                  a.onended = () => setPreviewPlaying(false);
-                                  previewAudioRef.current = a;
-                                }
-                                if (previewPlaying) {
-                                  previewAudioRef.current.pause();
-                                  setPreviewPlaying(false);
-                                } else {
-                                  void previewAudioRef.current.play().then(() => setPreviewPlaying(true)).catch(() => {});
-                                }
-                              }}
-                              title={previewPlaying ? 'Pause preview' : 'Play preview'}
-                              aria-label={previewPlaying ? 'Pause preview' : 'Play preview'}
-                              className="h-9 w-9 rounded-full bg-cyan-400/20 text-cyan-300 flex items-center justify-center hover:bg-cyan-400/30 transition"
-                            >
-                              {previewPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
-                            </button>
-                          ) : (
-                            <FileText className="h-5 w-5 text-primary" />
-                          )}
-                        </div>
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-medium truncate">{pendingAttachment.file.name}</p>
-                        <p className="text-[10px] text-muted-foreground">
-                          {formatFileSize(pendingAttachment.file.size)} · Ready to send (add optional caption below)
-                        </p>
-                      </div>
+                {/* selection action bar or composer */}
+                {selectMode ? (
+                  <div className="shrink-0 border-t border-white/[0.06] bg-[#12141e]/95 backdrop-blur-xl px-3 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-medium text-foreground">
+                      {selectedIds.length} selected
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <Button
                         type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="h-7 w-7 rounded-full shrink-0"
-                        onClick={clearPendingAttachment}
-                        aria-label="Remove attachment"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5 text-xs"
+                        disabled={selectedIds.length === 0}
+                        onClick={() => {
+                          const sel = thread.filter((m) => selectedIds.includes(m.id));
+                          setForwardTargets(sel);
+                          setForwardOpen(true);
+                        }}
                       >
-                        <X className="h-4 w-4" />
+                        <Forward className="h-3.5 w-3.5" /> Forward
                       </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5 text-xs"
+                        disabled={selectedIds.length === 0}
+                        onClick={() => {
+                          const sel = thread.filter((m) => selectedIds.includes(m.id));
+                          void shareMessagesExternally(sel);
+                        }}
+                      >
+                        <Share2 className="h-3.5 w-3.5" /> Share
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        className="h-8 gap-1.5 text-xs"
+                        disabled={selectedIds.length === 0}
+                        onClick={async () => {
+                          const mineIds = thread
+                            .filter((m) => selectedIds.includes(m.id) && m.sender_id === user.id)
+                            .map((m) => m.id);
+                          if (mineIds.length === 0) {
+                            toast.info('Only your own sent messages can be deleted');
+                            return;
+                          }
+                          await sb.from(table).delete().in('id', mineIds);
+                          setMsgs((p) => p.filter((x) => !mineIds.includes(x.id)));
+                          setSelectMode(false);
+                          setSelectedIds([]);
+                          toast.success(`Deleted ${mineIds.length} message${mineIds.length > 1 ? 's' : ''}`);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 text-xs"
+                        onClick={() => {
+                          setSelectMode(false);
+                          setSelectedIds([]);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                <div className="shrink-0 border-t border-white/[0.06] bg-card/40 backdrop-blur px-2 py-2">
+                  {pendingAttachments.length > 0 && (
+                    <div className="flex items-center gap-2 mb-2 overflow-x-auto thin-scroll pb-1">
+                      {pendingAttachments.map((item) => (
+                        <div
+                          key={item.id}
+                          className="relative shrink-0 flex items-center gap-2 p-1.5 pr-7 rounded-xl border border-white/10 bg-white/[0.05] max-w-[220px]"
+                        >
+                          {item.previewUrl && item.kind === 'image' ? (
+                            <img
+                              src={item.previewUrl}
+                              alt={item.file.name}
+                              className="h-11 w-11 rounded-lg object-cover shrink-0 border border-white/10"
+                            />
+                          ) : item.previewUrl && item.kind === 'video' ? (
+                            <video
+                              src={item.previewUrl}
+                              muted
+                              className="h-11 w-11 rounded-lg object-cover shrink-0 border border-white/10 bg-black"
+                            />
+                          ) : (
+                            <div className="h-10 w-10 rounded-lg bg-secondary/70 flex items-center justify-center shrink-0">
+                              {item.kind === 'voice' ? (
+                                <button
+                                  type="button"
+                                  data-no-dark
+                                  data-no-global-motion
+                                  onClick={() => {
+                                    if (!item.previewUrl) return;
+                                    if (!previewAudioRef.current || previewAudioRef.current.src !== item.previewUrl) {
+                                      previewAudioRef.current?.pause();
+                                      const a = new Audio(item.previewUrl);
+                                      a.onended = () => setPreviewPlaying(false);
+                                      previewAudioRef.current = a;
+                                    }
+                                    if (previewPlaying) {
+                                      previewAudioRef.current.pause();
+                                      setPreviewPlaying(false);
+                                    } else {
+                                      void previewAudioRef.current.play().then(() => setPreviewPlaying(true)).catch(() => {});
+                                    }
+                                  }}
+                                  title={previewPlaying ? 'Pause preview' : 'Play preview'}
+                                  aria-label={previewPlaying ? 'Pause preview' : 'Play preview'}
+                                  className="h-8 w-8 rounded-full bg-cyan-400/20 text-cyan-300 flex items-center justify-center hover:bg-cyan-400/30 transition"
+                                >
+                                  {previewPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 ml-0.5" />}
+                                </button>
+                              ) : (
+                                <FileText className="h-4 w-4 text-primary" />
+                              )}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium truncate">{item.file.name}</p>
+                            <p className="text-[10px] text-muted-foreground">{formatFileSize(item.file.size)}</p>
+                          </div>
+                          <button
+                            type="button"
+                            data-no-dark
+                            data-no-global-motion
+                            onClick={() => removePendingAttachment(item.id)}
+                            aria-label="Remove attachment"
+                            className="absolute right-1.5 top-1.5 h-5 w-5 rounded-full bg-transparent hover:bg-white/10 flex items-center justify-center text-muted-foreground hover:text-white transition"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -2138,8 +2502,14 @@ export default function Chat() {
                           { icon: Lock, label: 'Secret', fn: () => { setPlusOpen(false); setVaultOpen(true); } },
                           { icon: Pin, label: 'Pin', fn: openPinPicker },
                         ].map((a) => (
-                          <button key={a.label} onClick={a.fn}
-                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[12px] hover:bg-primary/10 transition text-left">
+                          <button
+                            key={a.label}
+                            type="button"
+                            data-no-dark
+                            data-no-global-motion
+                            onClick={a.fn}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[12px] bg-transparent hover:bg-white/[0.06] text-foreground transition text-left"
+                          >
                             <a.icon className="h-3.5 w-3.5 text-cyan-300" /> {a.label}
                           </button>
                         ))}
@@ -2191,22 +2561,30 @@ export default function Chat() {
                       {recording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-cyan-300" />}
                     </Button>
 
-                    <Button
-                      size="icon"
-                      className="h-9 w-9 shrink-0 rounded-full"
+                    <button
+                      type="button"
+                      data-no-dark
+                      data-no-global-motion
                       onClick={() => void send()}
-                      disabled={uploading || (!text.trim() && !pendingAttachment)}
+                      disabled={uploading || (!text.trim() && pendingAttachments.length === 0)}
+                      aria-label="Send message"
+                      className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition-all ${
+                        uploading || (!text.trim() && pendingAttachments.length === 0)
+                          ? 'bg-white/10 text-white/35 cursor-not-allowed'
+                          : 'bg-[#00a884] text-[#0b141a] hover:bg-[#06cf9c] shadow-md active:scale-95'
+                      }`}
                     >
                       {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                    </Button>
+                    </button>
                   </div>
-                  <input ref={imgInput} type="file" accept="image/*,video/*" hidden
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) pickMedia(f); e.target.value = ''; }} />
-                  <input ref={audioInput} type="file" accept="audio/*" hidden
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) stageAttachment(f, 'voice'); e.target.value = ''; }} />
-                  <input ref={fileInput} type="file" hidden
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) stageAttachment(f, 'file'); e.target.value = ''; }} />
+                  <input ref={imgInput} type="file" accept="image/*,video/*" multiple hidden
+                    onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length) stageAttachments(files); e.target.value = ''; }} />
+                  <input ref={audioInput} type="file" accept="audio/*" multiple hidden
+                    onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length) stageAttachments(files, 'voice'); e.target.value = ''; }} />
+                  <input ref={fileInput} type="file" multiple hidden
+                    onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length) stageAttachments(files, 'file'); e.target.value = ''; }} />
                 </div>
+                )}
               </>
             )}
           </motion.section>
@@ -2250,103 +2628,121 @@ export default function Chat() {
       )}
 
       {/* PIN-locked Vault Dialog */}
-      <Dialog open={vaultPinOpen} onOpenChange={setVaultPinOpen}>
-        <DialogContent className="glass-card max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><KeyRound className="h-4 w-4 text-primary" /> Hidden Vault PIN</DialogTitle>
-            <DialogDescription>
-              {typeof window !== 'undefined' && localStorage.getItem('averia.vault.pin')
-                ? 'Enter your PIN to reveal vault-locked chats.'
-                : 'Create a 4+ digit PIN to lock sensitive chats inside the Hidden Vault.'}
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            type="password"
-            inputMode="numeric"
-            value={vaultPinInput}
-            onChange={(e) => setVaultPinInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submitVaultPin(); }}
-            placeholder="Enter 4+ digit PIN"
-            className="text-center tracking-[0.4em] font-mono bg-secondary/40"
-            autoFocus
-          />
-          <Button onClick={submitVaultPin}>Unlock Vault</Button>
-        </DialogContent>
-      </Dialog>
+      <ChatPortalModal
+        open={vaultPinOpen}
+        onOpenChange={setVaultPinOpen}
+        maxWidthClass="max-w-sm"
+        title={<><KeyRound className="h-4 w-4 text-primary" /> Hidden Vault PIN</>}
+        description={
+          typeof window !== 'undefined' && localStorage.getItem('averia.vault.pin')
+            ? 'Enter your PIN to reveal vault-locked chats.'
+            : 'Create a 4+ digit PIN to lock sensitive chats inside the Hidden Vault.'
+        }
+      >
+        <Input
+          type="password"
+          inputMode="numeric"
+          value={vaultPinInput}
+          onChange={(e) => setVaultPinInput(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') submitVaultPin(); }}
+          placeholder="Enter 4+ digit PIN"
+          className="text-center tracking-[0.4em] font-mono bg-secondary/40"
+          autoFocus
+        />
+        <Button className="w-full" onClick={submitVaultPin}>Unlock Vault</Button>
+      </ChatPortalModal>
 
       {/* Encrypted one-time code vault */}
-      <Dialog open={vaultOpen} onOpenChange={setVaultOpen}>
-        <DialogContent className="glass-card max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Lock className="h-4 w-4 text-cyan-300" /> Self-destruct code vault</DialogTitle>
-            <DialogDescription>The snippet is wiped from the database the moment the recipient reads it.</DialogDescription>
-          </DialogHeader>
-          <Textarea value={vaultCode} onChange={(e) => setVaultCode(e.target.value)} rows={7}
-            placeholder="Paste secret code / credentials…" className="font-mono text-xs bg-secondary/40 thin-scroll" />
-          <Button onClick={sendVault} disabled={!vaultCode.trim()}>Send one-time snippet</Button>
-        </DialogContent>
-      </Dialog>
+      <ChatPortalModal
+        open={vaultOpen}
+        onOpenChange={setVaultOpen}
+        title={<><Lock className="h-4 w-4 text-cyan-300" /> Self-destruct code vault</>}
+        description="The snippet is wiped from the database the moment the recipient reads it."
+      >
+        <Textarea value={vaultCode} onChange={(e) => setVaultCode(e.target.value)} rows={7}
+          placeholder="Paste secret code / credentials…" className="font-mono text-xs bg-secondary/40 thin-scroll" />
+        <Button className="w-full" onClick={sendVault} disabled={!vaultCode.trim()}>Send one-time snippet</Button>
+      </ChatPortalModal>
 
       {/* Pin workspace item */}
-      <Dialog open={pinPickerOpen} onOpenChange={setPinPickerOpen}>
-        <DialogContent className="glass-card max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Pin className="h-4 w-4 text-cyan-300" /> Pin workspace item</DialogTitle>
-            <DialogDescription>Attach a live {isJoint ? 'joint' : 'personal'} workspace note or task into this thread.</DialogDescription>
-          </DialogHeader>
-          <div className="max-h-80 overflow-y-auto space-y-1 thin-scroll">
-            {pinItems.length === 0 && <p className="text-xs text-muted-foreground text-center py-6">No workspace items found</p>}
-            {pinItems.map((it) => (
-              <button key={it.id} onClick={() => pinItem(it)}
-                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-primary/10 border border-transparent hover:border-primary/30">
+      <ChatPortalModal
+        open={pinPickerOpen}
+        onOpenChange={setPinPickerOpen}
+        title={<><Pin className="h-4 w-4 text-cyan-300" /> Pin workspace item</>}
+        description={`Attach a live ${isJoint ? 'joint' : 'personal'} workspace note or task into this thread.`}
+      >
+        <div className="max-h-80 overflow-y-auto space-y-1 thin-scroll">
+          {pinItems.length === 0 ? (
+            <div className="text-center py-6 space-y-3">
+              <p className="text-xs text-muted-foreground">No workspace items found</p>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setPinPickerOpen(false);
+                  navigate('/projects');
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" /> Create Note in Projects
+              </Button>
+            </div>
+          ) : (
+            pinItems.map((it) => (
+              <button
+                key={it.id}
+                type="button"
+                data-no-dark
+                data-no-global-motion
+                onClick={() => pinItem(it)}
+                className="w-full text-left px-2.5 py-2 rounded-lg bg-transparent hover:bg-white/[0.06] border border-transparent hover:border-primary/30 transition"
+              >
                 <p className="text-[12px] font-medium truncate">{it.title || 'Untitled'}</p>
                 <p className="text-[10px] text-muted-foreground truncate">{it.content || it.kind}</p>
               </button>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
+            ))
+          )}
+        </div>
+      </ChatPortalModal>
 
       {/* Export */}
-      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
-        <DialogContent className="glass-card max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-sm"><FileDown className="h-4 w-4 text-cyan-300" /> Export thread</DialogTitle>
-            <DialogDescription className="text-xs">Download an AES-256 encrypted archive, or a printable PDF transcript.</DialogDescription>
-          </DialogHeader>
-          <Input type="password" value={exportPwd} onChange={(e) => setExportPwd(e.target.value)}
-            placeholder="Archive password" className="h-8 text-xs bg-secondary/40" />
-          <div className="flex gap-2">
-            <Button size="sm" className="flex-1" onClick={() => doExport('json')}>Encrypted JSON</Button>
-            <Button size="sm" variant="outline" className="flex-1" onClick={() => doExport('pdf')}>Printable PDF</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ChatPortalModal
+        open={exportOpen}
+        onOpenChange={setExportOpen}
+        title={<><FileDown className="h-4 w-4 text-cyan-300" /> Export thread</>}
+        description="Download an AES-256 encrypted archive, or a printable PDF transcript."
+      >
+        <Input type="password" value={exportPwd} onChange={(e) => setExportPwd(e.target.value)}
+          placeholder="Archive password" className="h-8 text-xs bg-secondary/40" />
+        <div className="flex gap-2">
+          <Button size="sm" className="flex-1" onClick={() => doExport('json')}>Encrypted JSON</Button>
+          <Button size="sm" variant="outline" className="flex-1" onClick={() => doExport('pdf')}>Printable PDF</Button>
+        </div>
+      </ChatPortalModal>
 
       {/* Mass broadcast */}
-      <Dialog open={massOpen} onOpenChange={setMassOpen}>
-        <DialogContent className="glass-card max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-sm"><Megaphone className="h-4 w-4 text-cyan-300" /> Mass broadcast</DialogTitle>
-            <DialogDescription className="text-xs">Send one alert to many verified contacts at once.</DialogDescription>
-          </DialogHeader>
-          <div className="max-h-52 overflow-y-auto thin-scroll space-y-1">
-            {contacts.map((c) => (
-              <label key={c.userId} className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-secondary/40 cursor-pointer">
-                <input type="checkbox" checked={massSel.includes(c.userId)}
-                  onChange={(e) => setMassSel((s) => (e.target.checked ? [...s, c.userId] : s.filter((x) => x !== c.userId)))} />
-                <UserAvatar url={c.avatar} name={c.name} size="sm" />
-                <span className="text-[12px]">{c.name}</span>
-              </label>
-            ))}
-          </div>
-          <Textarea value={massText} onChange={(e) => setMassText(e.target.value)} rows={3}
-            placeholder="Broadcast message…" className="text-xs bg-secondary/40" />
-          <Button size="sm" disabled={!massText.trim() || !massSel.length} onClick={sendBroadcast}>
-            Broadcast to {massSel.length} contacts
-          </Button>
-        </DialogContent>
-      </Dialog>
+      <ChatPortalModal
+        open={massOpen}
+        onOpenChange={setMassOpen}
+        title={<><Megaphone className="h-4 w-4 text-cyan-300" /> Mass broadcast</>}
+        description="Send one alert to many verified contacts at once."
+      >
+        <div className="max-h-52 overflow-y-auto thin-scroll space-y-1">
+          {contacts.map((c) => (
+            <label key={c.userId} className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-secondary/40 cursor-pointer">
+              <input type="checkbox" checked={massSel.includes(c.userId)}
+                onChange={(e) => setMassSel((s) => (e.target.checked ? [...s, c.userId] : s.filter((x) => x !== c.userId)))} />
+              <UserAvatar url={c.avatar} name={c.name} size="sm" />
+              <span className="text-[12px]">{c.name}</span>
+            </label>
+          ))}
+        </div>
+        <Textarea value={massText} onChange={(e) => setMassText(e.target.value)} rows={3}
+          placeholder="Broadcast message…" className="text-xs bg-secondary/40" />
+        <Button size="sm" className="w-full" disabled={!massText.trim() || !massSel.length} onClick={sendBroadcast}>
+          Broadcast to {massSel.length} contacts
+        </Button>
+      </ChatPortalModal>
 
       {/* Contact Info Drawer & Forward Modal */}
       {active && activeProfile && (

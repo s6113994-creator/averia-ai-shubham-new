@@ -55,21 +55,54 @@ export async function exportEncryptedJson(name: string, data: unknown, password:
   download(`${name}.averia.json`, new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' }));
 }
 
-/** Opens a print-ready transcript; waits for full render before calling window.print(). */
-export function exportPrintablePdf(title: string, rows: { who: string; when: string; body: string }[]) {
+export interface PrintableExportRow {
+  who: string;
+  when: string;
+  body: string;
+  kind?: string;
+  mediaUrl?: string | null;
+  fileName?: string | null;
+}
+
+/** Opens a print-ready transcript; waits for all images to finish loading before calling window.print(). */
+export function exportPrintablePdf(title: string, rows: PrintableExportRow[]) {
   const safeTitle = escapeHtml(title);
   const rowsHtml = rows.length
     ? rows
-        .map(
-          (r) =>
-            `<div class="row">
+        .map((r) => {
+          let mediaHtml = '';
+          const safeUrl = r.mediaUrl ? escapeHtml(r.mediaUrl) : '';
+          const safeName = escapeHtml(r.fileName || r.body || 'Attachment');
+
+          if (r.kind === 'image' && safeUrl) {
+            mediaHtml = `<div class="media"><img src="${safeUrl}" alt="${safeName}" style="max-width: 280px; border-radius: 8px; display: block;" /></div>`;
+          } else if (r.kind === 'video' && safeUrl) {
+            mediaHtml = `<div class="media-link">&#127916; Video: <a href="${safeUrl}" target="_blank" rel="noreferrer">${safeName}</a></div>`;
+          } else if (r.kind === 'voice' && safeUrl) {
+            mediaHtml = `<div class="media-link">&#127897; Audio: <a href="${safeUrl}" target="_blank" rel="noreferrer">${safeName}</a></div>`;
+          } else if (r.kind === 'file' && safeUrl) {
+            mediaHtml = `<div class="media-link">&#128196; File: <a href="${safeUrl}" target="_blank" rel="noreferrer">${safeName}</a></div>`;
+          }
+
+          const showTextBody =
+            Boolean(r.body) &&
+            !(r.mediaUrl && ['📷 Photo', '🎬 Video', '🎙 Voice note', '📄 Document'].includes(r.body));
+
+          const bodyHtml = showTextBody
+            ? `<div class="body">${escapeHtml(r.body)}</div>`
+            : !mediaHtml
+              ? `<div class="body">${escapeHtml(r.body || '[Media attachment]')}</div>`
+              : '';
+
+          return `<div class="row">
               <div class="row-head">
                 <span class="who">${escapeHtml(r.who)}</span>
                 <span class="when">${escapeHtml(r.when)}</span>
               </div>
-              <div class="body">${escapeHtml(r.body || '[Media attachment]')}</div>
-            </div>`,
-        )
+              ${mediaHtml}
+              ${bodyHtml}
+            </div>`;
+        })
         .join('')
     : '<p class="empty">No messages in this conversation yet.</p>';
 
@@ -84,9 +117,13 @@ export function exportPrintablePdf(title: string, rows: { who: string; when: str
     h1 { font-size: 20px; margin: 0 0 4px; }
     .meta { font-size: 11px; color: #555; margin-bottom: 20px; border-bottom: 2px solid #e5e7eb; padding-bottom: 10px; }
     .row { border-bottom: 1px solid #e5e7eb; padding: 10px 0; page-break-inside: avoid; }
-    .row-head { margin-bottom: 3px; }
+    .row-head { margin-bottom: 4px; }
     .who { font-size: 12px; font-weight: 700; color: #111; }
     .when { font-size: 10px; color: #666; margin-left: 8px; }
+    .media { margin: 6px 0; }
+    .media img { max-width: 280px; border-radius: 8px; border: 1px solid #e5e7eb; }
+    .media-link { font-size: 12px; margin: 4px 0; color: #111; }
+    .media-link a { color: #0284c7; text-decoration: underline; word-break: break-all; }
     .body { font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: #222; }
     .empty { font-size: 13px; color: #666; font-style: italic; }
     @media print { body { padding: 16px; } }
@@ -105,23 +142,35 @@ export function exportPrintablePdf(title: string, rows: { who: string; when: str
   w.document.write(html);
   w.document.close();
 
-  const triggerPrint = () => {
+  const waitForImagesAndPrint = async () => {
     try {
+      const imgs = Array.from(w.document.images);
+      if (imgs.length > 0) {
+        const loaders = imgs.map((img) => {
+          if (img.complete) return Promise.resolve();
+          return new Promise<void>((resolve) => {
+            img.addEventListener('load', () => resolve(), { once: true });
+            img.addEventListener('error', () => resolve(), { once: true });
+          });
+        });
+        await Promise.race([
+          Promise.all(loaders),
+          new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+        ]);
+      }
       w.focus();
-      w.requestAnimationFrame(() => {
-        setTimeout(() => {
-          try { w.print(); } catch {}
-        }, 250);
-      });
+      setTimeout(() => {
+        try { w.print(); } catch {}
+      }, 150);
     } catch {
       try { w.print(); } catch {}
     }
   };
 
   if (w.document.readyState === 'complete') {
-    triggerPrint();
+    void waitForImagesAndPrint();
   } else {
-    w.addEventListener('load', triggerPrint, { once: true });
+    w.addEventListener('load', () => void waitForImagesAndPrint(), { once: true });
   }
   return true;
 }
