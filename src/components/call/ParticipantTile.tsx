@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Track } from 'livekit-client';
-import { Camera, MicOff, Pin, PinOff } from 'lucide-react';
+import { Camera, MicOff, MonitorUp, Pin, PinOff } from 'lucide-react';
 import { UserAvatar } from '@/components/UserAvatar';
 import { toast } from 'sonner';
 
@@ -14,6 +14,7 @@ export interface LiveCallParticipant {
   cameraEnabled: boolean;
   speaking: boolean;
   videoTrack: Track | null;
+  screenShareTrack?: Track | null;
 }
 
 interface ParticipantTileProps {
@@ -32,25 +33,26 @@ export function ParticipantTile({
   className = '',
 }: ParticipantTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const showVideo = Boolean(participant.videoTrack && participant.cameraEnabled);
+  const isSharingScreen = Boolean(participant.screenShareTrack);
+  const activeTrack = participant.screenShareTrack ?? (participant.cameraEnabled ? participant.videoTrack : null);
+  const showVideo = Boolean(activeTrack);
 
   useEffect(() => {
     const el = videoRef.current;
-    const track = participant.videoTrack;
-    if (!el || !track || !showVideo) return;
+    if (!el || !activeTrack) return;
 
     try {
-      track.attach(el);
+      activeTrack.attach(el);
       el.muted = true;
       el.play?.().catch(() => {});
     } catch {}
 
     return () => {
       try {
-        track.detach(el);
+        activeTrack.detach(el);
       } catch {}
     };
-  }, [participant.videoTrack, showVideo]);
+  }, [activeTrack]);
 
   const handleSnapshot = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -65,7 +67,7 @@ export function ParticipantTile({
       canvas.height = videoEl.videoHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      if (participant.isLocal) {
+      if (participant.isLocal && !isSharingScreen) {
         ctx.translate(canvas.width, 0);
         ctx.scale(-1, 1);
       }
@@ -86,11 +88,13 @@ export function ParticipantTile({
   return (
     <div
       className={`group relative overflow-hidden rounded-2xl bg-zinc-900/95 border-2 transition-all flex items-center justify-center shadow-xl ${
-        participant.speaking
-          ? 'border-emerald-400 shadow-emerald-500/20'
-          : isPinned
-            ? 'border-cyan-400/80 shadow-cyan-500/15'
-            : 'border-white/10'
+        isSharingScreen
+          ? 'border-cyan-400/75 shadow-cyan-500/15'
+          : participant.speaking
+            ? 'border-emerald-400 shadow-emerald-500/20'
+            : isPinned
+              ? 'border-cyan-400/80 shadow-cyan-500/15'
+              : 'border-white/10'
       } ${className}`}
     >
       {showVideo ? (
@@ -102,7 +106,9 @@ export function ParticipantTile({
           controls={false}
           disablePictureInPicture
           {...({ 'webkit-playsinline': 'true' } as any)}
-          className={`w-full h-full object-cover ${participant.isLocal ? '-scale-x-100' : ''}`}
+          className={`w-full h-full ${
+            isSharingScreen ? 'object-contain bg-black' : 'object-cover'
+          } ${participant.isLocal && !isSharingScreen ? '-scale-x-100' : ''}`}
         />
       ) : (
         <div className="flex flex-col items-center justify-center gap-2 p-3">
@@ -112,6 +118,14 @@ export function ParticipantTile({
             size={compact ? 'sm' : 'lg'}
           />
         </div>
+      )}
+
+      {/* Sharing screen badge */}
+      {isSharingScreen && (
+        <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/90 text-black text-[10px] font-semibold shadow-md">
+          <MonitorUp className="h-2.5 w-2.5 shrink-0" />
+          <span>Sharing screen</span>
+        </span>
       )}
 
       {/* Top-right tile controls: Pin/Spotlight + Snapshot */}

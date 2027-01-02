@@ -30,9 +30,9 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
   }, [open, onOpenChange]);
 
   useEffect(() => {
-    if (!open) { setQ(''); setResults([]); return; }
+    if (!open) { setQ(''); setResults([]); setLoading(false); return; }
     const term = q.trim();
-    if (!term) { setResults([]); return; }
+    if (!term) { setResults([]); setLoading(false); return; }
     let alive = true;
     setLoading(true);
     const t = setTimeout(async () => {
@@ -101,9 +101,9 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
         </div>
 
         <div className="max-h-60 overflow-y-auto space-y-1 thin-scroll">
-          {!q.trim() && <p className="text-xs text-muted-foreground text-center py-4">Search by Averia ID or @username</p>}
-          {loading && <p className="text-xs text-muted-foreground text-center py-4">Searching…</p>}
-          {!loading && q.trim() && results.length === 0 && (
+          {!q.trim() && <p className="text-xs text-muted-foreground text-center py-4">Type Averia ID or @username</p>}
+          {loading && q.trim().length > 0 && <p className="text-xs text-muted-foreground text-center py-4">Searching…</p>}
+          {!loading && q.trim().length > 0 && results.length === 0 && (
             <p className="text-xs text-muted-foreground text-center py-4">No users found</p>
           )}
           {results.map((p) => {

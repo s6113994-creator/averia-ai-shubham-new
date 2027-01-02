@@ -12,7 +12,7 @@ const APK_RELEASE_URL =
   'https://github.com/s6113994-creator/averia-ai-shubham-new/releases/latest/download/averia-ai.apk';
 
 const LOCAL_BUILD_HASH = typeof __APP_BUILD_HASH__ !== 'undefined' ? __APP_BUILD_HASH__ : '';
-const FALLBACK_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.2';
+const FALLBACK_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.5';
 
 function compareSemver(a: string, b: string): number {
   const clean = (v: string) =>
@@ -88,9 +88,14 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
               const data = await res.json();
               const remoteHash = String(data?.buildHash || '');
               const remoteVer = String(data?.version || '').trim();
-              if (remoteHash && LOCAL_BUILD_HASH && remoteHash !== LOCAL_BUILD_HASH) {
+              const isNewerVer = !remoteVer || compareSemver(remoteVer, currentVersion) >= 0;
+              if (remoteHash && LOCAL_BUILD_HASH && remoteHash !== LOCAL_BUILD_HASH && isNewerVer) {
                 setWebUpdateAvailable(true);
-                if (remoteVer) setLatestVersion(remoteVer);
+                if (remoteVer && compareSemver(remoteVer, currentVersion) > 0) {
+                  setLatestVersion(remoteVer);
+                } else {
+                  setLatestVersion(null);
+                }
                 foundAny = true;
               }
             }

@@ -180,7 +180,7 @@ function versionManifestPlugin(buildHash: string): Plugin {
       const outDir = path.resolve(__dirname, "dist");
       if (!fs.existsSync(outDir)) return;
       const manifest = {
-        version: "1.0.2",
+        version: "1.0.5",
         buildHash,
         buildTime: new Date().toISOString(),
       };
@@ -195,7 +195,7 @@ export default defineConfig(({ mode }) => {
   return {
     define: {
       __APP_BUILD_HASH__: JSON.stringify(buildHash),
-      __APP_VERSION__: JSON.stringify("1.0.2"),
+      __APP_VERSION__: JSON.stringify("1.0.5"),
     },
     server: {
       host: "::",

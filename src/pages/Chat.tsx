@@ -1632,7 +1632,7 @@ export default function Chat() {
   };
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col bg-background pt-0">
+    <div className="h-[100dvh] w-full flex flex-col bg-background pt-[env(safe-area-inset-top)]">
       <div className="container mx-auto px-3 sm:px-4 flex-1 min-h-0 flex">
         {/* ============ CHAT LIST ============ */}
         <aside className={`w-full md:w-[310px] xl:w-[340px] shrink-0 border-r border-white/[0.06] flex flex-col min-h-0 ${active || activeGroupId ? 'hidden md:flex' : 'flex'}`}>
@@ -1714,7 +1714,23 @@ export default function Chat() {
               <CallHistoryList
                 userId={user.id}
                 knownProfiles={profiles}
+                groups={groups.map((g) => ({
+                  id: g.id,
+                  group_name: g.group_name,
+                  members: g.members.map((m) => ({
+                    user_id: m.user_id,
+                    profile: m.profile
+                      ? {
+                          display_name: m.profile.display_name,
+                          full_name: m.profile.full_name,
+                          avatar_url: m.profile.avatar_url,
+                          averia_id: m.profile.averia_id,
+                        }
+                      : null,
+                  })),
+                }))}
                 onStartCall={startCall}
+                onStartGroupCall={startGroupCall}
                 searchQuery={listQuery}
               />
             ) : loading ? (

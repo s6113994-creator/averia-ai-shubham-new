@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Averia Screen Annotator",
+  "version": "1.0.0",
+  "description": "Draw live annotations over any browser tab and sync strokes in real time to your active Averia AI call.",
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+  "host_permissions": [
+    "https://averia-ai.vercel.app/*",
+    "http://localhost:*/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Averia Screen Annotator"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://averia-ai.vercel.app/*",
+        "http://localhost:*/*"
+      ],
+      "js": ["bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

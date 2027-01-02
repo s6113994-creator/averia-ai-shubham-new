@@ -34,6 +34,9 @@ const THICKNESSES: { label: string; size: number; dot: string }[] = [
 interface Props {
   open: boolean;
   embedded?: boolean;
+  overVideo?: boolean;
+  initialTab?: 'whiteboard' | 'code';
+  onTabChange?: (tab: 'whiteboard' | 'code') => void;
   onClose: () => void;
   onStroke: (segment: StrokeSegment) => void;
   onClear: () => void;
@@ -99,6 +102,9 @@ function renderStrokePath(
 export function CallWhiteboardOverlay({
   open,
   embedded = false,
+  overVideo = false,
+  initialTab = 'whiteboard',
+  onTabChange,
   onClose,
   onStroke,
   onClear,
@@ -118,7 +124,12 @@ export function CallWhiteboardOverlay({
   const remoteMapRef = useRef<Map<string, StrokeRecord>>(new Map());
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
 
-  const [activeTab, setActiveTab] = useState<'whiteboard' | 'code'>('whiteboard');
+  const [activeTab, setActiveTab] = useState<'whiteboard' | 'code'>(initialTab);
+
+  const selectTab = (tab: 'whiteboard' | 'code') => {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  };
   const [color, setColor] = useState('#22d3ee');
   const [brushSize, setBrushSize] = useState<number>(5);
   const [isEraser, setIsEraser] = useState(false);
@@ -155,7 +166,7 @@ export function CallWhiteboardOverlay({
       const box = containerRef.current;
       if (!c) return;
       const dpr = Math.max(window.devicePixelRatio || 1, 1);
-      const rect = embedded && box ? box.getBoundingClientRect() : null;
+      const rect = (embedded || overVideo) && box ? box.getBoundingClientRect() : null;
       const w = rect && rect.width > 0 ? rect.width : window.innerWidth;
       const h = rect && rect.height > 0 ? rect.height : window.innerHeight;
       sizeRef.current = { w, h };
@@ -179,7 +190,7 @@ export function CallWhiteboardOverlay({
       window.removeEventListener('resize', resize);
       ro?.disconnect();
     };
-  }, [open, embedded, activeTab, redrawAll]);
+  }, [open, embedded, overVideo, activeTab, redrawAll]);
 
   useEffect(() => {
     if (!open || !remoteStroke) return;
@@ -290,7 +301,7 @@ export function CallWhiteboardOverlay({
       className={
         embedded
           ? 'w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-zinc-950/95 border-b border-white/10 shrink-0'
-          : 'absolute top-14 left-1/2 -translate-x-1/2 max-w-[92vw] sm:max-w-max flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-2xl sm:rounded-full bg-black/85 border border-white/15 backdrop-blur-xl shadow-2xl z-10'
+          : 'w-full flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 bg-zinc-950/90 border-b border-white/10 backdrop-blur-xl shrink-0'
       }
     >
       {/* Whiteboard / Code Tabs */}
@@ -298,7 +309,7 @@ export function CallWhiteboardOverlay({
         <button
           type="button"
           data-no-global-motion
-          onClick={() => setActiveTab('whiteboard')}
+          onClick={() => selectTab('whiteboard')}
           className={`px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 transition ${
             activeTab === 'whiteboard' ? 'bg-cyan-400 text-black' : 'text-white/75 hover:text-white'
           }`}
@@ -308,7 +319,7 @@ export function CallWhiteboardOverlay({
         <button
           type="button"
           data-no-global-motion
-          onClick={() => setActiveTab('code')}
+          onClick={() => selectTab('code')}
           className={`px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 transition ${
             activeTab === 'code' ? 'bg-cyan-400 text-black' : 'text-white/75 hover:text-white'
           }`}
@@ -521,76 +532,80 @@ export function CallWhiteboardOverlay({
   }
 
   return (
-    <div ref={containerRef} className="fixed inset-0 z-[164] pointer-events-auto" style={{ touchAction: 'none' }}>
-      {activeTab === 'whiteboard' ? (
-        <canvas
-          ref={canvasRef}
-          style={{ touchAction: 'none' }}
-          className="w-full h-full touch-none cursor-crosshair bg-black/15 select-none"
-          onTouchStart={(e) => e.preventDefault()}
-          onTouchMove={(e) => e.preventDefault()}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-            const pt = getNorm(e);
-            const strokeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            drawingRef.current = true;
-            localStrokeIdRef.current = strokeId;
-            activeStrokeRef.current = {
-              id: strokeId,
-              color,
-              size: brushSize,
-              isEraser,
-              points: [pt],
-            };
-            redrawAll();
-            onStroke({
-              strokeId,
-              isStart: true,
-              isEraser,
-              x0: pt.x,
-              y0: pt.y,
-              x1: pt.x,
-              y1: pt.y,
-              color,
-              size: brushSize,
-            });
-          }}
-          onPointerMove={(e) => {
-            e.preventDefault();
-            if (!drawingRef.current || !activeStrokeRef.current || !localStrokeIdRef.current) return;
-            const prev = activeStrokeRef.current.points[activeStrokeRef.current.points.length - 1];
-            const next = getNorm(e);
-            activeStrokeRef.current.points.push(next);
-            redrawAll();
-            onStroke({
-              strokeId: localStrokeIdRef.current,
-              isEraser: activeStrokeRef.current.isEraser,
-              x0: prev.x,
-              y0: prev.y,
-              x1: next.x,
-              y1: next.y,
-              color: activeStrokeRef.current.color,
-              size: activeStrokeRef.current.size,
-            });
-          }}
-          onPointerUp={finishLocalStroke}
-          onPointerCancel={finishLocalStroke}
-          onPointerLeave={finishLocalStroke}
-        />
-      ) : (
-        <div className="w-full h-full pt-28 pb-28 px-4 flex items-center justify-center bg-black/70 backdrop-blur-md">
+    <div
+      className={`${
+        overVideo ? 'absolute inset-0 z-20 flex flex-col' : 'fixed inset-0 z-[164] flex flex-col'
+      } pointer-events-auto`}
+      style={{ touchAction: 'none' }}
+    >
+      {toolbar}
+      <div ref={containerRef} className="relative flex-1 min-h-0 w-full overflow-hidden">
+        {activeTab === 'whiteboard' ? (
+          <canvas
+            ref={canvasRef}
+            style={{ touchAction: 'none' }}
+            className="w-full h-full touch-none cursor-crosshair bg-black/10 select-none"
+            onTouchStart={(e) => e.preventDefault()}
+            onTouchMove={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+              const pt = getNorm(e);
+              const strokeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+              drawingRef.current = true;
+              localStrokeIdRef.current = strokeId;
+              activeStrokeRef.current = {
+                id: strokeId,
+                color,
+                size: brushSize,
+                isEraser,
+                points: [pt],
+              };
+              redrawAll();
+              onStroke({
+                strokeId,
+                isStart: true,
+                isEraser,
+                x0: pt.x,
+                y0: pt.y,
+                x1: pt.x,
+                y1: pt.y,
+                color,
+                size: brushSize,
+              });
+            }}
+            onPointerMove={(e) => {
+              e.preventDefault();
+              if (!drawingRef.current || !activeStrokeRef.current || !localStrokeIdRef.current) return;
+              const prev = activeStrokeRef.current.points[activeStrokeRef.current.points.length - 1];
+              const next = getNorm(e);
+              activeStrokeRef.current.points.push(next);
+              redrawAll();
+              onStroke({
+                strokeId: localStrokeIdRef.current,
+                isEraser: activeStrokeRef.current.isEraser,
+                x0: prev.x,
+                y0: prev.y,
+                x1: next.x,
+                y1: next.y,
+                color: activeStrokeRef.current.color,
+                size: activeStrokeRef.current.size,
+              });
+            }}
+            onPointerUp={finishLocalStroke}
+            onPointerCancel={finishLocalStroke}
+            onPointerLeave={finishLocalStroke}
+          />
+        ) : (
           <textarea
             value={codeContent}
             onChange={(e) => onCodeChange?.(e.target.value)}
             placeholder="// Collaborative Code & Business Notes — edits sync live with call participants..."
             spellCheck={false}
-            className="w-full max-w-4xl h-full resize-none rounded-2xl border border-white/15 bg-[#0a0c13] text-emerald-100 font-mono text-xs sm:text-sm p-4 focus:outline-none thin-scroll"
+            className="w-full h-full resize-none bg-[#0a0c13]/95 text-emerald-100 font-mono text-xs sm:text-sm p-4 focus:outline-none thin-scroll"
           />
-        </div>
-      )}
-
-      {toolbar}
+        )}
+      </div>
     </div>
   );
 }
