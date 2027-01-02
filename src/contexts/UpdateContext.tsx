@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
-import { Browser } from '@capacitor/browser';
 import { toast } from 'sonner';
 
 declare const __APP_BUILD_HASH__: string | undefined;
@@ -70,6 +69,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   const isNativeAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
   const [webUpdateAvailable, setWebUpdateAvailable] = useState(false);
   const [androidUpdateAvailable, setAndroidUpdateAvailable] = useState(false);
+  const [apkDownloadUrl, setApkDownloadUrl] = useState<string | null>(null);
   const [currentVersion, setCurrentVersion] = useState<string>(FALLBACK_VERSION);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -112,9 +112,12 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
             if (res.ok) {
               const release = await res.json();
               const tag = String(release?.tag_name || '').replace(/^v/i, '').trim();
-              const hasApkAsset = Array.isArray(release?.assets)
-                ? release.assets.some((a: any) => String(a?.name || '').endsWith('.apk'))
-                : true;
+              const apkAsset = Array.isArray(release?.assets)
+                ? release.assets.find((a: any) => String(a?.name || '').toLowerCase().endsWith('.apk'))
+                : null;
+              const resolvedUrl = apkAsset?.browser_download_url ? String(apkAsset.browser_download_url) : null;
+              if (resolvedUrl) setApkDownloadUrl(resolvedUrl);
+              const hasApkAsset = Array.isArray(release?.assets) ? Boolean(apkAsset) : true;
               if (tag && hasApkAsset && compareSemver(tag, installedVer) > 0) {
                 setAndroidUpdateAvailable(true);
                 setLatestVersion(tag);
@@ -163,13 +166,35 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const applyAndroidUpdate = useCallback(async () => {
-    toast.info('Opening latest APK — allow "Install unknown apps" if prompted.');
+    toast.info('Downloading update...');
+    let downloadUrl = apkDownloadUrl;
+    if (!downloadUrl) {
+      try {
+        const res = await fetch(GITHUB_RELEASES_API, {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (res.ok) {
+          const release = await res.json();
+          const apkAsset = Array.isArray(release?.assets)
+            ? release.assets.find((a: any) => String(a?.name || '').toLowerCase().endsWith('.apk'))
+            : null;
+          if (apkAsset?.browser_download_url) {
+            downloadUrl = String(apkAsset.browser_download_url);
+            setApkDownloadUrl(downloadUrl);
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    const finalUrl = downloadUrl || APK_RELEASE_URL || '/downloads/averia-ai.apk';
     try {
-      if (isNativeAndroid) {
-        await Browser.open({ url: APK_RELEASE_URL });
-      } else {
+      const opened = window.open(finalUrl, '_system');
+      if (!opened) {
         const a = document.createElement('a');
-        a.href = APK_RELEASE_URL;
+        a.href = finalUrl;
+        a.download = 'averia-ai.apk';
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
         document.body.appendChild(a);
@@ -177,9 +202,16 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         a.remove();
       }
     } catch {
-      window.open(APK_RELEASE_URL, '_blank', 'noopener,noreferrer');
+      const a = document.createElement('a');
+      a.href = finalUrl;
+      a.download = 'averia-ai.apk';
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
     }
-  }, [isNativeAndroid]);
+  }, [apkDownloadUrl]);
 
   const dismissBanner = useCallback(() => {
     setDismissedForSession(true);

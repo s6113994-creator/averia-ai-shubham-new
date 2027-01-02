@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Eraser, Redo2, Trash2, Undo2, X } from 'lucide-react';
+import { Code2, Copy, Eraser, PenTool, Redo2, Share2, Trash2, Undo2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { toast } from 'sonner';
 
 export interface StrokeSegment {
   strokeId?: string;
@@ -32,11 +33,15 @@ const THICKNESSES: { label: string; size: number; dot: string }[] = [
 
 interface Props {
   open: boolean;
+  embedded?: boolean;
   onClose: () => void;
   onStroke: (segment: StrokeSegment) => void;
   onClear: () => void;
+  onShareBoard?: () => void;
   remoteStroke: StrokeSegment | null;
   remoteClearTick: number;
+  codeContent?: string;
+  onCodeChange?: (next: string) => void;
 }
 
 function renderStrokePath(
@@ -69,7 +74,6 @@ function renderStrokePath(
   if (stroke.points.length === 2) {
     ctx.lineTo(stroke.points[1].x * width, stroke.points[1].y * height);
   } else {
-    // Smooth quadratic Bezier interpolation between consecutive points
     for (let i = 1; i < stroke.points.length - 1; i++) {
       const midX = ((stroke.points[i].x + stroke.points[i + 1].x) / 2) * width;
       const midY = ((stroke.points[i].y + stroke.points[i + 1].y) / 2) * height;
@@ -88,18 +92,23 @@ function renderStrokePath(
 }
 
 /**
- * Toggleable transparent collaborative whiteboard overlay for live calls.
- * Uses high-DPI canvas scaling, touch-action: none, pointer events, and
- * quadratic Bezier smoothing so mobile finger drawing is silky smooth.
+ * Collaborative Business Presentation Canvas (Whiteboard + Live Code tabs).
+ * Supports embedded Stage Mode (alongside participant rail/strip) as well as
+ * transparent annotation overlay over Screen Share.
  */
 export function CallWhiteboardOverlay({
   open,
+  embedded = false,
   onClose,
   onStroke,
   onClear,
+  onShareBoard,
   remoteStroke,
   remoteClearTick,
+  codeContent = '',
+  onCodeChange,
 }: Props) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const localStrokeIdRef = useRef<string | null>(null);
@@ -109,6 +118,7 @@ export function CallWhiteboardOverlay({
   const remoteMapRef = useRef<Map<string, StrokeRecord>>(new Map());
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
 
+  const [activeTab, setActiveTab] = useState<'whiteboard' | 'code'>('whiteboard');
   const [color, setColor] = useState('#22d3ee');
   const [brushSize, setBrushSize] = useState<number>(5);
   const [isEraser, setIsEraser] = useState(false);
@@ -138,15 +148,16 @@ export function CallWhiteboardOverlay({
     });
   }, []);
 
-  // Resize canvas with high-DPI devicePixelRatio scaling
   useEffect(() => {
-    if (!open) return;
+    if (!open || activeTab !== 'whiteboard') return;
     const resize = () => {
       const c = canvasRef.current;
+      const box = containerRef.current;
       if (!c) return;
       const dpr = Math.max(window.devicePixelRatio || 1, 1);
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const rect = embedded && box ? box.getBoundingClientRect() : null;
+      const w = rect && rect.width > 0 ? rect.width : window.innerWidth;
+      const h = rect && rect.height > 0 ? rect.height : window.innerHeight;
       sizeRef.current = { w, h };
       c.width = Math.round(w * dpr);
       c.height = Math.round(h * dpr);
@@ -160,10 +171,16 @@ export function CallWhiteboardOverlay({
     };
     resize();
     window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
-  }, [open, redrawAll]);
+    const ro = typeof ResizeObserver !== 'undefined' && containerRef.current
+      ? new ResizeObserver(() => resize())
+      : null;
+    if (ro && containerRef.current) ro.observe(containerRef.current);
+    return () => {
+      window.removeEventListener('resize', resize);
+      ro?.disconnect();
+    };
+  }, [open, embedded, activeTab, redrawAll]);
 
-  // Apply incoming remote stroke smoothly
   useEffect(() => {
     if (!open || !remoteStroke) return;
     const id = remoteStroke.strokeId || 'remote-default';
@@ -194,7 +211,6 @@ export function CallWhiteboardOverlay({
     redrawAll();
   }, [open, remoteStroke, redrawAll, syncHistoryFlags]);
 
-  // Remote clear
   useEffect(() => {
     if (!open) return;
     strokesRef.current = [];
@@ -210,8 +226,8 @@ export function CallWhiteboardOverlay({
   const getNorm = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
-      x: (e.clientX - rect.left) / rect.width,
-      y: (e.clientY - rect.top) / rect.height,
+      x: (e.clientX - rect.left) / Math.max(rect.width, 1),
+      y: (e.clientY - rect.top) / Math.max(rect.height, 1),
     };
   };
 
@@ -256,6 +272,10 @@ export function CallWhiteboardOverlay({
   };
 
   const handleClear = () => {
+    if (activeTab === 'code') {
+      onCodeChange?.('');
+      return;
+    }
     strokesRef.current = [];
     redoStackRef.current = [];
     remoteMapRef.current.clear();
@@ -265,144 +285,142 @@ export function CallWhiteboardOverlay({
     onClear();
   };
 
-  return (
-    <div className="fixed inset-0 z-[164] pointer-events-auto" style={{ touchAction: 'none' }}>
-      <canvas
-        ref={canvasRef}
-        style={{ touchAction: 'none' }}
-        className="w-full h-full touch-none cursor-crosshair bg-black/15 select-none"
-        onTouchStart={(e) => e.preventDefault()}
-        onTouchMove={(e) => e.preventDefault()}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-          const pt = getNorm(e);
-          const strokeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          drawingRef.current = true;
-          localStrokeIdRef.current = strokeId;
-          activeStrokeRef.current = {
-            id: strokeId,
-            color,
-            size: brushSize,
-            isEraser,
-            points: [pt],
-          };
-          redrawAll();
-          onStroke({
-            strokeId,
-            isStart: true,
-            isEraser,
-            x0: pt.x,
-            y0: pt.y,
-            x1: pt.x,
-            y1: pt.y,
-            color,
-            size: brushSize,
-          });
-        }}
-        onPointerMove={(e) => {
-          e.preventDefault();
-          if (!drawingRef.current || !activeStrokeRef.current || !localStrokeIdRef.current) return;
-          const prev = activeStrokeRef.current.points[activeStrokeRef.current.points.length - 1];
-          const next = getNorm(e);
-          activeStrokeRef.current.points.push(next);
-          redrawAll();
-          onStroke({
-            strokeId: localStrokeIdRef.current,
-            isEraser: activeStrokeRef.current.isEraser,
-            x0: prev.x,
-            y0: prev.y,
-            x1: next.x,
-            y1: next.y,
-            color: activeStrokeRef.current.color,
-            size: activeStrokeRef.current.size,
-          });
-        }}
-        onPointerUp={finishLocalStroke}
-        onPointerCancel={finishLocalStroke}
-        onPointerLeave={finishLocalStroke}
-      />
+  const toolbar = (
+    <div
+      className={
+        embedded
+          ? 'w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-zinc-950/95 border-b border-white/10 shrink-0'
+          : 'absolute top-14 left-1/2 -translate-x-1/2 max-w-[92vw] sm:max-w-max flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-2xl sm:rounded-full bg-black/85 border border-white/15 backdrop-blur-xl shadow-2xl z-10'
+      }
+    >
+      {/* Whiteboard / Code Tabs */}
+      <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-full border border-white/10">
+        <button
+          type="button"
+          data-no-global-motion
+          onClick={() => setActiveTab('whiteboard')}
+          className={`px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 transition ${
+            activeTab === 'whiteboard' ? 'bg-cyan-400 text-black' : 'text-white/75 hover:text-white'
+          }`}
+        >
+          <PenTool className="h-3 w-3" /> Whiteboard
+        </button>
+        <button
+          type="button"
+          data-no-global-motion
+          onClick={() => setActiveTab('code')}
+          className={`px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 transition ${
+            activeTab === 'code' ? 'bg-cyan-400 text-black' : 'text-white/75 hover:text-white'
+          }`}
+        >
+          <Code2 className="h-3 w-3" /> Code
+        </button>
+      </div>
 
-      {/* Compact Floating Palette + Editing Tools */}
-      <div className="absolute top-16 left-1/2 -translate-x-1/2 max-w-[95vw] flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-2xl sm:rounded-full bg-black/80 border border-white/15 backdrop-blur-xl shadow-2xl">
-        {/* Colors */}
-        {COLORS.map((hex) => (
-          <button
-            key={hex}
-            type="button"
-            onClick={() => {
-              setIsEraser(false);
-              setColor(hex);
-            }}
-            style={{ backgroundColor: hex }}
-            className={`h-5 w-5 rounded-full transition shrink-0 ${
-              !isEraser && color === hex ? 'ring-2 ring-white scale-110' : 'opacity-80 hover:opacity-100'
-            }`}
-            aria-label={`Color ${hex}`}
-          />
-        ))}
+      {/* Drawing controls when on Whiteboard tab */}
+      {activeTab === 'whiteboard' && (
+        <div className="flex flex-wrap items-center gap-1">
+          {COLORS.map((hex) => (
+            <button
+              key={hex}
+              type="button"
+              data-no-global-motion
+              onClick={() => {
+                setIsEraser(false);
+                setColor(hex);
+              }}
+              style={{ backgroundColor: hex }}
+              className={`h-4 w-4 sm:h-5 sm:w-5 rounded-full transition shrink-0 ${
+                !isEraser && color === hex ? 'ring-2 ring-white scale-110' : 'opacity-80 hover:opacity-100'
+              }`}
+              aria-label={`Color ${hex}`}
+            />
+          ))}
 
-        <div className="h-4 w-px bg-white/20 mx-0.5" />
+          <div className="h-4 w-px bg-white/20 mx-0.5" />
 
-        {/* Brush Thickness (Thin / Medium / Thick) */}
-        <div className="flex items-center gap-1">
           {THICKNESSES.map((t) => (
             <button
               key={t.label}
               type="button"
+              data-no-global-motion
               onClick={() => setBrushSize(t.size)}
               title={`${t.label} brush`}
               aria-label={`${t.label} brush`}
-              className={`h-7 w-7 rounded-full flex items-center justify-center transition ${
+              className={`h-6 w-6 sm:h-7 sm:w-7 rounded-full flex items-center justify-center transition ${
                 brushSize === t.size ? 'bg-white/25 ring-1 ring-white' : 'hover:bg-white/15'
               }`}
             >
               <span className={`${t.dot} rounded-full bg-white`} />
             </button>
           ))}
+
+          <div className="h-4 w-px bg-white/20 mx-0.5" />
+
+          <Button
+            size="icon"
+            variant="ghost"
+            className={`h-6 w-6 sm:h-7 sm:w-7 rounded-full transition ${
+              isEraser ? 'bg-amber-400 text-black hover:bg-amber-300' : 'text-white/90 hover:bg-white/15'
+            }`}
+            onClick={() => setIsEraser((v) => !v)}
+            title={isEraser ? 'Switch to Brush' : 'Eraser'}
+            aria-label="Eraser"
+          >
+            <Eraser className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            disabled={!canUndo}
+            className="h-6 w-6 sm:h-7 sm:w-7 rounded-full text-white/90 hover:bg-white/15 disabled:opacity-30"
+            onClick={handleUndo}
+            title="Undo"
+            aria-label="Undo"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            disabled={!canRedo}
+            className="h-6 w-6 sm:h-7 sm:w-7 rounded-full text-white/90 hover:bg-white/15 disabled:opacity-30"
+            onClick={handleRedo}
+            title="Redo"
+            aria-label="Redo"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </Button>
         </div>
+      )}
 
-        <div className="h-4 w-px bg-white/20 mx-0.5" />
-
-        {/* Eraser Toggle */}
-        <Button
-          size="icon"
-          variant="ghost"
-          className={`h-7 w-7 rounded-full transition ${
-            isEraser ? 'bg-amber-400 text-black hover:bg-amber-300' : 'text-white/90 hover:bg-white/15'
-          }`}
-          onClick={() => setIsEraser((v) => !v)}
-          title={isEraser ? 'Switch to Brush' : 'Eraser'}
-          aria-label="Eraser"
-        >
-          <Eraser className="h-3.5 w-3.5" />
-        </Button>
-
-        {/* Undo / Redo */}
-        <Button
-          size="icon"
-          variant="ghost"
-          disabled={!canUndo}
-          className="h-7 w-7 rounded-full text-white/90 hover:bg-white/15 disabled:opacity-30"
-          onClick={handleUndo}
-          title="Undo"
-          aria-label="Undo"
-        >
-          <Undo2 className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          disabled={!canRedo}
-          className="h-7 w-7 rounded-full text-white/90 hover:bg-white/15 disabled:opacity-30"
-          onClick={handleRedo}
-          title="Redo"
-          aria-label="Redo"
-        >
-          <Redo2 className="h-3.5 w-3.5" />
-        </Button>
-
-        {/* Clear All */}
+      {/* Right actions: Share Board + Clear + Close */}
+      <div className="flex items-center gap-1">
+        {activeTab === 'code' && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 rounded-full text-[11px] text-white/85 hover:bg-white/15 gap-1"
+            onClick={() => {
+              void navigator.clipboard?.writeText(codeContent);
+              toast.success('Copied code to clipboard');
+            }}
+          >
+            <Copy className="h-3 w-3" /> Copy
+          </Button>
+        )}
+        {onShareBoard && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2.5 rounded-full text-[11px] font-medium bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-400/30 gap-1"
+            onClick={onShareBoard}
+            title="Share board with all participants"
+          >
+            <Share2 className="h-3 w-3" />
+            <span className="hidden sm:inline">Share Board</span>
+          </Button>
+        )}
         <Button
           size="icon"
           variant="ghost"
@@ -413,19 +431,166 @@ export function CallWhiteboardOverlay({
         >
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
-
-        {/* Close */}
         <Button
           size="icon"
           variant="ghost"
           className="h-7 w-7 rounded-full text-white/90 hover:bg-white/15"
           onClick={onClose}
-          title="Close sketch"
-          aria-label="Close sketch"
+          title="Close canvas"
+          aria-label="Close canvas"
         >
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div className="w-full h-full flex flex-col rounded-2xl overflow-hidden bg-[#0c0e16] border border-white/15 shadow-2xl">
+        {toolbar}
+        <div ref={containerRef} className="relative flex-1 min-h-0 w-full overflow-hidden">
+          {activeTab === 'whiteboard' ? (
+            <canvas
+              ref={canvasRef}
+              style={{ touchAction: 'none' }}
+              className="w-full h-full touch-none cursor-crosshair bg-[#0a0c13] select-none"
+              onTouchStart={(e) => e.preventDefault()}
+              onTouchMove={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                const pt = getNorm(e);
+                const strokeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                drawingRef.current = true;
+                localStrokeIdRef.current = strokeId;
+                activeStrokeRef.current = {
+                  id: strokeId,
+                  color,
+                  size: brushSize,
+                  isEraser,
+                  points: [pt],
+                };
+                redrawAll();
+                onStroke({
+                  strokeId,
+                  isStart: true,
+                  isEraser,
+                  x0: pt.x,
+                  y0: pt.y,
+                  x1: pt.x,
+                  y1: pt.y,
+                  color,
+                  size: brushSize,
+                });
+              }}
+              onPointerMove={(e) => {
+                e.preventDefault();
+                if (!drawingRef.current || !activeStrokeRef.current || !localStrokeIdRef.current) return;
+                const prev = activeStrokeRef.current.points[activeStrokeRef.current.points.length - 1];
+                const next = getNorm(e);
+                activeStrokeRef.current.points.push(next);
+                redrawAll();
+                onStroke({
+                  strokeId: localStrokeIdRef.current,
+                  isEraser: activeStrokeRef.current.isEraser,
+                  x0: prev.x,
+                  y0: prev.y,
+                  x1: next.x,
+                  y1: next.y,
+                  color: activeStrokeRef.current.color,
+                  size: activeStrokeRef.current.size,
+                });
+              }}
+              onPointerUp={finishLocalStroke}
+              onPointerCancel={finishLocalStroke}
+              onPointerLeave={finishLocalStroke}
+            />
+          ) : (
+            <textarea
+              value={codeContent}
+              onChange={(e) => onCodeChange?.(e.target.value)}
+              placeholder="// Collaborative Code & Business Notes — edits sync live with call participants..."
+              spellCheck={false}
+              className="w-full h-full resize-none bg-[#0a0c13] text-emerald-100 font-mono text-xs sm:text-sm p-4 focus:outline-none thin-scroll"
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={containerRef} className="fixed inset-0 z-[164] pointer-events-auto" style={{ touchAction: 'none' }}>
+      {activeTab === 'whiteboard' ? (
+        <canvas
+          ref={canvasRef}
+          style={{ touchAction: 'none' }}
+          className="w-full h-full touch-none cursor-crosshair bg-black/15 select-none"
+          onTouchStart={(e) => e.preventDefault()}
+          onTouchMove={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+            const pt = getNorm(e);
+            const strokeId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            drawingRef.current = true;
+            localStrokeIdRef.current = strokeId;
+            activeStrokeRef.current = {
+              id: strokeId,
+              color,
+              size: brushSize,
+              isEraser,
+              points: [pt],
+            };
+            redrawAll();
+            onStroke({
+              strokeId,
+              isStart: true,
+              isEraser,
+              x0: pt.x,
+              y0: pt.y,
+              x1: pt.x,
+              y1: pt.y,
+              color,
+              size: brushSize,
+            });
+          }}
+          onPointerMove={(e) => {
+            e.preventDefault();
+            if (!drawingRef.current || !activeStrokeRef.current || !localStrokeIdRef.current) return;
+            const prev = activeStrokeRef.current.points[activeStrokeRef.current.points.length - 1];
+            const next = getNorm(e);
+            activeStrokeRef.current.points.push(next);
+            redrawAll();
+            onStroke({
+              strokeId: localStrokeIdRef.current,
+              isEraser: activeStrokeRef.current.isEraser,
+              x0: prev.x,
+              y0: prev.y,
+              x1: next.x,
+              y1: next.y,
+              color: activeStrokeRef.current.color,
+              size: activeStrokeRef.current.size,
+            });
+          }}
+          onPointerUp={finishLocalStroke}
+          onPointerCancel={finishLocalStroke}
+          onPointerLeave={finishLocalStroke}
+        />
+      ) : (
+        <div className="w-full h-full pt-28 pb-28 px-4 flex items-center justify-center bg-black/70 backdrop-blur-md">
+          <textarea
+            value={codeContent}
+            onChange={(e) => onCodeChange?.(e.target.value)}
+            placeholder="// Collaborative Code & Business Notes — edits sync live with call participants..."
+            spellCheck={false}
+            className="w-full max-w-4xl h-full resize-none rounded-2xl border border-white/15 bg-[#0a0c13] text-emerald-100 font-mono text-xs sm:text-sm p-4 focus:outline-none thin-scroll"
+          />
+        </div>
+      )}
+
+      {toolbar}
     </div>
   );
 }

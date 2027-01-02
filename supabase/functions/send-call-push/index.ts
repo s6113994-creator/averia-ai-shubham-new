@@ -108,6 +108,8 @@ Deno.serve(async (req) => {
     const sessionId: string = record?.id ?? record?.session_id ?? '';
     const threadId: string = record?.thread_id ?? '';
     const status: string = record?.status ?? 'ringing';
+    const isGroup: boolean = Boolean(record?.is_group);
+    const groupName: string = typeof record?.group_name === 'string' ? record.group_name : '';
 
     if (!calleeId || status !== 'ringing') {
       return new Response(
@@ -150,6 +152,7 @@ Deno.serve(async (req) => {
       callerProfile?.display_name ||
       callerProfile?.full_name ||
       (callerProfile?.username ? `@${callerProfile.username}` : 'Averia Caller');
+    const displayCallerName = groupName ? `${callerName} · ${groupName}` : callerName;
 
     const accessToken = await getGoogleAccessToken(sa);
     const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
@@ -165,9 +168,11 @@ Deno.serve(async (req) => {
           session_id: String(sessionId),
           thread_id: String(threadId),
           caller_id: String(callerId ?? ''),
-          caller_name: String(callerName),
+          caller_name: String(displayCallerName),
           caller_averia_id: String(callerProfile?.averia_id ?? ''),
           call_type: callType,
+          is_group: String(isGroup),
+          group_name: String(groupName),
           full_screen: 'true',
           action_url: '/chat',
         },

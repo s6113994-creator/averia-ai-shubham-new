@@ -13,6 +13,11 @@ const config: CapacitorConfig = {
     backgroundColor: '#09090b',
   },
   plugins: {
+    StatusBar: {
+      style: 'DARK',
+      backgroundColor: '#09090b',
+      overlaysWebView: false,
+    },
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],
     },

@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { UserAvatar } from '@/components/UserAvatar';
 import { AddParticipantModal } from '@/components/chat/AddParticipantModal';
 import { CallWhiteboardOverlay, type StrokeSegment } from '@/components/call/CallWhiteboardOverlay';
+import { ParticipantTile, type LiveCallParticipant } from '@/components/call/ParticipantTile';
 import type { ChatProfile } from '@/components/chat/NewChatModal';
 import { saveCallRecording } from '@/lib/callRecordingsDb';
 import { useAuth } from '@/hooks/useAuth';
@@ -50,22 +51,20 @@ interface ActiveCallState {
   callType: 'audio' | 'video';
   direction: 'outgoing' | 'incoming';
   status: 'ringing' | 'active' | 'on_hold';
-}
-
-interface ConferencePeer {
-  userId: string;
-  name: string;
-  avatar: string | null;
-  muted: boolean;
-  speaking: boolean;
-  stream: MediaStream | null;
+  isGroup?: boolean;
+  groupName?: string;
 }
 
 interface CallContextValue {
   activeCall: ActiveCallState | null;
   isCallMinimized: boolean;
   isDirectCallPending: boolean;
-  startCall: (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => Promise<void>;
+  startCall: (
+    peer: CallPeer,
+    callType: 'audio' | 'video',
+    threadId: string,
+    opts?: { isGroup?: boolean; groupName?: string },
+  ) => Promise<void>;
   startGroupCall: (peers: CallPeer[], callType: 'audio' | 'video', threadId: string, groupName: string) => Promise<void>;
   inviteParticipant: (profile: ChatProfile) => Promise<void>;
   endCall: (reason?: 'ended' | 'declined' | 'missed' | 'busy') => Promise<void>;
@@ -332,7 +331,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
     typeof window !== 'undefined' ? Boolean((window as any).__AVERIA_DIRECT_CALL__) : false
   );
   const [addParticipantOpen, setAddParticipantOpen] = useState(false);
-  const [conferencePeers, setConferencePeers] = useState<ConferencePeer[]>([]);
+  const [liveParticipants, setLiveParticipants] = useState<LiveCallParticipant[]>([]);
+  const [ringingInvites, setRingingInvites] = useState<{ userId: string; name: string }[]>([]);
+  const [pinnedUserId, setPinnedUserId] = useState<string | null>(null);
+  const [codeCanvasContent, setCodeCanvasContent] = useState('');
+  const knownProfilesRef = useRef<Map<string, { name: string; avatar: string | null }>>(new Map());
 
   // Phase 3 states
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
@@ -541,7 +544,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     try { (window as any)?.AveriaNativeCall?.abandonCallAudioFocus?.(); } catch {}
 
     disconnectLiveKitRoom();
-    setConferencePeers([]);
+    setLiveParticipants([]);
+    setRingingInvites([]);
+    setPinnedUserId(null);
+    setCodeCanvasContent('');
     setAddParticipantOpen(false);
     setWhiteboardOpen(false);
     setReactionsOpen(false);
@@ -672,8 +678,70 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
       };
 
+      const syncLiveParticipants = () => {
+        const map = new Map<string, LiveCallParticipant>();
+        const local = room.localParticipant;
+        const localNorm = (local.identity || user.id).trim().toLowerCase();
+        const localCamPub = local.getTrackPublication(Track.Source.Camera);
+        const localCamTrack = localCamPub?.track ?? null;
+        const localMeta = knownProfilesRef.current.get(localNorm);
+        map.set(localNorm, {
+          userId: local.identity || user.id,
+          normalizedId: localNorm,
+          name: local.name || localMeta?.name || displayName,
+          avatar: localMeta?.avatar ?? (user.user_metadata?.avatar_url as string | null) ?? null,
+          isLocal: true,
+          muted: !local.isMicrophoneEnabled,
+          cameraEnabled: Boolean(local.isCameraEnabled && localCamTrack && !localCamPub?.isMuted),
+          speaking: local.isSpeaking,
+          videoTrack: localCamTrack,
+        });
+
+        room.remoteParticipants.forEach((p: RemoteParticipant) => {
+          const normId = p.identity.trim().toLowerCase();
+          if (!normId || normId === localNorm) return;
+          const camPub = p.getTrackPublication(Track.Source.Camera);
+          const camTrack = camPub?.isSubscribed ? (camPub.track ?? null) : null;
+          const camOn = Boolean(camPub?.isSubscribed && !camPub.isMuted && camTrack);
+          const cached = knownProfilesRef.current.get(normId);
+          if (!cached && p.identity) {
+            void resolveCallerProfile(p.identity).then((prof) => {
+              knownProfilesRef.current.set(normId, { name: prof.name, avatar: prof.avatar ?? null });
+              setLiveParticipants((prev) =>
+                prev.map((item) =>
+                  item.normalizedId === normId
+                    ? { ...item, name: prof.name, avatar: prof.avatar ?? null }
+                    : item
+                )
+              );
+            });
+          }
+          map.set(normId, {
+            userId: p.identity,
+            normalizedId: normId,
+            name: cached?.name || p.name || 'Participant',
+            avatar: cached?.avatar ?? null,
+            isLocal: false,
+            muted: !p.isMicrophoneEnabled,
+            cameraEnabled: camOn,
+            speaking: p.isSpeaking,
+            videoTrack: camTrack,
+          });
+        });
+
+        const nextList = Array.from(map.values());
+        setLiveParticipants(nextList);
+        setRingingInvites((prev) =>
+          prev.filter((inv) => !map.has(inv.userId.trim().toLowerCase()))
+        );
+        if (room.remoteParticipants.size > 1) {
+          setCall((prev) => (prev && !prev.isGroup ? { ...prev, isGroup: true } : prev));
+        }
+      };
+
       room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication) => {
         attachRemoteTrack(track, pub);
+        syncLiveParticipants();
       });
 
       room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, pub: RemoteTrackPublication) => {
@@ -690,6 +758,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         } else if (track.kind === Track.Kind.Video) {
           remoteCameraTrackRef.current = null;
         }
+        syncLiveParticipants();
       });
 
       room.on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
@@ -702,8 +771,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
           localVideoRef.current.muted = true;
           localVideoRef.current.play?.().catch(() => {});
         }
+        syncLiveParticipants();
       });
 
+      room.on(RoomEvent.LocalTrackUnpublished, syncLiveParticipants);
+      room.on(RoomEvent.TrackMuted, syncLiveParticipants);
+      room.on(RoomEvent.TrackUnmuted, syncLiveParticipants);
       room.on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, participant) => {
         if (participant.identity === user.id || participant instanceof Object) {
           const bars: 1 | 2 | 3 =
@@ -716,23 +789,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
       });
 
-      const syncConferenceParticipants = () => {
-        const remotes: ConferencePeer[] = Array.from(room.remoteParticipants.values()).map((p: RemoteParticipant) => ({
-          userId: p.identity,
-          name: p.name || 'Participant',
-          avatar: null,
-          muted: !p.isMicrophoneEnabled,
-          speaking: p.isSpeaking,
-          stream: null,
-        }));
-        if (remotes.length >= 2) {
-          setConferencePeers(remotes);
-        }
-      };
-
-      room.on(RoomEvent.ParticipantConnected, syncConferenceParticipants);
-      room.on(RoomEvent.ParticipantDisconnected, syncConferenceParticipants);
-      room.on(RoomEvent.ActiveSpeakersChanged, syncConferenceParticipants);
+      room.on(RoomEvent.ParticipantConnected, syncLiveParticipants);
+      room.on(RoomEvent.ParticipantDisconnected, syncLiveParticipants);
+      room.on(RoomEvent.ActiveSpeakersChanged, syncLiveParticipants);
 
       await room.connect(url, token);
 
@@ -768,18 +827,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
       });
 
-      syncConferenceParticipants();
+      syncLiveParticipants();
       try { (window as any)?.AveriaNativeCall?.requestCallAudioFocus?.(); } catch {}
     } catch (err: any) {
       connectingRoomIdRef.current = null;
       toast.error(err?.message || 'Failed to connect call audio/video');
     }
-  }, [user]);
+  }, [resolveCallerProfile, user]);
 
   const endCall = useCallback(async (reason: 'ended' | 'declined' | 'missed' | 'busy' = 'ended') => {
     const active = callRef.current;
     const sid = active?.sessionId || activeCallIdRef.current;
     const playToneAfter = reason === 'busy' || reason === 'missed';
+    const liveRemoteCount = roomRef.current ? roomRef.current.remoteParticipants.size : 0;
+    const isGroupSoloLeave = Boolean(
+      reason === 'ended' &&
+      (active?.isGroup || liveRemoteCount > 1) &&
+      liveRemoteCount > 0
+    );
 
     const savedTranscript = transcriptLinesRef.current.join(' ').trim();
     transcriptLinesRef.current = [];
@@ -793,6 +858,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
         toast.success('Call transcript saved to chat');
       } catch {}
+    }
+
+    if (isGroupSoloLeave) {
+      // WhatsApp-style solo leave: disconnect local participant ONLY, keep group call alive for others
+      dismissNativeAndDesktopNotifications();
+      cleanupMedia(false);
+      setCall(null);
+      void clearCallNotifications();
+      returnToPreviousTaskIfNeeded();
+      return;
     }
 
     if (sid) {
@@ -848,14 +923,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
     activeCallIdRef.current = row.id;
     const peer = await resolveCallerProfile(row.caller_id);
+    if (row.caller_id) {
+      knownProfilesRef.current.set(String(row.caller_id).trim().toLowerCase(), {
+        name: peer.name,
+        avatar: peer.avatar ?? null,
+      });
+    }
+    const isGroup = Boolean(row.is_group);
+    const groupName = typeof row.group_name === 'string' && row.group_name ? row.group_name : undefined;
 
     setCall({
       sessionId: row.id,
       threadId: row.thread_id,
-      peer,
+      peer: groupName ? { ...peer, name: groupName } : peer,
       callType: row.call_type === 'video' ? 'video' : 'audio',
       direction: 'incoming',
       status: 'ringing',
+      isGroup,
+      groupName,
     });
 
     // Strict single-tab lock using Web Locks API + localStorage heartbeat + BroadcastChannel
@@ -954,13 +1039,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
     void tryAcquireAndRing();
   }, [broadcastTabSync, resolveCallerProfile, user]);
 
-  const startCall = useCallback(async (peer: CallPeer, callType: 'audio' | 'video', threadId: string) => {
+  const startCall = useCallback(async (
+    peer: CallPeer,
+    callType: 'audio' | 'video',
+    threadId: string,
+    opts?: { isGroup?: boolean; groupName?: string },
+  ) => {
     if (!user) return;
     if (isTableUnavailableForSession('call_sessions')) {
       toast.error('Calling backend requires applying the latest Supabase migration.');
       return;
     }
     cleanupMedia();
+    if (peer.userId) {
+      knownProfilesRef.current.set(peer.userId.trim().toLowerCase(), {
+        name: peer.name,
+        avatar: peer.avatar ?? null,
+      });
+    }
 
     try {
       const tempId = crypto.randomUUID();
@@ -995,7 +1091,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       signalChRef.current?.send({
         type: 'broadcast',
         event: 'incoming_call',
-        payload: sessionRow ?? payloadRow,
+        payload: {
+          ...(sessionRow ?? payloadRow),
+          is_group: Boolean(opts?.isGroup),
+          group_name: opts?.groupName ?? '',
+        },
       });
 
       setCall({
@@ -1005,6 +1105,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         callType,
         direction: 'outgoing',
         status: 'ringing',
+        isGroup: Boolean(opts?.isGroup),
+        groupName: opts?.groupName,
       });
 
       void pushUserNotification({
@@ -1058,12 +1160,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const active = callRef.current;
     if (!active || !user || !profile.user_id) return;
     const peerName = profile.display_name || profile.full_name || 'Averia User';
+    const normId = profile.user_id.trim().toLowerCase();
+    knownProfilesRef.current.set(normId, {
+      name: peerName,
+      avatar: profile.avatar_url ?? null,
+    });
 
-    setConferencePeers((prev) =>
-      prev.some((p) => p.userId === profile.user_id)
+    setCall((prev) => (prev && !prev.isGroup ? { ...prev, isGroup: true } : prev));
+    setRingingInvites((prev) =>
+      prev.some((r) => r.userId.trim().toLowerCase() === normId)
         ? prev
-        : [...prev, { userId: profile.user_id, name: peerName, avatar: profile.avatar_url ?? null, muted: false, speaking: false, stream: null }]
+        : [...prev, { userId: profile.user_id, name: peerName }]
     );
+    window.setTimeout(() => {
+      setRingingInvites((prev) => prev.filter((r) => r.userId.trim().toLowerCase() !== normId));
+    }, 45000);
 
     if (!isTableUnavailableForSession('call_participants')) {
       const { error } = await sb.from('call_participants').upsert({
@@ -1085,6 +1196,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
         call_type: active.callType,
         status: 'ringing',
         is_group: true,
+        group_name: active.groupName || active.peer.name,
+      },
+    });
+
+    // High-priority FCM push via the same send-call-push edge function used by 1-on-1 calls
+    void supabase.functions.invoke('send-call-push', {
+      body: {
+        id: active.sessionId,
+        session_id: active.sessionId,
+        thread_id: active.threadId,
+        caller_id: user.id,
+        callee_id: profile.user_id,
+        call_type: active.callType,
+        status: 'ringing',
+        is_group: true,
+        group_name: active.groupName || active.peer.name,
       },
     });
 
@@ -1092,7 +1219,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       userId: profile.user_id,
       type: 'call',
       title: `Conference ${active.callType} call`,
-      body: `You were invited to join ${active.peer.name}`,
+      body: `You were invited to join ${active.groupName || active.peer.name}`,
       actionUrl: '/chat',
     });
 
@@ -1101,37 +1228,56 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const startGroupCall = useCallback(async (peers: CallPeer[], callType: 'audio' | 'video', threadId: string, groupName: string) => {
     if (!user || peers.length === 0) return;
+    peers.forEach((p) => {
+      if (p.userId) {
+        knownProfilesRef.current.set(p.userId.trim().toLowerCase(), {
+          name: p.name,
+          avatar: p.avatar ?? null,
+        });
+      }
+    });
+
     const primary = peers[0];
     await startCall(
       { userId: primary.userId, name: groupName, avatar: primary.avatar, averiaId: `${peers.length + 1} members` },
       callType,
-      threadId
+      threadId,
+      { isGroup: true, groupName }
     );
+
+    const sessionId = activeCallIdRef.current || crypto.randomUUID();
+    setRingingInvites(peers.map((p) => ({ userId: p.userId, name: p.name })));
+    window.setTimeout(() => {
+      setRingingInvites([]);
+    }, 45000);
 
     const others = peers.slice(1);
-    setConferencePeers(
-      peers.map((p) => ({
-        userId: p.userId,
-        name: p.name,
-        avatar: p.avatar ?? null,
-        muted: false,
-        speaking: false,
-        stream: null,
-      }))
-    );
-
     for (const p of others) {
       signalChRef.current?.send({
         type: 'broadcast',
         event: 'incoming_call',
         payload: {
-          id: activeCallIdRef.current || crypto.randomUUID(),
+          id: sessionId,
           thread_id: threadId,
           caller_id: user.id,
           callee_id: p.userId,
           call_type: callType,
           status: 'ringing',
           is_group: true,
+          group_name: groupName,
+        },
+      });
+      void supabase.functions.invoke('send-call-push', {
+        body: {
+          id: sessionId,
+          session_id: sessionId,
+          thread_id: threadId,
+          caller_id: user.id,
+          callee_id: p.userId,
+          call_type: callType,
+          status: 'ringing',
+          is_group: true,
+          group_name: groupName,
         },
       });
       void pushUserNotification({
@@ -1396,6 +1542,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
       .on('broadcast', { event: 'whiteboard_clear' }, ({ payload }: any) => {
         if (payload?.sessionId === activeCallIdRef.current) {
           setRemoteClearTick((t) => t + 1);
+        }
+      })
+      .on('broadcast', { event: 'whiteboard_open' }, ({ payload }: any) => {
+        if (payload?.sessionId === activeCallIdRef.current) {
+          setWhiteboardOpen(Boolean(payload.open));
+        }
+      })
+      .on('broadcast', { event: 'code_canvas_update' }, ({ payload }: any) => {
+        if (payload?.sessionId === activeCallIdRef.current && typeof payload.code === 'string') {
+          setWhiteboardOpen(true);
+          setCodeCanvasContent(payload.code);
         }
       })
       .on('broadcast', { event: 'rec_status' }, ({ payload }: any) => {
@@ -1830,14 +1987,42 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const showActiveVideo = Boolean(call && !minimized && call.callType === 'video' && call.status === 'active');
-  const isConferenceGrid = Boolean(call && !minimized && call.status === 'active' && conferencePeers.length >= 2);
+  const isActiveCall = Boolean(call && !minimized && call.status === 'active');
+  const isStageMode = Boolean(isActiveCall && (isRemoteScreenSharing || sharing || whiteboardOpen));
+  const isMultiParticipantGrid = Boolean(
+    isActiveCall &&
+      !isStageMode &&
+      (liveParticipants.length > 2 || Boolean(pinnedUserId) || (call?.isGroup && liveParticipants.length >= 2))
+  );
+  const showActiveVideo = Boolean(isActiveCall && call?.callType === 'video' && !isStageMode && !isMultiParticipantGrid);
+  const showStageOrGridBackdrop = Boolean(isStageMode || isMultiParticipantGrid || showActiveVideo);
   const useContainFit = videoFitMode === 'contain' || (videoFitMode === 'auto' && isRemoteScreenSharing);
   const activeExcludeIds = [
     ...(user?.id ? [user.id] : []),
     ...(call?.peer.userId ? [call.peer.userId] : []),
-    ...conferencePeers.map((p) => p.userId),
+    ...liveParticipants.map((p) => p.userId),
+    ...ringingInvites.map((r) => r.userId),
   ];
+
+  const handleTogglePin = (normId: string) => {
+    setPinnedUserId((prev) => (prev === normId ? null : normId));
+  };
+
+  const pinnedParticipant = pinnedUserId
+    ? liveParticipants.find((p) => p.normalizedId === pinnedUserId) ?? null
+    : null;
+  const unpinnedParticipants = pinnedParticipant
+    ? liveParticipants.filter((p) => p.normalizedId !== pinnedParticipant.normalizedId)
+    : liveParticipants;
+
+  const gridColsClass =
+    liveParticipants.length <= 1
+      ? 'grid-cols-1 max-w-2xl'
+      : liveParticipants.length === 2
+        ? 'grid-cols-1 sm:grid-cols-2 max-w-4xl'
+        : liveParticipants.length <= 4
+          ? 'grid-cols-2 max-w-5xl'
+          : 'grid-cols-2 md:grid-cols-3 max-w-6xl';
 
   return (
     <CallContext.Provider
@@ -1860,12 +2045,34 @@ export function CallProvider({ children }: { children: ReactNode }) {
         onInvite={inviteParticipant}
       />
 
-      {/* In-Call Collaborative Live Sketch / Whiteboard Overlay */}
+      {/* Transparent Annotation Overlay ONLY when Whiteboard is toggled ON during active Screen Share */}
       <CallWhiteboardOverlay
-        open={whiteboardOpen && Boolean(call && call.status === 'active')}
+        open={whiteboardOpen && isActiveCall && (isRemoteScreenSharing || sharing)}
+        embedded={false}
         onClose={() => setWhiteboardOpen(false)}
         remoteStroke={remoteStroke}
         remoteClearTick={remoteClearTick}
+        codeContent={codeCanvasContent}
+        onCodeChange={(next) => {
+          setCodeCanvasContent(next);
+          if (activeCallIdRef.current) {
+            signalChRef.current?.send({
+              type: 'broadcast',
+              event: 'code_canvas_update',
+              payload: { sessionId: activeCallIdRef.current, code: next },
+            });
+          }
+        }}
+        onShareBoard={() => {
+          if (activeCallIdRef.current) {
+            signalChRef.current?.send({
+              type: 'broadcast',
+              event: 'whiteboard_open',
+              payload: { sessionId: activeCallIdRef.current, open: true },
+            });
+            toast.success('Board shared with call participants');
+          }
+        }}
         onStroke={(segment) => {
           if (activeCallIdRef.current) {
             signalChRef.current?.send({
@@ -1908,11 +2115,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
       {/* Permanently mounted remote & local <video> elements inside HD Desktop Theater / Mobile Fullscreen wrapper */}
       <div
         className={`fixed inset-0 w-screen h-[100dvh] flex items-center justify-center bg-[#07080d] transition-opacity duration-200 ${
-          showActiveVideo ? 'opacity-100 z-[161]' : 'opacity-0 pointer-events-none -z-10'
-        }`}
+          showActiveVideo || (isStageMode && (isRemoteScreenSharing || sharing))
+            ? 'opacity-100 z-[161]'
+            : 'opacity-0 pointer-events-none -z-10'
+        } ${isStageMode && (isRemoteScreenSharing || sharing) ? 'md:pr-64 pb-36 md:pb-24 pt-14 px-2 md:px-4' : ''}`}
       >
         <div
-          className="relative w-full h-full md:max-w-[960px] md:max-h-[70vh] md:rounded-2xl overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-black flex items-center justify-center"
+          className={`relative w-full h-full ${
+            isStageMode ? 'rounded-2xl border border-white/10' : 'md:max-w-[960px] md:max-h-[70vh] md:rounded-2xl md:shadow-2xl md:border md:border-white/10'
+          } overflow-hidden bg-black flex items-center justify-center`}
           style={{ touchAction: isRemoteScreenSharing && !whiteboardOpen ? 'none' : 'auto' }}
           onDoubleClick={() => {
             if (isRemoteScreenSharing && !whiteboardOpen) {
@@ -2080,39 +2291,141 @@ export function CallProvider({ children }: { children: ReactNode }) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className={`fixed inset-0 w-screen h-[100dvh] overflow-hidden flex flex-col items-center justify-center ${
-              showActiveVideo
+              showStageOrGridBackdrop
                 ? 'z-[162] bg-transparent pointer-events-none'
                 : 'z-[162] bg-gradient-to-br from-[#0f0b1e] via-[#0b0d17] to-[#07080d]'
             }`}
           >
-            {!showActiveVideo && (
+            {!showStageOrGridBackdrop && (
               <>
                 <div className="pointer-events-none absolute top-1/4 left-1/4 h-72 w-72 rounded-full bg-purple-600/20 blur-3xl" />
                 <div className="pointer-events-none absolute bottom-1/4 right-1/4 h-72 w-72 rounded-full bg-emerald-500/15 blur-3xl" />
               </>
             )}
 
-            {isConferenceGrid ? (
-              <div className="pointer-events-auto relative z-10 w-full max-w-[1040px] max-h-[72vh] px-4 grid grid-cols-2 md:grid-cols-3 gap-3 overflow-y-auto">
-                <div className="relative aspect-video rounded-2xl bg-zinc-900 border-2 border-emerald-400/60 overflow-hidden flex flex-col items-center justify-center shadow-xl">
-                  <UserAvatar name="You" size="md" />
-                  <span className="absolute bottom-2 left-2.5 text-[11px] font-medium text-white bg-black/55 px-2 py-0.5 rounded-full flex items-center gap-1">
-                    You {muted && <MicOff className="h-3 w-3 text-red-400" />}
-                  </span>
+            {/* STAGE MODE: Screen Share OR Collaborative Canvas active */}
+            {isStageMode ? (
+              <div className="pointer-events-auto relative z-10 w-full h-full pt-14 pb-28 sm:pb-24 px-2 sm:px-4 flex flex-col md:flex-row gap-2.5 md:gap-3">
+                {/* Main Stage: Embedded Collaborative Canvas (when Whiteboard active without screen share) OR transparent spacer over Screen Share */}
+                <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col">
+                  {whiteboardOpen && !isRemoteScreenSharing && !sharing ? (
+                    <CallWhiteboardOverlay
+                      open
+                      embedded
+                      onClose={() => setWhiteboardOpen(false)}
+                      remoteStroke={remoteStroke}
+                      remoteClearTick={remoteClearTick}
+                      codeContent={codeCanvasContent}
+                      onCodeChange={(next) => {
+                        setCodeCanvasContent(next);
+                        if (activeCallIdRef.current) {
+                          signalChRef.current?.send({
+                            type: 'broadcast',
+                            event: 'code_canvas_update',
+                            payload: { sessionId: activeCallIdRef.current, code: next },
+                          });
+                        }
+                      }}
+                      onShareBoard={() => {
+                        if (activeCallIdRef.current) {
+                          signalChRef.current?.send({
+                            type: 'broadcast',
+                            event: 'whiteboard_open',
+                            payload: { sessionId: activeCallIdRef.current, open: true },
+                          });
+                          toast.success('Board shared with call participants');
+                        }
+                      }}
+                      onStroke={(segment) => {
+                        if (activeCallIdRef.current) {
+                          signalChRef.current?.send({
+                            type: 'broadcast',
+                            event: 'whiteboard_stroke',
+                            payload: { sessionId: activeCallIdRef.current, segment },
+                          });
+                        }
+                      }}
+                      onClear={() => {
+                        if (activeCallIdRef.current) {
+                          signalChRef.current?.send({
+                            type: 'broadcast',
+                            event: 'whiteboard_clear',
+                            payload: { sessionId: activeCallIdRef.current },
+                          });
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div className="w-full h-full pointer-events-none" />
+                  )}
                 </div>
-                {conferencePeers.map((cp) => (
-                  <div
-                    key={cp.userId}
-                    className={`relative aspect-video rounded-2xl bg-zinc-900 overflow-hidden flex flex-col items-center justify-center shadow-xl border-2 transition ${
-                      cp.speaking ? 'border-emerald-400 shadow-emerald-500/20' : 'border-white/10'
-                    }`}
-                  >
-                    <UserAvatar url={cp.avatar} name={cp.name} size="md" />
-                    <span className="absolute bottom-2 left-2.5 text-[11px] font-medium text-white bg-black/55 px-2 py-0.5 rounded-full flex items-center gap-1 max-w-[85%] truncate">
-                      {cp.name} {cp.muted && <MicOff className="h-3 w-3 text-red-400 shrink-0" />}
-                    </span>
+
+                {/* Desktop Right-Side Vertical Sidebar Rail */}
+                <div className="hidden md:flex flex-col overflow-y-auto w-56 xl:w-64 gap-3 shrink-0 thin-scroll pr-0.5">
+                  {liveParticipants.map((lp) => (
+                    <ParticipantTile
+                      key={lp.normalizedId}
+                      participant={lp}
+                      compact
+                      isPinned={pinnedUserId === lp.normalizedId}
+                      onTogglePin={handleTogglePin}
+                      className="aspect-video w-full shrink-0"
+                    />
+                  ))}
+                </div>
+
+                {/* Mobile Compact Horizontally-Scrollable Strip (cleanly above bottom control bar) */}
+                <div className="flex md:hidden flex-row overflow-x-auto gap-2 py-1 h-24 shrink-0 no-scrollbar">
+                  {liveParticipants.map((lp) => (
+                    <ParticipantTile
+                      key={lp.normalizedId}
+                      participant={lp}
+                      compact
+                      isPinned={pinnedUserId === lp.normalizedId}
+                      onTogglePin={handleTogglePin}
+                      className="h-full w-32 shrink-0"
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : isMultiParticipantGrid ? (
+              <div className="pointer-events-auto relative z-10 w-full h-full pt-16 pb-28 sm:pb-24 px-3 sm:px-6 flex flex-col items-center justify-center bg-[#07080d]/95">
+                {pinnedParticipant ? (
+                  <div className="w-full h-full max-w-6xl flex flex-col md:flex-row gap-3 min-h-0">
+                    <ParticipantTile
+                      participant={pinnedParticipant}
+                      isPinned
+                      onTogglePin={handleTogglePin}
+                      className="flex-1 min-h-0 w-full h-full"
+                    />
+                    {unpinnedParticipants.length > 0 && (
+                      <div className="flex flex-row md:flex-col overflow-x-auto md:overflow-y-auto gap-2.5 h-24 md:h-full md:w-56 xl:w-64 shrink-0 no-scrollbar">
+                        {unpinnedParticipants.map((lp) => (
+                          <ParticipantTile
+                            key={lp.normalizedId}
+                            participant={lp}
+                            compact
+                            isPinned={false}
+                            onTogglePin={handleTogglePin}
+                            className="h-full w-32 md:w-full md:h-auto md:aspect-video shrink-0"
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
-                ))}
+                ) : (
+                  <div className={`w-full grid ${gridColsClass} gap-3 max-h-[72vh] overflow-y-auto thin-scroll`}>
+                    {liveParticipants.map((lp) => (
+                      <ParticipantTile
+                        key={lp.normalizedId}
+                        participant={lp}
+                        isPinned={false}
+                        onTogglePin={handleTogglePin}
+                        className="aspect-video w-full"
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             ) : showActiveVideo ? (
               <>
@@ -2194,74 +2507,93 @@ export function CallProvider({ children }: { children: ReactNode }) {
               </div>
             )}
 
-            <div className="pointer-events-auto absolute top-3 inset-x-0 z-20 flex items-center justify-between gap-2 px-3 w-full">
-              <div className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
-                {showActiveVideo && (
-                  <>
-                    <div className="min-w-0 px-2.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-1.5 border border-white/15 shadow-lg">
-                      <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                      <span className="max-w-[92px] sm:max-w-[140px] truncate">{call.peer.name}</span>
-                      <span className="font-mono text-emerald-400 shrink-0">{formatDuration(duration)}</span>
-                    </div>
-                    {(recording || peerRecording) && (
-                      <div className="shrink-0 px-2 py-1 rounded-full bg-red-600/85 text-white text-[10px] font-bold flex items-center gap-1 animate-pulse">
-                        <Circle className="h-2 w-2 fill-white" /> REC
+            <div className="pointer-events-auto absolute top-3 inset-x-0 z-20 flex flex-col gap-1.5 px-3 w-full">
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
+                  {call.status === 'active' && (
+                    <>
+                      <div className="min-w-0 px-2.5 py-1.5 rounded-full bg-black/55 backdrop-blur-xl text-xs font-medium text-white flex items-center gap-1.5 border border-white/15 shadow-lg">
+                        <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                        <span className="max-w-[110px] sm:max-w-[160px] truncate">
+                          {call.groupName || call.peer.name}
+                        </span>
+                        <span className="font-mono text-emerald-400 shrink-0">{formatDuration(duration)}</span>
                       </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void toggleDataSaver()}
-                      title="Toggle Data Saver Audio"
-                      className={`shrink-0 px-2 py-1 rounded-full backdrop-blur-md text-[10px] font-mono border flex items-center gap-1 transition ${
-                        dataSaver ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'bg-black/50 border-white/15 text-white/85'
-                      }`}
-                    >
-                      <Signal className={`h-3 w-3 shrink-0 ${callStats.quality === 3 ? 'text-emerald-400' : callStats.quality === 2 ? 'text-amber-400' : 'text-red-400'}`} />
-                      <span>{callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'HD'}</span>
-                      <span className="hidden sm:inline">
-                        {callStats.resolution && !dataSaver ? ` · ${callStats.resolution}` : ''}
-                        {dataSaver ? ' · Audio Saver' : ''}
-                      </span>
-                    </button>
-                  </>
-                )}
-              </div>
+                      {(recording || peerRecording) && (
+                        <div className="shrink-0 px-2 py-1 rounded-full bg-red-600/85 text-white text-[10px] font-bold flex items-center gap-1 animate-pulse">
+                          <Circle className="h-2 w-2 fill-white" /> REC
+                        </div>
+                      )}
+                      {showStageOrGridBackdrop && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleDataSaver()}
+                          title="Toggle Data Saver Audio"
+                          className={`shrink-0 px-2 py-1 rounded-full backdrop-blur-md text-[10px] font-mono border flex items-center gap-1 transition ${
+                            dataSaver ? 'bg-amber-500/20 border-amber-400/50 text-amber-200' : 'bg-black/50 border-white/15 text-white/85'
+                          }`}
+                        >
+                          <Signal className={`h-3 w-3 shrink-0 ${callStats.quality === 3 ? 'text-emerald-400' : callStats.quality === 2 ? 'text-amber-400' : 'text-red-400'}`} />
+                          <span>{callStats.rttMs !== null ? `${callStats.rttMs}ms` : 'HD'}</span>
+                          <span className="hidden sm:inline">
+                            {callStats.resolution && !dataSaver ? ` · ${callStats.resolution}` : ''}
+                            {dataSaver ? ' · Audio Saver' : ''}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
 
-              <div className="shrink-0 flex items-center gap-1.5">
-                {call.status !== 'ringing' && (
-                  <>
-                    {showActiveVideo && (
+                <div className="shrink-0 flex items-center gap-1.5">
+                  {call.status !== 'ringing' && (
+                    <>
+                      {showActiveVideo && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="md:hidden shrink-0 h-8 px-2 rounded-full text-[11px] font-medium text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
+                          onClick={() => setVideoFitMode((m) => (m === 'contain' || (m === 'auto' && isRemoteScreenSharing) ? 'cover' : 'contain'))}
+                          title="Toggle Fit / Fill"
+                        >
+                          {useContainFit ? 'Fill' : 'Fit'}
+                        </Button>
+                      )}
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="hidden sm:inline-flex h-9 w-9 shrink-0 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
+                        onClick={() => void toggleFullscreen()}
+                        title={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
+                        aria-label={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
+                      >
+                        {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="md:hidden shrink-0 h-8 px-2 rounded-full text-[11px] font-medium text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
-                        onClick={() => setVideoFitMode((m) => (m === 'contain' || (m === 'auto' && isRemoteScreenSharing) ? 'cover' : 'contain'))}
-                        title="Toggle Fit / Fill"
+                        className="shrink-0 h-8 px-2.5 sm:h-9 sm:px-3 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
+                        onClick={() => setMinimized(true)}
                       >
-                        {useContainFit ? 'Fill' : 'Fit'}
+                        <Minimize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 mr-1" /> PiP
                       </Button>
-                    )}
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="hidden sm:inline-flex h-9 w-9 shrink-0 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
-                      onClick={() => void toggleFullscreen()}
-                      title={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
-                      aria-label={isFullscreen ? 'Exit Fullscreen' : 'Maximize Fullscreen'}
-                    >
-                      {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="shrink-0 h-8 px-2.5 sm:h-9 sm:px-3 rounded-full text-white/90 bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/10"
-                      onClick={() => setMinimized(true)}
-                    >
-                      <Minimize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 mr-1" /> PiP
-                    </Button>
-                  </>
-                )}
+                    </>
+                  )}
+                </div>
               </div>
+
+              {/* Subtle non-grid chip for pending/ringing invited users */}
+              {call.status === 'active' && ringingInvites.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="px-2.5 py-0.5 rounded-full bg-black/55 border border-white/10 backdrop-blur-md text-[11px] text-amber-300 flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-ping" />
+                    <span>
+                      Ringing {ringingInvites.map((r) => r.name.split(' ')[0]).slice(0, 3).join(', ')}
+                      {ringingInvites.length > 3 ? ` +${ringingInvites.length - 3}` : ''}…
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {call.direction === 'incoming' && call.status === 'ringing' ? (
@@ -2321,7 +2653,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
                       {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
                     </button>
                   )}
-                  {call.callType === 'video' && (
+                  {call.status === 'active' && (
                     <button
                       type="button"
                       onClick={() => void toggleScreenShare()}

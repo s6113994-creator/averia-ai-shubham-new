@@ -1,5 +1,6 @@
 import { Download, RefreshCw, X } from 'lucide-react';
 import { useAppUpdates } from '@/contexts/UpdateContext';
+import { useCall } from '@/contexts/CallContext';
 
 export function AppUpdateBanner() {
   const {
@@ -11,8 +12,10 @@ export function AppUpdateBanner() {
     applyAndroidUpdate,
     dismissBanner,
   } = useAppUpdates();
+  const { activeCall, isCallMinimized, isDirectCallPending } = useCall();
 
-  const visible = !dismissedForSession && (androidUpdateAvailable || webUpdateAvailable);
+  const inActiveCallOverlay = Boolean(activeCall && !isCallMinimized) || isDirectCallPending;
+  const visible = !dismissedForSession && !inActiveCallOverlay && (androidUpdateAvailable || webUpdateAvailable);
   if (!visible) return null;
 
   const isAndroid = androidUpdateAvailable;

@@ -573,30 +573,58 @@ export default function Chat() {
 
   const rowFor = useCallback((id: string) => rows.find((r) => r.contact_id === id), [rows]);
 
-  /* ---------------- derived contact list ---------------- */
+  /* ---------------- derived contact list (strictly deduplicated by normalized userId) ---------------- */
   const contacts: Contact[] = useMemo(() => {
     if (!user) return [];
-    const map = new Map<string, ChatMsg[]>();
-    rows.forEach((r) => map.set(r.contact_id, []));
-    msgs.forEach((m) => {
-      const peer = m.sender_id === user.id ? m.receiver_id : m.sender_id;
-      if (peer === user.id) return;
-      if (!map.has(peer)) map.set(peer, []);
-      map.get(peer)!.push(m);
+    const selfNorm = user.id.trim().toLowerCase();
+    const map = new Map<string, { canonicalId: string; msgs: ChatMsg[]; row?: ChatContactRow }>();
+
+    rows.forEach((r) => {
+      const rawId = String(r.contact_id || '').trim();
+      const normId = rawId.toLowerCase();
+      if (!normId || normId === selfNorm) return;
+      const existing = map.get(normId);
+      if (!existing) {
+        map.set(normId, { canonicalId: rawId, msgs: [], row: r });
+      } else {
+        const prevTime = new Date(existing.row?.updated_at || existing.row?.created_at || 0).getTime();
+        const nextTime = new Date(r.updated_at || r.created_at || 0).getTime();
+        if (nextTime >= prevTime) {
+          existing.row = r;
+          existing.canonicalId = rawId;
+        }
+      }
     });
-    const out: Contact[] = Array.from(map.entries()).map(([id, list]) => {
-      const p = profiles[id];
-      const last = list[list.length - 1];
+
+    msgs.forEach((m) => {
+      const rawPeer = m.sender_id === user.id ? m.receiver_id : m.sender_id;
+      const normPeer = String(rawPeer || '').trim().toLowerCase();
+      if (!normPeer || normPeer === selfNorm) return;
+      let entry = map.get(normPeer);
+      if (!entry) {
+        entry = { canonicalId: String(rawPeer).trim(), msgs: [] };
+        map.set(normPeer, entry);
+      }
+      entry.msgs.push(m);
+    });
+
+    const out: Contact[] = Array.from(map.values()).map(({ canonicalId, msgs: list, row }) => {
+      const p = profiles[canonicalId] ?? profiles[canonicalId.toLowerCase()];
+      const sortedList =
+        list.length > 1
+          ? [...list].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+          : list;
+      const last = sortedList[sortedList.length - 1];
       return {
-        userId: id,
+        userId: canonicalId,
         name: p?.display_name || p?.full_name || (p?.username ? `@${p.username}` : 'Averia User'),
         avatar: p?.avatar_url,
         averiaId: p?.averia_id,
         last: preview(last),
         lastAt: last?.created_at ?? null,
-        unread: list.filter((m) => m.receiver_id === user.id && !m.read).length,
-        hasVault: list.some((m) => m.kind === 'vault' || m.kind === 'vault_burned'),
-        row: rows.find((r) => r.contact_id === id),
+        unread: sortedList.filter((m) => m.receiver_id === user.id && !m.read).length,
+        hasVault: sortedList.some((m) => m.kind === 'vault' || m.kind === 'vault_burned'),
+        row: row ?? rows.find((r) => r.contact_id.trim().toLowerCase() === canonicalId.toLowerCase()),
       };
     });
     const t = listQuery.trim().toLowerCase();

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Search, UserPlus } from 'lucide-react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { createPortal } from 'react-dom';
+import { Search, UserPlus, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { UserAvatar } from '@/components/UserAvatar';
 import { supabase } from '@/integrations/supabase/client';
@@ -21,6 +21,15 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpenChange(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
     if (!open) { setQ(''); setResults([]); return; }
     const term = q.trim();
     if (!term) { setResults([]); return; }
@@ -30,8 +39,8 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
       try {
         const res = await sb.rpc('search_user_by_averia_id_or_username', { query: term });
         if (!res.error && Array.isArray(res.data) && alive) {
-          const skip = new Set(excludeIds);
-          setResults((res.data as ChatProfile[]).filter((p) => !skip.has(p.user_id)));
+          const skip = new Set(excludeIds.map((id) => id.trim().toLowerCase()));
+          setResults((res.data as ChatProfile[]).filter((p) => !skip.has(p.user_id.trim().toLowerCase())));
           setLoading(false);
           return;
         }
@@ -41,17 +50,45 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
     return () => { alive = false; clearTimeout(t); };
   }, [q, open, excludeIds]);
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="glass-card max-w-sm z-[180]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      data-chat-modal="true"
+      data-no-global-motion
+      style={{ transform: 'none', translate: 'none', transition: 'none' }}
+      className="chat-modal-locked fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      onClick={() => onOpenChange(false)}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        data-chat-modal="true"
+        data-no-global-motion
+        style={{ transform: 'none', translate: 'none', transition: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+        className="chat-modal-locked relative w-full max-w-sm max-h-[85vh] overflow-y-auto my-auto rounded-2xl bg-[#10121b]/95 border border-white/10 p-6 shadow-2xl thin-scroll space-y-4"
+      >
+        <button
+          type="button"
+          data-no-dark
+          data-no-global-motion
+          onClick={() => onOpenChange(false)}
+          aria-label="Close"
+          className="absolute right-4 top-4 h-7 w-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-white hover:bg-white/10 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="space-y-1 pr-6">
+          <h2 className="font-heading text-base font-semibold flex items-center gap-2 text-foreground">
             <UserPlus className="h-4 w-4 text-primary" /> Add Participant
-          </DialogTitle>
-          <DialogDescription className="text-xs">
+          </h2>
+          <p className="text-xs text-muted-foreground">
             Invite another Averia user to turn this into a conference call.
-          </DialogDescription>
-        </DialogHeader>
+          </p>
+        </div>
+
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
@@ -62,6 +99,7 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
             autoFocus
           />
         </div>
+
         <div className="max-h-60 overflow-y-auto space-y-1 thin-scroll">
           {!q.trim() && <p className="text-xs text-muted-foreground text-center py-4">Search by Averia ID or @username</p>}
           {loading && <p className="text-xs text-muted-foreground text-center py-4">Searching…</p>}
@@ -74,6 +112,7 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
               <button
                 key={p.user_id}
                 type="button"
+                data-no-global-motion
                 onClick={() => {
                   void onInvite(p);
                   onOpenChange(false);
@@ -90,7 +129,8 @@ export function AddParticipantModal({ open, onOpenChange, excludeIds, onInvite }
             );
           })}
         </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </div>,
+    document.body,
   );
 }
